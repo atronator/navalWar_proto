@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Broadside Armada — Naval Battle Prototype</title>
+    <link rel="stylesheet" href="/src/style.css" />
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "/vendor/three.module.min.js"
+        }
+      }
+    </script>
+  </head>
+  <body>
+    <div id="game-container"></div>
+    <!-- Subtle storybook moon & cloud backdrop accents -->
+    <div class="sky-decor" aria-hidden="true">
+      <div class="moon-orb"></div>
+      <div class="cloud-pill cloud-a"></div>
+      <div class="cloud-pill cloud-b"></div>
+    </div>
+
+    <!-- HUD Overlay -->
+    <div id="hud" class="hidden">
+      <!-- Top Bar -->
+      <div class="hud-top">
+        <div class="hud-card ship-status">
+          <div class="status-header">
+            <span class="badge player-badge">FLAGSHIP</span>
+            <span id="hp-text">100 / 100</span>
+          </div>
+          <div class="bar-track">
+            <div id="hp-fill" class="bar-fill hp-fill" style="width: 100%"></div>
+          </div>
+          <div class="sail-row">
+            <span class="label">SAILS</span>
+            <div class="throttle-pips" id="throttle-pips">
+              <span class="pip"></span>
+              <span class="pip active"></span>
+              <span class="pip"></span>
+              <span class="pip"></span>
+            </div>
+            <span id="speed-readout" class="mono">0.0 kn</span>
+          </div>
+        </div>
+
+        <div class="hud-card scoreboard">
+          <div class="score-block">
+            <span class="score-label">SUNK</span>
+            <span id="score-sunk" class="score-val">0</span>
+          </div>
+          <div class="divider"></div>
+          <div class="score-block">
+            <span class="score-label">ENEMIES</span>
+            <span id="score-enemies" class="score-val yellow">0</span>
+          </div>
+          <div class="divider"></div>
+          <div class="score-block">
+            <span class="score-label">WAVE</span>
+            <span id="score-wave" class="score-val">1</span>
+          </div>
+        </div>
+
+        <div class="hud-card top-actions">
+          <button id="btn-save-cam" class="icon-btn" title="Save Current Camera Angle as Default">📌</button>
+          <button id="btn-mute" class="icon-btn" title="Toggle Sound">🔊</button>
+          <button id="btn-pause" class="icon-btn" title="Pause (Esc)">⏸</button>
+          <button id="btn-debug" class="icon-btn" title="Debug Gameplay Tuning">⚙</button>
+        </div>
+      </div>
+
+      <!-- Top Right Debug Tuning Panel -->
+      <div id="debug-panel" class="hud-card debug-panel hidden">
+        <div class="debug-header">
+          <span>DEBUG TUNING</span>
+          <button id="btn-debug-close" class="debug-close" title="Close">✕</button>
+        </div>
+        <div class="debug-body">
+          <label class="dbg-row">
+            <span>Enemies</span>
+            <input type="range" id="dbg-enemyCount" min="0" max="20" step="1" value="7" />
+            <span class="dbg-val" id="val-enemyCount">7</span>
+          </label>
+          <label class="dbg-row">
+            <span>Ship Speed</span>
+            <input type="range" id="dbg-shipSpeed" min="2" max="20" step="0.2" value="7.2" />
+            <span class="dbg-val" id="val-shipSpeed">7.2</span>
+          </label>
+          <label class="dbg-row">
+            <span>Enemy Speed</span>
+            <input type="range" id="dbg-enemySpeed" min="1" max="20" step="0.2" value="7.2" />
+            <span class="dbg-val" id="val-enemySpeed">7.2</span>
+          </label>
+          <label class="dbg-row">
+            <span>Turn Rate</span>
+            <input type="range" id="dbg-turnRate" min="0.2" max="2.0" step="0.05" value="0.72" />
+            <span class="dbg-val" id="val-turnRate">0.72</span>
+          </label>
+          <label class="dbg-row">
+            <span>Cannon Speed</span>
+            <input type="range" id="dbg-ballSpeed" min="8" max="45" step="0.5" value="21.0" />
+            <span class="dbg-val" id="val-ballSpeed">21.0</span>
+          </label>
+          <label class="dbg-row">
+            <span>Max Range</span>
+            <input type="range" id="dbg-cannonRange" min="15" max="75" step="1" value="34" />
+            <span class="dbg-val" id="val-cannonRange">34</span>
+          </label>
+          <label class="dbg-row">
+            <span>Reload (s)</span>
+            <input type="range" id="dbg-reloadTime" min="0.4" max="5.0" step="0.1" value="2.6" />
+            <span class="dbg-val" id="val-reloadTime">2.6</span>
+          </label>
+          <label class="dbg-row">
+            <span>Blast Size</span>
+            <input type="range" id="dbg-blastRadius" min="2.0" max="12.0" step="0.2" value="4.2" />
+            <span class="dbg-val" id="val-blastRadius">4.2</span>
+          </label>
+          <label class="dbg-row">
+            <span>Damage</span>
+            <input type="range" id="dbg-damage" min="4" max="60" step="2" value="16" />
+            <span class="dbg-val" id="val-damage">16</span>
+          </label>
+          <label class="dbg-row">
+            <span>PWR Sweep</span>
+            <input type="range" id="dbg-chargeSpeed" min="0.4" max="3.0" step="0.05" value="1.25" />
+            <span class="dbg-val" id="val-chargeSpeed">1.25</span>
+          </label>
+          <label class="dbg-check">
+            <input type="checkbox" id="dbg-godMode" />
+            <span>Invincible Flagship</span>
+          </label>
+          <div class="dbg-actions">
+            <button id="dbg-save" class="dbg-btn accent">Save Settings</button>
+            <button id="dbg-heal" class="dbg-btn">Full Heal</button>
+            <button id="dbg-reset" class="dbg-btn secondary full-span">Reset Defaults</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bottom Left: Upgrade Stats -->
+      <div class="hud-bottom-left">
+        <div class="hud-card stats-panel">
+          <div class="stats-title">SHIP UPGRADES</div>
+          <div class="stat-grid" id="stat-grid">
+            <div class="stat-row" data-stat="shipSpeed">
+              <span class="stat-dot" style="background:#38bdf8"></span>
+              <span class="stat-name">Ship Speed</span>
+              <span class="stat-lvl" id="lvl-shipSpeed">Lv.1</span>
+            </div>
+            <div class="stat-row" data-stat="fireRate">
+              <span class="stat-dot" style="background:#facc15"></span>
+              <span class="stat-name">Reload Speed</span>
+              <span class="stat-lvl" id="lvl-fireRate">Lv.1</span>
+            </div>
+            <div class="stat-row" data-stat="ballSpeed">
+              <span class="stat-dot" style="background:#fb923c"></span>
+              <span class="stat-name">Ball Speed</span>
+              <span class="stat-lvl" id="lvl-ballSpeed">Lv.1</span>
+            </div>
+            <div class="stat-row" data-stat="cannonCount">
+              <span class="stat-dot" style="background:#f87171"></span>
+              <span class="stat-name">Cannons / Side</span>
+              <span class="stat-lvl" id="lvl-cannonCount">2</span>
+            </div>
+            <div class="stat-row" data-stat="blastRadius">
+              <span class="stat-dot" style="background:#c084fc"></span>
+              <span class="stat-name">Ocean Blast</span>
+              <span class="stat-lvl" id="lvl-blastRadius">Lv.1</span>
+            </div>
+            <div class="stat-row" data-stat="cannonRange">
+              <span class="stat-dot" style="background:#4ade80"></span>
+              <span class="stat-name">Cannon Range</span>
+              <span class="stat-lvl" id="lvl-cannonRange">Lv.1</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bottom Center: Broadside Readiness -->
+      <div class="hud-bottom-center">
+        <div class="hud-card broadside-panel">
+          <div class="broadside-side" id="port-indicator">
+            <div class="side-top">
+              <span class="keycap">Q</span>
+              <span class="side-label">PORT (L)</span>
+              <span class="keycap secondary">LMB</span>
+            </div>
+            <div class="bar-track small">
+              <div id="port-reload-fill" class="bar-fill reload-fill" style="width: 100%"></div>
+            </div>
+            <div class="power-row">
+              <span class="power-label">PWR</span>
+              <div class="bar-track power-track">
+                <div id="port-power-fill" class="bar-fill power-fill" style="width: 0%"></div>
+              </div>
+              <span id="port-power-pct" class="power-pct">—</span>
+            </div>
+          </div>
+          <div class="ship-icon-mid">⛵</div>
+          <div class="broadside-side" id="starboard-indicator">
+            <div class="side-top">
+              <span class="keycap">E</span>
+              <span class="side-label">STARBOARD (R)</span>
+              <span class="keycap secondary">RMB</span>
+            </div>
+            <div class="bar-track small">
+              <div id="starboard-reload-fill" class="bar-fill reload-fill" style="width: 100%"></div>
+            </div>
+            <div class="power-row">
+              <span class="power-label">PWR</span>
+              <div class="bar-track power-track">
+                <div id="starboard-power-fill" class="bar-fill power-fill" style="width: 0%"></div>
+              </div>
+              <span id="starboard-power-pct" class="power-pct">—</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bottom Right: Minimap -->
+      <div class="hud-bottom-right">
+        <div class="hud-card minimap-card">
+          <canvas id="minimap" width="144" height="144"></canvas>
+        </div>
+      </div>
+
+      <!-- Floating Toasts -->
+      <div id="toast-container"></div>
+    </div>
+
+    <!-- Start / Pause / Game Over Overlay -->
+    <div id="menu-overlay">
+      <div class="menu-card">
+        <div class="menu-badge">NAVAL COMBAT PROTOTYPE</div>
+        <h1>BROADSIDE ARMADA</h1>
+        <p class="menu-sub">
+          Command your sailing flagship in slow, tactical broadside combat. Cannons only fire from your
+          <strong>Port (Left)</strong> and <strong>Starboard (Right)</strong> flanks—lead your arcing shots and collect drifting supply crates!
+        </p>
+
+        <div class="mode-selector">
+          <button class="mode-btn active" data-mode="skirmish">
+            <strong>Fleet Skirmish</strong>
+            <span>You + 2 Blue Escorts vs Yellow AI Fleet</span>
+          </button>
+          <button class="mode-btn" data-mode="solo">
+            <strong>Solo Captain</strong>
+            <span>1 Flagship vs Relentless Yellow AI</span>
+          </button>
+        </div>
+
+        <div class="controls-grid">
+          <div class="ctrl"><span class="keycap">W</span><span class="keycap">S</span> Raise / Lower Sails</div>
+          <div class="ctrl"><span class="keycap">A</span><span class="keycap">D</span> Rudder Turn</div>
+          <div class="ctrl"><span class="keycap">Q</span> / <span class="keycap">LMB</span> Hold &amp; Release Port</div>
+          <div class="ctrl"><span class="keycap">E</span> / <span class="keycap">RMB</span> Hold &amp; Release Starboard</div>
+          <div class="ctrl"><span class="keycap">SPACE</span> Hold &amp; Release Both</div>
+          <div class="ctrl"><span class="keycap">ALT</span> + Drag / <span class="keycap">SCROLL</span> Orbit & Zoom</div>
+        </div>
+
+        <div class="items-legend">
+          <span class="legend-chip"><i style="background:#38bdf8"></i>Ship Speed</span>
+          <span class="legend-chip"><i style="background:#facc15"></i>Reload Speed</span>
+          <span class="legend-chip"><i style="background:#fb923c"></i>Ball Speed</span>
+          <span class="legend-chip"><i style="background:#f87171"></i>+1 Cannon</span>
+          <span class="legend-chip"><i style="background:#c084fc"></i>Ocean Blast</span>
+          <span class="legend-chip"><i style="background:#4ade80"></i>Cannon Range</span>
+        </div>
+
+        <button id="btn-start" class="primary-btn">SET SAIL</button>
+      </div>
+    </div>
+
+    <!-- Game Over Overlay -->
+    <div id="gameover-overlay" class="hidden">
+      <div class="menu-card compact">
+        <div class="menu-badge danger" id="gameover-badge">SHIP SUNK</div>
+        <h2 id="gameover-title">SENT TO DAVY JONES</h2>
+        <div class="final-stats">
+          <div><span class="fs-label">Ships Sunk</span><strong id="final-sunk">0</strong></div>
+          <div><span class="fs-label">Wave Reached</span><strong id="final-wave">1</strong></div>
+          <div><span class="fs-label">Crates Looted</span><strong id="final-items">0</strong></div>
+        </div>
+        <button id="btn-restart" class="primary-btn">SAIL AGAIN</button>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
