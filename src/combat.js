@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { sound } from './audio.js';
 import { getSoftGlowTexture } from './environment.js';
+import { getPlanetRadius, surfaceDistance, arbitraryTangent } from './planet.js';
 
 const BALL_GEO = new THREE.SphereGeometry(0.4, 8, 8);
 const BALL_MAT = new THREE.MeshBasicMaterial({ color: 0xf7cf76 });
@@ -21,6 +22,8 @@ const LANDING_FILL_GEO = new THREE.CircleGeometry(1.0, 24);
 LANDING_FILL_GEO.rotateX(-Math.PI / 2);
 const LANDING_DOT_GEO = new THREE.CircleGeometry(0.35, 12);
 LANDING_DOT_GEO.rotateX(-Math.PI / 2);
+
+const UP_Y = new THREE.Vector3(0, 1, 0);
 
 export class CombatSystem {
   constructor(scene, onShipSunk, onShake) {
@@ -55,7 +58,6 @@ export class CombatSystem {
       });
     }
 
-    // Play staggered cannon audio for player or nearby ships
     if (ship.isPlayer) {
       const sounds = Math.min(count, 4);
       for (let i = 0; i < sounds; i++) {
@@ -63,7 +65,7 @@ export class CombatSystem {
       }
       this.onShake?.(0.22);
     } else {
-      sound.playCannon(0.1, 0);
+      sound.playCannon(0.08, 0);
     }
     return true;
   }
@@ -72,41 +74,43 @@ export class CombatSystem {
     const { ship, side, localZ, spreadIndex, powerRatio = 1.0 } = shot;
     if (!ship.alive) return;
 
+    const R = getPlanetRadius();
+    const up = ship.up.clone();
     const fwd = ship.getForwardDir();
     const broadDir = side === 'port' ? ship.getPortDir() : ship.getStarboardDir();
 
-    // Slight horizontal fan & natural naval inaccuracy
+    // Gunport radial surface direction
+    const startDir = up
+      .clone()
+      .addScaledVector(fwd, localZ / R)
+      .addScaledVector(broadDir, 1.55 / R)
+      .normalize();
+
+    // Slight horizontal fan & natural naval inaccuracy rotated around `up`
     const fanAngle = spreadIndex * 0.045 + (Math.random() - 0.5) * 0.05;
-    const cosA = Math.cos(fanAngle);
-    const sinA = Math.sin(fanAngle);
-    const dir = new THREE.Vector3(
-      broadDir.x * cosA - broadDir.z * sinA,
-      0,
-      broadDir.x * sinA + broadDir.z * cosA
-    ).normalize();
-
-    const origin = new THREE.Vector3(
-      ship.position.x + fwd.x * localZ + broadDir.x * 1.55,
-      1.15,
-      ship.position.z + fwd.z * localZ + broadDir.z * 1.55
-    );
-
-    // Slow, arcing ballistic trajectory parameterized by charge powerRatio, range & ballSpeed
-    const baseTargetRange = ship.getAimRange(powerRatio);
-    const range = baseTargetRange * (0.94 + Math.random() * 0.12);
     const hSpeed = ship.getBallSpeed();
-    const flightTime = Math.max(0.42, range / hSpeed);
-    const peakHeight = Math.min(18, 3.2 + range * 0.15);
+    const launchTan = broadDir
+      .clone()
+      .applyAxisAngle(up, fanAngle)
+      .addScaledVector(fwd, (ship.speed * 0.25) / Math.max(1, hSpeed));
+    launchTan.addScaledVector(startDir, -launchTan.dot(startDir)).normalize();
 
-    // Solve y(t) = y0 + vy*t - 0.5*g*t^2 so y(flightTime) = 0 with peak ~ peakHeight
-    const g = (8 * peakHeight) / (flightTime * flightTime);
-    const vy = (4 * peakHeight - origin.y) / flightTime;
+    // Geodesic parabolic arc parameters
+    const baseTargetRange = ship.getAimRange(powerRatio);
+    const arcDist = baseTargetRange * (0.94 + Math.random() * 0.12);
+    const flightTime = Math.max(0.42, arcDist / hSpeed);
+    const peakHeight = Math.min(18, 3.2 + arcDist * 0.15);
+    const totalAngle = arcDist / R;
+    const h0 = 1.15;
 
-    const velocity = new THREE.Vector3(
-      dir.x * hSpeed + fwd.x * ship.speed * 0.25,
-      vy,
-      dir.z * hSpeed + fwd.z * ship.speed * 0.25
-    );
+    const originPos = startDir.clone().multiplyScalar(R + h0);
+
+    // Exact analytical ocean landing normal on the sphere
+    const landDir = startDir
+      .clone()
+      .multiplyScalar(Math.cos(totalAngle))
+      .addScaledVector(launchTan, Math.sin(totalAngle))
+      .normalize();
 
     // Cannonball visual mesh + glowing aura + soft additive bloom sprite
     const group = new THREE.Group();
@@ -124,16 +128,16 @@ export class CombatSystem {
     );
     ballHalo.scale.set(2.4, 2.4, 1);
     group.add(ballHalo);
-    group.position.copy(origin);
+    group.position.copy(originPos);
     this.scene.add(group);
 
-    // Glowing fiery ribbon trail (history of recent positions)
+    // Glowing fiery ribbon trail
     const trailMax = 14;
     const trailPositions = new Float32Array(trailMax * 3);
     for (let i = 0; i < trailMax; i++) {
-      trailPositions[i * 3] = origin.x;
-      trailPositions[i * 3 + 1] = origin.y;
-      trailPositions[i * 3 + 2] = origin.z;
+      trailPositions[i * 3] = originPos.x;
+      trailPositions[i * 3 + 1] = originPos.y;
+      trailPositions[i * 3 + 2] = originPos.z;
     }
     const trailGeo = new THREE.BufferGeometry();
     trailGeo.setAttribute('position', new THREE.BufferAttribute(trailPositions, 3));
@@ -145,17 +149,13 @@ export class CombatSystem {
     const trailLine = new THREE.Line(trailGeo, trailMat);
     this.scene.add(trailLine);
 
-    // Compute exact analytical ocean landing position (y(t) = y0 + vy*t - 0.5*g*t^2 = 0.05)
-    const yAboveWater = Math.max(0.01, origin.y - 0.05);
-    const exactFlightTime = (vy + Math.sqrt(vy * vy + 2 * g * yAboveWater)) / g;
-    const landX = origin.x + velocity.x * exactFlightTime;
-    const landZ = origin.z + velocity.z * exactFlightTime;
     const blastRadius = ship.getBlastRadius();
 
-    // Live landing-zone reticle on the ocean surface
+    // Live landing-zone reticle tangent to `landDir` on the ocean sphere
     const reticleColor = ship.isPlayer ? 0xffe082 : ship.team === 'blue' ? 0x8edbd6 : 0xff5a45;
     const landingGroup = new THREE.Group();
-    landingGroup.position.set(landX, 0.21, landZ);
+    landingGroup.position.copy(landDir).multiplyScalar(R + 0.24);
+    landingGroup.quaternion.setFromUnitVectors(UP_Y, landDir);
 
     const outerMat = new THREE.MeshBasicMaterial({
       color: reticleColor,
@@ -186,8 +186,7 @@ export class CombatSystem {
       side: THREE.DoubleSide,
       depthWrite: false,
     });
-    const centerDot = new THREE.Mesh(LANDING_DOT_GEO, dotMat);
-    landingGroup.add(centerDot);
+    landingGroup.add(new THREE.Mesh(LANDING_DOT_GEO, dotMat));
     this.scene.add(landingGroup);
 
     this.projectiles.push({
@@ -199,10 +198,15 @@ export class CombatSystem {
       landingGroup,
       landingFill: fillDisc,
       landingMats: [outerMat, fillMat, dotMat],
-      expectedFlightTime: exactFlightTime,
-      pos: origin.clone(),
-      vel: velocity,
-      gravity: g,
+      startDir,
+      launchTan,
+      landDir,
+      totalAngle,
+      flightTime,
+      peakHeight,
+      h0,
+      pos: originPos.clone(),
+      curDir: startDir.clone(),
       owner: ship,
       team: ship.team,
       damage: ship.getDamage(),
@@ -212,21 +216,36 @@ export class CombatSystem {
     });
 
     // Gunport muzzle flash flame burst & cel-shaded smoke puffs
-    this._spawnParticle(origin, dir.clone().multiplyScalar(5.8).add(new THREE.Vector3(0, 0.8, 0)), 0xffe49e, 1.35, 0.22);
-    this._spawnParticle(origin, dir.clone().multiplyScalar(4.0).add(new THREE.Vector3(0, 1.2, 0)), 0xff9436, 1.05, 0.3);
+    const sideTan = new THREE.Vector3().crossVectors(startDir, launchTan).normalize();
+    this._spawnParticle(
+      originPos,
+      launchTan.clone().multiplyScalar(5.8).addScaledVector(startDir, 0.8),
+      startDir,
+      0xffe49e,
+      1.35,
+      0.22
+    );
+    this._spawnParticle(
+      originPos,
+      launchTan.clone().multiplyScalar(4.0).addScaledVector(startDir, 1.2),
+      startDir,
+      0xff9436,
+      1.05,
+      0.3
+    );
     for (let s = 0; s < 3; s++) {
-      this._spawnParticle(
-        origin,
-        dir.clone().multiplyScalar(2.4 + Math.random() * 2.2).add(new THREE.Vector3((Math.random() - 0.5) * 1.6, 1.7 + Math.random() * 1.1, (Math.random() - 0.5) * 1.6)),
-        0xf3f5f2,
-        1.15,
-        0.82
-      );
+      const smokeVel = launchTan
+        .clone()
+        .multiplyScalar(2.4 + Math.random() * 2.2)
+        .addScaledVector(startDir, 1.7 + Math.random() * 1.1)
+        .addScaledVector(sideTan, (Math.random() - 0.5) * 1.6);
+      this._spawnParticle(originPos, smokeVel, startDir, 0xf3f5f2, 1.15, 0.82);
     }
   }
 
-  update(dt, ships) {
-    // Process staggered broadside shots
+  update(dt, ships, monsters = null) {
+    const R = getPlanetRadius();
+
     for (let i = this.pendingShots.length - 1; i >= 0; i--) {
       const s = this.pendingShots[i];
       s.delay -= dt;
@@ -236,18 +255,26 @@ export class CombatSystem {
       }
     }
 
-    // Update projectiles
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const p = this.projectiles[i];
       p.age += dt;
-      p.vel.y -= p.gravity * dt;
-      p.pos.addScaledVector(p.vel, dt);
+      const u = Math.min(1, p.age / p.flightTime);
+      const theta = p.totalAngle * u;
+
+      p.curDir
+        .copy(p.startDir)
+        .multiplyScalar(Math.cos(theta))
+        .addScaledVector(p.launchTan, Math.sin(theta))
+        .normalize();
+
+      const alt = p.h0 * (1 - u) + 4 * p.peakHeight * u * (1 - u);
+      p.pos.copy(p.curDir).multiplyScalar(R + alt);
       p.mesh.position.copy(p.pos);
 
-      // Animate landing-zone fill disc expanding to blastRadius as impact approaches
-      if (p.landingFill) {
-        const progress = Math.min(1, p.age / Math.max(0.1, p.expectedFlightTime));
-        p.landingFill.scale.setScalar(Math.max(0.12, p.blastRadius * progress));
+      // Keep landing reticle seated on current R & animate countdown fill
+      if (p.landingGroup) {
+        p.landingGroup.position.copy(p.landDir).multiplyScalar(R + 0.24);
+        p.landingFill.scale.setScalar(Math.max(0.12, p.blastRadius * u));
       }
 
       // Shift trail positions
@@ -262,42 +289,49 @@ export class CombatSystem {
       arr[2] = p.pos.z;
       p.trailGeo.attributes.position.needsUpdate = true;
 
-      // Glowing ember puffs along arc (gives that lush fiery streak from screenshot)
+      // Glowing ember puffs along curved arc
       p.trailSpawnAccum += dt;
       if (p.trailSpawnAccum >= 0.032) {
         p.trailSpawnAccum = 0;
+        const emberVel = p.curDir.clone().multiplyScalar(0.5);
         this._spawnParticle(
           p.pos,
-          new THREE.Vector3((Math.random() - 0.5) * 0.7, 0.5, (Math.random() - 0.5) * 0.7),
+          emberVel,
+          p.curDir,
           Math.random() < 0.65 ? 0xff9f38 : 0xffe082,
           0.62,
           0.32
         );
       }
 
-      // Check direct hit against enemy ship hull
+      // Direct hull / monster hit check on sphere
       let impacted = false;
-      if (p.pos.y <= 3.6 && p.age > 0.12) {
+      if (alt <= 3.6 && p.age > 0.12) {
         for (const ship of ships) {
           if (!ship.alive || ship.team === p.team) continue;
-          const dx = p.pos.x - ship.position.x;
-          const dz = p.pos.z - ship.position.z;
-          const hitR = ship.radius + 0.65;
-          if (dx * dx + dz * dz <= hitR * hitR) {
-            this._handleDirectHit(p, ship, ships);
+          const dist = surfaceDistance(p.curDir, ship.up, R);
+          if (dist <= ship.radius + 0.7) {
+            this._handleDirectHit(p, ship, ships, monsters, R);
             impacted = true;
             break;
           }
         }
+        if (!impacted && monsters && p.team === 'blue') {
+          if (monsters.checkDirectHit(p.curDir, p.damage, ships, this, p.owner.isPlayer)) {
+            this._spawnSplashVisual(p.curDir, p.blastRadius * 0.85, R);
+            this._applySplashDamage(p, p.curDir, ships, null, monsters, R);
+            impacted = true;
+          }
+        }
       }
 
-      // Check ocean surface impact -> AoE water explosion!
-      if (!impacted && p.pos.y <= 0.05) {
-        this._handleOceanExplosion(p, ships);
+      // Ocean impact when arc completes
+      if (!impacted && u >= 1.0) {
+        this._handleOceanExplosion(p, ships, monsters, R);
         impacted = true;
       }
 
-      if (impacted || p.age > 9) {
+      if (impacted || p.age > 10) {
         this.scene.remove(p.mesh);
         this.scene.remove(p.trailLine);
         p.trailGeo.dispose();
@@ -310,7 +344,7 @@ export class CombatSystem {
       }
     }
 
-    // Update particles
+    // Update particles with radial planetary gravity
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const pt = this.particles[i];
       pt.age += dt;
@@ -319,7 +353,9 @@ export class CombatSystem {
         pt.mesh.material.dispose();
         this.particles.splice(i, 1);
       } else {
-        pt.vel.y -= pt.gravity * dt;
+        if (pt.gravity > 0) {
+          pt.vel.addScaledVector(pt.upDir, -pt.gravity * dt);
+        }
         pt.mesh.position.addScaledVector(pt.vel, dt);
         const t = pt.age / pt.maxAge;
         const scale = pt.startScale * (pt.grow ? 1 + t * 1.4 : 1 - t * 0.7);
@@ -328,7 +364,7 @@ export class CombatSystem {
       }
     }
 
-    // Update expanding ocean splash rings
+    // Update expanding ocean splash rings on sphere
     for (let i = this.rings.length - 1; i >= 0; i--) {
       const r = this.rings[i];
       r.age += dt;
@@ -340,75 +376,131 @@ export class CombatSystem {
         const t = r.age / r.maxAge;
         const ease = 1 - Math.pow(1 - t, 2.2);
         const radius = r.startRadius + (r.endRadius - r.startRadius) * ease;
+        r.mesh.position.copy(r.dir).multiplyScalar(R + 0.18);
         r.mesh.scale.setScalar(radius);
         r.mesh.material.opacity = (1 - t) * r.startOpacity;
       }
     }
   }
 
-  _handleDirectHit(proj, hitShip, allShips) {
+  _handleDirectHit(proj, hitShip, allShips, monsters, R) {
     sound.playHit();
     const sunk = hitShip.takeDamage(proj.damage * 1.25);
     if (sunk) {
-      this._triggerShipSink(hitShip, proj.owner);
+      this._triggerShipSink(hitShip, proj.owner, R);
     }
 
-    // Fiery wood splinter burst
+    const up = hitShip.up;
+    const t1 = arbitraryTangent(up);
+    const t2 = new THREE.Vector3().crossVectors(up, t1).normalize();
     for (let i = 0; i < 10; i++) {
       const a = Math.random() * Math.PI * 2;
       const spd = 3 + Math.random() * 5;
-      this._spawnParticle(
-        proj.pos,
-        new THREE.Vector3(Math.cos(a) * spd, 3 + Math.random() * 5, Math.sin(a) * spd),
-        i % 2 === 0 ? 0xff7b1c : 0xffe066,
-        0.85,
-        0.55,
-        14
-      );
+      const vel = up
+        .clone()
+        .multiplyScalar(3 + Math.random() * 5)
+        .addScaledVector(t1, Math.cos(a) * spd)
+        .addScaledVector(t2, Math.sin(a) * spd);
+      this._spawnParticle(proj.pos, vel, up, i % 2 === 0 ? 0xff7b1c : 0xffe066, 0.85, 0.55, 14);
     }
 
-    // Also trigger splash shockwave around hit
-    this._applySplashDamage(proj, allShips, hitShip);
-    this._spawnSplashVisual(proj.pos.x, proj.pos.z, proj.blastRadius * 0.85);
+    this._applySplashDamage(proj, proj.curDir, allShips, hitShip, monsters, R);
+    this._spawnSplashVisual(proj.curDir, proj.blastRadius * 0.85, R);
   }
 
-  _handleOceanExplosion(proj, allShips) {
+  _handleOceanExplosion(proj, allShips, monsters, R) {
     const scaleFactor = proj.blastRadius / 4.2;
     sound.playSplash(scaleFactor);
     if (proj.owner.isPlayer && scaleFactor >= 1.35) {
       this.onShake?.(0.18 * scaleFactor);
     }
 
-    this._spawnSplashVisual(proj.pos.x, proj.pos.z, proj.blastRadius);
-    this._applySplashDamage(proj, allShips, null);
+    this._spawnSplashVisual(proj.landDir, proj.blastRadius, R);
+    this._applySplashDamage(proj, proj.landDir, allShips, null, monsters, R);
   }
 
-  _applySplashDamage(proj, allShips, excludeShip) {
+  _applySplashDamage(proj, impactDir, allShips, excludeShip, monsters, R) {
     const r = proj.blastRadius;
     for (const ship of allShips) {
       if (!ship.alive || ship.team === proj.team || ship === excludeShip) continue;
-      const dist = Math.hypot(ship.position.x - proj.pos.x, ship.position.z - proj.pos.z);
+      const dist = surfaceDistance(ship.up, impactDir, R);
       const effectiveRadius = r + ship.radius;
       if (dist <= effectiveRadius) {
         const falloff = Math.max(0.35, 1 - (dist / effectiveRadius) * 0.65);
         const sunk = ship.takeDamage(proj.damage * falloff);
         if (sunk) {
-          this._triggerShipSink(ship, proj.owner);
+          this._triggerShipSink(ship, proj.owner, R);
         }
       }
     }
+    if (monsters && proj.team === 'blue') {
+      monsters.damageInRadius(impactDir, r, proj.damage, allShips, this, proj.owner.isPlayer);
+    }
   }
 
-  _triggerShipSink(ship, killer) {
+  // Public helpers for monsters & Wave Bomb pickup!
+  spawnMonsterSplash(impactDir, blastRadius, fiery = false) {
+    this._spawnSplashVisual(impactDir, blastRadius, getPlanetRadius(), fiery);
+  }
+
+  shake(amount) {
+    this.onShake?.(amount);
+  }
+
+  notifyExternalShipSink(ship, killer) {
+    this._triggerShipSink(ship, killer, getPlanetRadius());
+  }
+
+  triggerWaveBomb(originShip, allShips, monsters) {
+    const R = getPlanetRadius();
+    const waveRadius = 30;
+    const waveDamage = 42;
+    const dir = originShip.up.clone().normalize();
+
+    sound.playSink();
+    this.onShake?.(0.75);
+
+    // Massive expanding turquoise & white tidal shockwave rings!
+    this._spawnRing(dir, 2.5, waveRadius, 0x22d3ee, 0.95, 1.05, R);
+    this._spawnRing(dir, 1.5, waveRadius * 0.8, 0xf4fcff, 0.9, 0.85, R);
+    this._spawnRing(dir, 1.0, waveRadius * 0.55, 0xa5f3fc, 0.75, 0.65, R);
+
+    // Damage all enemy ships in wave radius
+    for (const s of allShips) {
+      if (!s.alive || s.team === originShip.team) continue;
+      if (surfaceDistance(s.up, dir, R) <= waveRadius + s.radius) {
+        const sunk = s.takeDamage(waveDamage);
+        if (sunk) this._triggerShipSink(s, originShip, R);
+      }
+    }
+
+    // Damage / detonate all sea monsters in wave radius!
+    if (monsters) {
+      monsters.damageInRadius(dir, waveRadius, waveDamage, allShips, this, originShip.isPlayer);
+    }
+  }
+
+  _triggerShipSink(ship, killer, R) {
     sound.playSink();
     this.onShake?.(0.45);
-    this._spawnSplashVisual(ship.position.x, ship.position.z, 8.5, true);
+    this._spawnSplashVisual(ship.up, 8.5, R, true);
+
+    const up = ship.up;
+    const t1 = arbitraryTangent(up);
+    const t2 = new THREE.Vector3().crossVectors(up, t1).normalize();
+    const origin = up.clone().multiplyScalar(R + 1.5);
     for (let i = 0; i < 18; i++) {
       const a = Math.random() * Math.PI * 2;
       const spd = 3 + Math.random() * 7;
+      const vel = up
+        .clone()
+        .multiplyScalar(4 + Math.random() * 7)
+        .addScaledVector(t1, Math.cos(a) * spd)
+        .addScaledVector(t2, Math.sin(a) * spd);
       this._spawnParticle(
-        new THREE.Vector3(ship.position.x, 1.5, ship.position.z),
-        new THREE.Vector3(Math.cos(a) * spd, 4 + Math.random() * 7, Math.sin(a) * spd),
+        origin,
+        vel,
+        up,
         i % 3 === 0 ? 0xff5a1f : i % 3 === 1 ? 0xffd166 : 0xffffff,
         1.25,
         0.9,
@@ -418,30 +510,42 @@ export class CombatSystem {
     this.onShipSunk?.(ship, killer);
   }
 
-  _spawnSplashVisual(x, z, blastRadius, fiery = false) {
-    // Outer white ocean foam ring (exact blast radius!)
-    this._spawnRing(x, z, 0.8, blastRadius, 0xf0fbff, 0.85, 0.78);
-    // Secondary inner splash wave
+  _spawnSplashVisual(impactDir, blastRadius, R, fiery = false) {
+    const dir = impactDir.clone().normalize();
+    this._spawnRing(dir, 0.8, blastRadius, 0xf0fbff, 0.85, 0.78, R);
     this._spawnRing(
-      x,
-      z,
+      dir,
       0.5,
       blastRadius * 0.68,
       fiery || blastRadius > 5.5 ? 0xffb347 : 0xbbeeff,
       0.7,
-      0.52
+      0.52,
+      R
     );
 
-    // Water plume & explosion droplets scaled by blastRadius
+    const t1 = arbitraryTangent(dir);
+    const t2 = new THREE.Vector3().crossVectors(dir, t1).normalize();
+    const basePos = dir.clone().multiplyScalar(R + 0.25);
+
     const count = Math.min(22, Math.floor(7 + blastRadius * 1.3));
     const power = 0.7 + blastRadius * 0.14;
     for (let i = 0; i < count; i++) {
       const a = Math.random() * Math.PI * 2;
       const spread = (1.5 + Math.random() * 3.5) * power;
       const isFire = fiery || (blastRadius > 5.2 && i < count * 0.35);
+      const pos = basePos
+        .clone()
+        .addScaledVector(t1, (Math.random() - 0.5) * 0.8)
+        .addScaledVector(t2, (Math.random() - 0.5) * 0.8);
+      const vel = dir
+        .clone()
+        .multiplyScalar((4.5 + Math.random() * 5.5) * power)
+        .addScaledVector(t1, Math.cos(a) * spread)
+        .addScaledVector(t2, Math.sin(a) * spread);
       this._spawnParticle(
-        new THREE.Vector3(x + (Math.random() - 0.5) * 0.8, 0.25, z + (Math.random() - 0.5) * 0.8),
-        new THREE.Vector3(Math.cos(a) * spread, (4.5 + Math.random() * 5.5) * power, Math.sin(a) * spread),
+        pos,
+        vel,
+        dir,
         isFire ? 0xff9436 : 0xeaf8ff,
         0.65 + power * 0.35,
         0.6 + Math.random() * 0.3,
@@ -450,7 +554,7 @@ export class CombatSystem {
     }
   }
 
-  _spawnRing(x, z, startR, endR, color, opacity, duration) {
+  _spawnRing(dir, startR, endR, color, opacity, duration, R) {
     const mat = new THREE.MeshBasicMaterial({
       color,
       transparent: true,
@@ -459,11 +563,13 @@ export class CombatSystem {
       depthWrite: false,
     });
     const mesh = new THREE.Mesh(RING_GEO, mat);
-    mesh.position.set(x, 0.16, z);
+    mesh.position.copy(dir).multiplyScalar(R + 0.18);
+    mesh.quaternion.setFromUnitVectors(UP_Y, dir);
     mesh.scale.setScalar(startR);
     this.scene.add(mesh);
     this.rings.push({
       mesh,
+      dir: dir.clone(),
       age: 0,
       maxAge: duration,
       startRadius: startR,
@@ -472,7 +578,7 @@ export class CombatSystem {
     });
   }
 
-  _spawnParticle(pos, vel, color, scale, maxAge, gravity = 0) {
+  _spawnParticle(pos, vel, upDir, color, scale, maxAge, gravity = 0) {
     const mat = new THREE.MeshBasicMaterial({
       color,
       transparent: true,
@@ -486,6 +592,7 @@ export class CombatSystem {
     this.particles.push({
       mesh,
       vel,
+      upDir: upDir.clone().normalize(),
       age: 0,
       maxAge,
       startScale: scale,

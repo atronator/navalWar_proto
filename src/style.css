@@ -313,6 +313,36 @@ body::after {
   color: #f5efe0;
 }
 
+.dbg-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+  margin-bottom: 10px;
+  padding: 3px;
+  border-radius: 9px;
+  background: rgba(243, 235, 209, 0.06);
+  border: 1px solid rgba(243, 235, 209, 0.1);
+}
+
+.dbg-tab {
+  padding: 5px 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #9ab2ae;
+  font-family: 'Consolas', 'Courier New', monospace;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.dbg-tab.active {
+  background: #3d7c8d;
+  color: #f5efe0;
+}
+
 .debug-body {
   display: flex;
   flex-direction: column;
@@ -355,6 +385,31 @@ body::after {
 
 .dbg-check input {
   accent-color: #e6a85c;
+}
+
+.dbg-section-title {
+  margin-top: 4px;
+  font-family: 'Consolas', 'Courier New', monospace;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: #8edbd6;
+}
+
+.dbg-enemy-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px 8px;
+}
+
+.dbg-check.compact {
+  margin-top: 0;
+  font-size: 11px;
+  color: #d4e2df;
+}
+
+.dbg-check.compact input {
+  accent-color: #8edbd6;
 }
 
 .dbg-actions {

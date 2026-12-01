@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { ARENA_RADIUS, ISLANDS, ITEM_LIST, ITEM_TYPES } from './config.js';
+import { ISLANDS, ITEM_LIST, ITEM_TYPES } from './config.js';
+import { getPlanetRadius, surfaceDistance, randomSphereDir } from './planet.js';
 import { sound } from './audio.js';
 import { toonMat, addInkEdges } from './toon.js';
 
@@ -8,6 +9,7 @@ const BUOY_TOP_GEO = new THREE.ConeGeometry(0.78, 1.15, 8);
 const RING_GEO = new THREE.RingGeometry(1.65, 2.05, 24);
 RING_GEO.rotateX(-Math.PI / 2);
 
+const UP_Y = new THREE.Vector3(0, 1, 0);
 const spriteCache = new Map();
 
 function getIconSpriteMaterial(itemDef) {
@@ -18,7 +20,6 @@ function getIconSpriteMaterial(itemDef) {
   canvas.height = 128;
   const ctx = canvas.getContext('2d');
 
-  // Glowing badge circle
   ctx.beginPath();
   ctx.arc(64, 64, 52, 0, Math.PI * 2);
   ctx.fillStyle = 'rgba(7, 22, 40, 0.85)';
@@ -27,7 +28,6 @@ function getIconSpriteMaterial(itemDef) {
   ctx.strokeStyle = itemDef.color;
   ctx.stroke();
 
-  // Icon symbol
   ctx.font = 'bold 54px "Segoe UI Emoji", "Segoe UI", sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -46,7 +46,7 @@ export class ItemManager {
     this.onPlayerPickup = onPlayerPickup;
     this.items = [];
     this.spawnTimer = 1.5;
-    this.maxAmbientItems = 12;
+    this.maxAmbientItems = 14;
   }
 
   pickRandomType(allowRepair = true) {
@@ -60,11 +60,11 @@ export class ItemManager {
     return pool[0];
   }
 
-  spawnAt(x, z, typeId = null) {
+  spawnAtDir(dirVec, typeId = null) {
+    const dir = dirVec.clone().normalize();
     const def = typeId ? ITEM_TYPES[typeId] : this.pickRandomType(true);
     const group = new THREE.Group();
 
-    // Cozy illustrated harbor buoy (cream float base + color-coded striped cone top)
     const creamMat = toonMat(0xf5efe0);
     const accentMat = toonMat(def.hex);
 
@@ -97,43 +97,43 @@ export class ItemManager {
     sprite.position.set(0, 3.3, 0);
     group.add(sprite);
 
-    group.position.set(x, 0, z);
+    const R = getPlanetRadius();
+    group.position.copy(dir).multiplyScalar(R);
+    group.quaternion.setFromUnitVectors(UP_Y, dir);
     this.scene.add(group);
 
     this.items.push({
       def,
       mesh: group,
       ring,
-      x,
-      z,
+      dir,
       age: 0,
       phase: Math.random() * Math.PI * 2,
     });
   }
 
   spawnAmbient() {
-    for (let attempt = 0; attempt < 25; attempt++) {
-      const angle = Math.random() * Math.PI * 2;
-      const dist = 16 + Math.random() * (ARENA_RADIUS - 26);
-      const x = Math.cos(angle) * dist;
-      const z = Math.sin(angle) * dist;
-
+    const R = getPlanetRadius();
+    const dir = new THREE.Vector3();
+    for (let attempt = 0; attempt < 30; attempt++) {
+      randomSphereDir(dir);
       let clear = true;
       for (const isl of ISLANDS) {
-        if (Math.hypot(x - isl.x, z - isl.z) < isl.radius + 9) {
+        if (surfaceDistance(dir, isl.dir, R) < isl.radius + 7) {
           clear = false;
           break;
         }
       }
       if (clear) {
-        this.spawnAt(x, z);
+        this.spawnAtDir(dir);
         return;
       }
     }
   }
 
   update(dt, time, ships) {
-    // Periodically spawn ambient crates in the ocean
+    const R = getPlanetRadius();
+
     this.spawnTimer -= dt;
     if (this.spawnTimer <= 0) {
       this.spawnTimer = 4.5;
@@ -146,19 +146,17 @@ export class ItemManager {
       const it = this.items[i];
       it.age += dt;
 
-      // Bobbing & gentle rotation
-      it.mesh.position.y = Math.sin(time * 2.6 + it.phase) * 0.24;
+      const bob = Math.sin(time * 2.6 + it.phase) * 0.24;
+      it.mesh.position.copy(it.dir).multiplyScalar(R + bob);
       it.mesh.children[0].rotation.y = time * 0.9 + it.phase;
       it.mesh.children[1].rotation.y = time * 0.9 + it.phase;
       const pulse = 1 + Math.sin(time * 3.8 + it.phase) * 0.16;
       it.ring.scale.setScalar(pulse);
 
-      // Check ship collection
       let collected = false;
       for (const ship of ships) {
         if (!ship.alive) continue;
-        const dist = Math.hypot(ship.position.x - it.x, ship.position.z - it.z);
-        if (dist <= ship.radius + 2.3) {
+        if (surfaceDistance(ship.up, it.dir, R) <= ship.radius + 2.3) {
           const applied = ship.applyUpgrade(it.def.id);
           if (ship.isPlayer) {
             sound.playPickup();
@@ -169,7 +167,7 @@ export class ItemManager {
         }
       }
 
-      if (collected || it.age > 75) {
+      if (collected || it.age > 85) {
         this.scene.remove(it.mesh);
         it.ring.material.dispose();
         this.items.splice(i, 1);

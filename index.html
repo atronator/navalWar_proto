@@ -77,21 +77,20 @@
           <span>DEBUG TUNING</span>
           <button id="btn-debug-close" class="debug-close" title="Close">✕</button>
         </div>
-        <div class="debug-body">
+        <div class="dbg-tabs">
+          <button class="dbg-tab active" data-tab="general">PLAYER &amp; WORLD</button>
+          <button class="dbg-tab" data-tab="enemies">ENEMIES</button>
+        </div>
+        <div class="debug-body" id="dbg-tab-general">
           <label class="dbg-row">
-            <span>Enemies</span>
-            <input type="range" id="dbg-enemyCount" min="0" max="20" step="1" value="7" />
-            <span class="dbg-val" id="val-enemyCount">7</span>
+            <span>World Scale</span>
+            <input type="range" id="dbg-worldScale" min="0.55" max="2.2" step="0.05" value="1.0" />
+            <span class="dbg-val" id="val-worldScale">1.00</span>
           </label>
           <label class="dbg-row">
             <span>Ship Speed</span>
             <input type="range" id="dbg-shipSpeed" min="2" max="20" step="0.2" value="7.2" />
             <span class="dbg-val" id="val-shipSpeed">7.2</span>
-          </label>
-          <label class="dbg-row">
-            <span>Enemy Speed</span>
-            <input type="range" id="dbg-enemySpeed" min="1" max="20" step="0.2" value="7.2" />
-            <span class="dbg-val" id="val-enemySpeed">7.2</span>
           </label>
           <label class="dbg-row">
             <span>Turn Rate</span>
@@ -129,14 +128,60 @@
             <span class="dbg-val" id="val-chargeSpeed">1.25</span>
           </label>
           <label class="dbg-check">
+            <input type="checkbox" id="dbg-rainEnabled" checked />
+            <span>Cloud Rain</span>
+          </label>
+          <label class="dbg-check">
             <input type="checkbox" id="dbg-godMode" />
             <span>Invincible Flagship</span>
           </label>
-          <div class="dbg-actions">
-            <button id="dbg-save" class="dbg-btn accent">Save Settings</button>
-            <button id="dbg-heal" class="dbg-btn">Full Heal</button>
-            <button id="dbg-reset" class="dbg-btn secondary full-span">Reset Defaults</button>
+        </div>
+
+        <div class="debug-body hidden" id="dbg-tab-enemies">
+          <label class="dbg-row">
+            <span>Enemy Ships</span>
+            <input type="range" id="dbg-enemyCount" min="0" max="20" step="1" value="7" />
+            <span class="dbg-val" id="val-enemyCount">7</span>
+          </label>
+          <label class="dbg-row">
+            <span>Enemy Speed</span>
+            <input type="range" id="dbg-enemySpeed" min="1" max="20" step="0.2" value="7.2" />
+            <span class="dbg-val" id="val-enemySpeed">7.2</span>
+          </label>
+          <label class="dbg-row">
+            <span>Octo Delay (s)</span>
+            <input type="range" id="dbg-octopusDelay" min="0.5" max="4.0" step="0.1" value="2.0" />
+            <span class="dbg-val" id="val-octopusDelay">2.0</span>
+          </label>
+          <div class="dbg-section-title">ENEMY TYPES</div>
+          <div class="dbg-enemy-grid">
+            <label class="dbg-check compact">
+              <input type="checkbox" id="dbg-enableEnemyShips" checked />
+              <span>Pirate Ships</span>
+            </label>
+            <label class="dbg-check compact">
+              <input type="checkbox" id="dbg-enableSmallBombFish" checked />
+              <span>Small Bomb</span>
+            </label>
+            <label class="dbg-check compact">
+              <input type="checkbox" id="dbg-enableLargeBombFish" checked />
+              <span>Large Bomb</span>
+            </label>
+            <label class="dbg-check compact">
+              <input type="checkbox" id="dbg-enableFishSchools" checked />
+              <span>Fish School</span>
+            </label>
+            <label class="dbg-check compact">
+              <input type="checkbox" id="dbg-enableOctopus" checked />
+              <span>Octopus</span>
+            </label>
           </div>
+        </div>
+
+        <div class="dbg-actions">
+          <button id="dbg-save" class="dbg-btn accent">Save Settings</button>
+          <button id="dbg-heal" class="dbg-btn">Full Heal</button>
+          <button id="dbg-reset" class="dbg-btn secondary full-span">Reset Defaults</button>
         </div>
       </div>
 
@@ -186,7 +231,7 @@
             <div class="side-top">
               <span class="keycap">Q</span>
               <span class="side-label">PORT (L)</span>
-              <span class="keycap secondary">LMB</span>
+              <span class="keycap secondary">CLICK SIDE</span>
             </div>
             <div class="bar-track small">
               <div id="port-reload-fill" class="bar-fill reload-fill" style="width: 100%"></div>
@@ -204,7 +249,7 @@
             <div class="side-top">
               <span class="keycap">E</span>
               <span class="side-label">STARBOARD (R)</span>
-              <span class="keycap secondary">RMB</span>
+              <span class="keycap secondary">CLICK SIDE</span>
             </div>
             <div class="bar-track small">
               <div id="starboard-reload-fill" class="bar-fill reload-fill" style="width: 100%"></div>
@@ -255,8 +300,8 @@
         <div class="controls-grid">
           <div class="ctrl"><span class="keycap">W</span><span class="keycap">S</span> Raise / Lower Sails</div>
           <div class="ctrl"><span class="keycap">A</span><span class="keycap">D</span> Rudder Turn</div>
-          <div class="ctrl"><span class="keycap">Q</span> / <span class="keycap">LMB</span> Hold &amp; Release Port</div>
-          <div class="ctrl"><span class="keycap">E</span> / <span class="keycap">RMB</span> Hold &amp; Release Starboard</div>
+          <div class="ctrl"><span class="keycap">CLICK</span> Hold &amp; Release Either Side of Boat</div>
+          <div class="ctrl"><span class="keycap">Q</span> / <span class="keycap">E</span> Hold &amp; Release Port / Stbd</div>
           <div class="ctrl"><span class="keycap">SPACE</span> Hold &amp; Release Both</div>
           <div class="ctrl"><span class="keycap">ALT</span> + Drag / <span class="keycap">SCROLL</span> Orbit & Zoom</div>
         </div>

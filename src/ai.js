@@ -1,120 +1,113 @@
-import { ARENA_RADIUS, ISLANDS } from './config.js';
+import * as THREE from 'three';
+import { ISLANDS } from './config.js';
+import { getPlanetRadius, surfaceDistance, tangentDirection } from './planet.js';
 
-function wrapAngle(a) {
-  while (a > Math.PI) a -= Math.PI * 2;
-  while (a < -Math.PI) a += Math.PI * 2;
-  return a;
-}
+const _toTarget = new THREE.Vector3();
+const _steer = new THREE.Vector3();
+const _tangentOrbit = new THREE.Vector3();
+const _repel = new THREE.Vector3();
+const _predDir = new THREE.Vector3();
 
 export function updateShipAI(ship, dt, allShips, items, combat) {
   if (!ship.alive || ship.isPlayer) return;
 
+  const R = getPlanetRadius();
   ship.ai.retargetTimer -= dt;
 
-  // Find nearest alive enemy ship
+  // Find nearest alive enemy ship along spherical surface distance
   let target = null;
   let bestDist = Infinity;
   for (const other of allShips) {
     if (!other.alive || other.team === ship.team) continue;
-    const d = Math.hypot(other.position.x - ship.position.x, other.position.z - ship.position.z);
+    const d = surfaceDistance(ship.up, other.up, R);
     if (d < bestDist) {
       bestDist = d;
       target = other;
     }
   }
 
-  // Look for a nearby upgrade crate to scoop up opportunistically
+  // Opportunistic nearby buoy check
   let nearItem = null;
   let bestItemDist = 22;
   for (const it of items) {
-    const d = Math.hypot(it.x - ship.position.x, it.z - ship.position.z);
+    const d = surfaceDistance(ship.up, it.dir, R);
     if (d < bestItemDist) {
       bestItemDist = d;
       nearItem = it;
     }
   }
 
-  // Desired steering vector in XZ plane
-  let steerX = 0;
-  let steerZ = 0;
+  _steer.set(0, 0, 0);
 
   if (nearItem && (!target || bestDist > 16)) {
-    // Steer toward the nearby floating crate
-    steerX = nearItem.x - ship.position.x;
-    steerZ = nearItem.z - ship.position.z;
+    const dir = tangentDirection(ship.up, nearItem.dir, _toTarget);
+    if (dir) _steer.copy(dir);
     ship.throttle = 0.85;
   } else if (target) {
-    const dx = target.position.x - ship.position.x;
-    const dz = target.position.z - ship.position.z;
-    const dist = Math.max(0.001, Math.hypot(dx, dz));
-    const nx = dx / dist;
-    const nz = dz / dist;
+    const dir = tangentDirection(ship.up, target.up, _toTarget);
+    if (dir) {
+      const idealDist = ship.getCannonRange() * 0.65;
+      // Tangent vector perpendicular to `ship.up` and `toTarget` to circle for broadside!
+      _tangentOrbit.crossVectors(ship.up, dir).multiplyScalar(ship.ai.orbitDir).normalize();
 
-    // Ideal broadside combat distance (~65% of cannon range)
-    const idealDist = ship.getCannonRange() * 0.65;
+      let radialWeight = 0;
+      if (bestDist > idealDist + 6) radialWeight = 0.75;
+      else if (bestDist < idealDist - 7) radialWeight = -0.65;
+      else radialWeight = 0.08;
 
-    // Tangent vector to circle target and present broadside!
-    const tx = -nz * ship.ai.orbitDir;
-    const tz = nx * ship.ai.orbitDir;
+      _steer.copy(_tangentOrbit).addScaledVector(dir, radialWeight);
+      ship.throttle = bestDist > idealDist + 14 ? 1.0 : 0.72;
 
-    // Radial correction to stay near ideal broadside distance
-    let radialWeight = 0;
-    if (dist > idealDist + 6) radialWeight = 0.72;
-    else if (dist < idealDist - 7) radialWeight = -0.65;
-    else radialWeight = 0.08;
-
-    steerX = tx + nx * radialWeight;
-    steerZ = tz + nz * radialWeight;
-    ship.throttle = dist > idealDist + 14 ? 1.0 : 0.72;
-
-    // Occasionally flip orbit direction so naval engagements stay lively
-    if (ship.ai.retargetTimer <= 0) {
-      ship.ai.retargetTimer = 5 + Math.random() * 5;
-      if (Math.random() < 0.25) ship.ai.orbitDir *= -1;
+      if (ship.ai.retargetTimer <= 0) {
+        ship.ai.retargetTimer = 5 + Math.random() * 5;
+        if (Math.random() < 0.25) ship.ai.orbitDir *= -1;
+      }
     }
   } else {
-    // Patrol gently
-    ship.ai.wanderAngle += (Math.random() - 0.5) * dt * 0.6;
-    steerX = Math.sin(ship.ai.wanderAngle);
-    steerZ = Math.cos(ship.ai.wanderAngle);
+    _steer.copy(ship.forward);
     ship.throttle = 0.55;
   }
 
-  // Normalize desired tactical direction
-  const sLen = Math.hypot(steerX, steerZ);
-  if (sLen > 0.001) {
-    steerX /= sLen;
-    steerZ /= sLen;
+  if (_steer.lengthSq() > 1e-5) {
+    _steer.normalize();
+  } else {
+    _steer.copy(ship.forward);
   }
 
-  // Island avoidance repulsion
+  // Island avoidance repulsion in tangent plane
   for (const isl of ISLANDS) {
-    const dx = ship.position.x - isl.x;
-    const dz = ship.position.z - isl.z;
-    const dist = Math.hypot(dx, dz);
-    const safeDist = isl.radius + 16;
-    if (dist < safeDist && dist > 0.01) {
-      const strength = ((safeDist - dist) / safeDist) * 2.8;
-      steerX += (dx / dist) * strength;
-      steerZ += (dz / dist) * strength;
+    const dist = surfaceDistance(ship.up, isl.dir, R);
+    const safeDist = isl.radius + 14;
+    if (dist < safeDist && dist > 0.05) {
+      const away = tangentDirection(isl.dir, ship.up, _repel);
+      if (away) {
+        // Project `away` onto ship's tangent plane
+        away.addScaledVector(ship.up, -away.dot(ship.up));
+        if (away.lengthSq() > 1e-5) {
+          away.normalize();
+          const strength = ((safeDist - dist) / safeDist) * 2.8;
+          _steer.addScaledVector(away, strength);
+        }
+      }
     }
   }
 
-  // Arena boundary pull back toward center
-  const centerDist = Math.hypot(ship.position.x, ship.position.z);
-  if (centerDist > ARENA_RADIUS - 22) {
-    const pull = ((centerDist - (ARENA_RADIUS - 22)) / 22) * 2.4;
-    steerX -= (ship.position.x / centerDist) * pull;
-    steerZ -= (ship.position.z / centerDist) * pull;
+  // Project final steering vector onto ship tangent plane and convert to rudder input
+  _steer.addScaledVector(ship.up, -_steer.dot(ship.up));
+  if (_steer.lengthSq() > 1e-5) {
+    _steer.normalize();
+    const portDir = ship.getPortDir();
+    const fwdComp = _steer.dot(ship.forward);
+    const portComp = _steer.dot(portDir);
+    const angleDiff = Math.atan2(portComp, fwdComp);
+    ship.turnInput = Math.max(-1, Math.min(1, angleDiff * 2.2));
+  } else {
+    ship.turnInput = 0;
   }
 
-  // Convert desired vector to heading & rudder input
-  const desiredHeading = Math.atan2(steerX, steerZ);
-  const angleDiff = wrapAngle(desiredHeading - ship.heading);
-  ship.turnInput = Math.max(-1, Math.min(1, angleDiff * 2.2));
-
-  // Broadside firing check: only fire if an enemy is aligned with Port or Starboard flank!
-  const range = ship.getCannonRange() * 1.05;
+  // Broadside firing check on the sphere
+  const maxR = ship.getCannonRange();
+  const minR = Math.min(8.5, maxR * 0.25);
   const ballSpeed = ship.getBallSpeed();
   const portDir = ship.getPortDir();
   const stbdDir = ship.getStarboardDir();
@@ -122,36 +115,29 @@ export function updateShipAI(ship, dt, allShips, items, combat) {
   for (const enemy of allShips) {
     if (!enemy.alive || enemy.team === ship.team) continue;
 
-    // Predict enemy position slightly for slow cannonballs
-    const rawDist = Math.hypot(enemy.position.x - ship.position.x, enemy.position.z - ship.position.z);
-    if (rawDist > range + 6) continue;
+    const rawDist = surfaceDistance(ship.up, enemy.up, R);
+    if (rawDist > maxR + 6 || rawDist < 4) continue;
 
+    // Predict enemy position slightly along its forward tangent
     const flightEst = rawDist / Math.max(1, ballSpeed);
-    const enemyFwd = enemy.getForwardDir();
-    // Imperfect lead (0.7x) so player can dodge slow arcing shots
-    const predX = enemy.position.x + enemyFwd.x * enemy.speed * flightEst * 0.7;
-    const predZ = enemy.position.z + enemyFwd.z * enemy.speed * flightEst * 0.7;
+    const leadArc = enemy.speed * flightEst * 0.7;
+    _predDir.copy(enemy.up).addScaledVector(enemy.forward, leadArc / R).normalize();
 
-    const vx = predX - ship.position.x;
-    const vz = predZ - ship.position.z;
-    const predDist = Math.hypot(vx, vz);
-    if (predDist > range || predDist < 4) continue;
+    const predDist = surfaceDistance(ship.up, _predDir, R);
+    if (predDist > maxR * 1.04 || predDist < 4) continue;
 
-    const ux = vx / predDist;
-    const uz = vz / predDist;
+    const aimTan = tangentDirection(ship.up, _predDir, _toTarget);
+    if (!aimTan) continue;
 
-    const minR = Math.min(8.5, ship.getCannonRange() * 0.25);
-    const maxR = ship.getCannonRange();
     const aiPower = Math.max(0, Math.min(1, (predDist - minR) / Math.max(1, maxR - minR)));
 
-    // Alignment with Port (+right) or Starboard (-right) broadside (cos(18 deg) ~ 0.95)
-    const portDot = ux * portDir.x + uz * portDir.z;
+    const portDot = aimTan.dot(portDir);
     if (portDot > 0.94 && ship.canFire('port')) {
       combat.fireBroadside(ship, 'port', aiPower);
       break;
     }
 
-    const stbdDot = ux * stbdDir.x + uz * stbdDir.z;
+    const stbdDot = aimTan.dot(stbdDir);
     if (stbdDot > 0.94 && ship.canFire('starboard')) {
       combat.fireBroadside(ship, 'starboard', aiPower);
       break;

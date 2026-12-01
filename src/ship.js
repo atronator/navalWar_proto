@@ -1,5 +1,15 @@
 import * as THREE from 'three';
-import { ARENA_RADIUS, BASE_SHIP_STATS, ISLANDS } from './config.js';
+import { BASE_SHIP_STATS, ISLANDS } from './config.js';
+import {
+  getPlanetRadius,
+  surfaceDistance,
+  tangentDirection,
+  setSurfaceQuaternion,
+  arbitraryTangent,
+  advanceOnSphere,
+  rotateAroundUp,
+  projectLocalToSphere,
+} from './planet.js';
 import { toonMat, addInkEdges } from './toon.js';
 import { getSoftGlowTexture } from './environment.js';
 
@@ -18,6 +28,12 @@ const RIGGING_MAT = new THREE.LineBasicMaterial({
   transparent: true,
   opacity: 0.72,
 });
+
+const UP_Y = new THREE.Vector3(0, 1, 0);
+const _tmpTan = new THREE.Vector3();
+const _tmpQuat = new THREE.Quaternion();
+const _tiltQuat = new THREE.Quaternion();
+const _tiltEuler = new THREE.Euler();
 
 let sharedContactShadowTex = null;
 function getContactShadowTexture() {
@@ -46,10 +62,24 @@ export class Ship {
     this.team = options.team; // 'blue' | 'yellow'
     this.isPlayer = Boolean(options.isPlayer);
 
-    this.position = new THREE.Vector3(options.x || 0, 0, options.z || 0);
-    this.heading = options.heading || 0; // 0 = +Z forward, rotated around Y
+    // Spherical surface pose: radial `up` unit vector & tangent `forward` unit vector
+    this.up = options.dir ? options.dir.clone().normalize() : new THREE.Vector3(0, 1, 0);
+    if (options.forward) {
+      this.forward = options.forward.clone();
+      this.forward.addScaledVector(this.up, -this.forward.dot(this.up));
+      if (this.forward.lengthSq() < 1e-4) arbitraryTangent(this.up, this.forward);
+      else this.forward.normalize();
+    } else {
+      this.forward = arbitraryTangent(this.up);
+    }
+
+    const R = getPlanetRadius();
+    this.position = this.up.clone().multiplyScalar(R);
+    this.surfaceQuat = new THREE.Quaternion();
+    setSurfaceQuaternion(this.up, this.forward, this.surfaceQuat);
+
     this.speed = 0;
-    this.throttle = this.isPlayer ? 0.5 : 0.75; // 0, 0.33, 0.66, 1.0
+    this.throttle = this.isPlayer ? 0.5 : 0.75;
     this.turnInput = 0;
     this.heelAngle = 0;
     this.radius = 2.6;
@@ -64,7 +94,6 @@ export class Ship {
       cannonRange: 1,
     };
 
-    // Derived combat/movement stats
     this.maxHp = options.maxHp || BASE_SHIP_STATS.maxHp;
     this.hp = this.maxHp;
     this.alive = true;
@@ -72,38 +101,32 @@ export class Ship {
     this.sinkTimer = 0;
     this.hitFlash = 0;
 
-    // Broadside independent reload timers (seconds remaining)
     this.portCooldown = 0;
     this.starboardCooldown = 0;
-
-    // Player aiming power (0..1) for live water preview ring
     this.portAimPower = 1.0;
     this.starboardAimPower = 1.0;
+    this.hoveredSide = null;
 
-    // Wake spawning accumulator
     this.wakeTimer = 0;
     this.wakes = [];
 
-    // AI state (used by ai.js if non-player)
     this.ai = {
       orbitDir: Math.random() < 0.5 ? 1 : -1,
       retargetTimer: Math.random() * 1.5,
       targetId: null,
-      wanderAngle: Math.random() * Math.PI * 2,
+      wanderSpin: (Math.random() - 0.5) * 0.4,
     };
 
     this.mesh = this._buildShipMesh();
     this.mesh.position.copy(this.position);
-    this.mesh.rotation.y = this.heading;
+    this.mesh.quaternion.copy(this.surfaceQuat);
     scene.add(this.mesh);
 
-    // Broadside aim guides (player only)
     this.aimGuides = null;
     if (this.isPlayer) {
       this._buildAimGuides();
     }
 
-    // Floating 3D health bar sprite for non-player ships
     this.hpBar = null;
     if (!this.isPlayer) {
       this._buildHealthBar();
@@ -152,19 +175,32 @@ export class Ship {
   }
 
   getForwardDir() {
-    return new THREE.Vector3(Math.sin(this.heading), 0, Math.cos(this.heading));
-  }
-
-  // Starboard (right) vector when looking along +forward
-  getStarboardDir() {
-    return new THREE.Vector3(-Math.cos(this.heading), 0, Math.sin(this.heading));
+    return this.forward.clone();
   }
 
   getPortDir() {
-    return new THREE.Vector3(Math.cos(this.heading), 0, -Math.sin(this.heading));
+    return new THREE.Vector3().crossVectors(this.up, this.forward).normalize();
+  }
+
+  getStarboardDir() {
+    return new THREE.Vector3().crossVectors(this.forward, this.up).normalize();
+  }
+
+  syncToPlanetRadius() {
+    const R = getPlanetRadius();
+    this.position.copy(this.up).multiplyScalar(R);
+    this.mesh.position.copy(this.position);
+    if (this.isPlayer && this.aimGuides) {
+      this._rebuildAimGuides();
+      this.aimGuides.position.copy(this.position);
+      this.aimGuides.quaternion.copy(this.surfaceQuat);
+    }
   }
 
   applyUpgrade(itemId) {
+    if (itemId === 'waveBomb') {
+      return true;
+    }
     if (itemId === 'repair') {
       this.hp = Math.min(this.maxHp, this.hp + 30);
       this._updateHealthBar();
@@ -199,7 +235,7 @@ export class Ship {
       this.sinkTimer = 0;
       if (this.aimGuides) this.aimGuides.visible = false;
       if (this.hpBar) this.hpBar.visible = false;
-      return true; // sunk
+      return true;
     }
     return false;
   }
@@ -226,23 +262,22 @@ export class Ship {
   }
 
   update(dt, time, allShips) {
-    // Update wakes even while sinking
-    this._updateWakes(dt);
+    const R = getPlanetRadius();
+    this._updateWakes(dt, R);
 
     if (this.sinking) {
       this.sinkTimer += dt;
-      this.mesh.position.y = -this.sinkTimer * 2.2;
-      this.mesh.rotation.z += dt * 0.45;
-      this.mesh.rotation.x += dt * 0.25;
+      this.mesh.position.copy(this.up).multiplyScalar(R - this.sinkTimer * 2.2);
+      _tiltEuler.set(this.sinkTimer * 0.25, 0, this.sinkTimer * 0.55);
+      _tiltQuat.setFromEuler(_tiltEuler);
+      this.mesh.quaternion.copy(this.surfaceQuat).multiply(_tiltQuat);
       return;
     }
     if (!this.alive) return;
 
-    // Cooldowns
     if (this.portCooldown > 0) this.portCooldown = Math.max(0, this.portCooldown - dt);
     if (this.starboardCooldown > 0) this.starboardCooldown = Math.max(0, this.starboardCooldown - dt);
 
-    // Hit flash feedback on hull
     if (this.hitFlash > 0) {
       this.hitFlash = Math.max(0, this.hitFlash - dt);
       const t = this.hitFlash / 0.2;
@@ -251,74 +286,76 @@ export class Ship {
       this.hullMat.emissive.setRGB(0, 0, 0);
     }
 
-    // Slow, weighty acceleration toward throttle target
+    // Weighty naval acceleration
     const targetSpeed = this.getMaxSpeed() * this.throttle;
-    const accel = 2.6; // Deliberate naval inertia
-    this.speed += (targetSpeed - this.speed) * Math.min(1, dt * accel);
+    this.speed += (targetSpeed - this.speed) * Math.min(1, dt * 2.6);
 
-    // Rudder turning: turns smoothly even at low speed, stronger with steerageway
+    // Rudder turning around local radial `up`
     const speedFactor = 0.45 + 0.55 * (this.speed / Math.max(1, this.getMaxSpeed()));
-    this.heading += this.turnInput * this.getTurnRate() * speedFactor * dt;
+    const dHeading = this.turnInput * this.getTurnRate() * speedFactor * dt;
+    rotateAroundUp(this.forward, this.up, dHeading);
 
-    // Move along heading
-    const fwd = this.getForwardDir();
-    this.position.addScaledVector(fwd, this.speed * dt);
+    // Sail forward along great circle
+    advanceOnSphere(this.up, this.forward, this.speed * dt, R);
 
-    // Island collision resolution
+    // Island collision resolution along spherical great-circle distance
     for (const isl of ISLANDS) {
-      const dx = this.position.x - isl.x;
-      const dz = this.position.z - isl.z;
-      const minDist = isl.radius + this.radius + 1.5;
-      const distSq = dx * dx + dz * dz;
-      if (distSq < minDist * minDist && distSq > 0.0001) {
-        const dist = Math.sqrt(distSq);
-        const nx = dx / dist;
-        const nz = dz / dist;
-        this.position.x = isl.x + nx * minDist;
-        this.position.z = isl.z + nz * minDist;
-        this.speed *= 0.82;
+      const minDist = isl.radius + this.radius + 1.4;
+      const dist = surfaceDistance(this.up, isl.dir, R);
+      if (dist < minDist) {
+        const pushDir = tangentDirection(isl.dir, this.up, _tmpTan);
+        if (pushDir) {
+          const theta = minDist / R;
+          this.up
+            .copy(isl.dir)
+            .multiplyScalar(Math.cos(theta))
+            .addScaledVector(pushDir, Math.sin(theta))
+            .normalize();
+          this.forward.addScaledVector(this.up, -this.forward.dot(this.up));
+          if (this.forward.lengthSq() < 1e-4) arbitraryTangent(this.up, this.forward);
+          else this.forward.normalize();
+          this.speed *= 0.84;
+        }
       }
     }
 
-    // Ship-to-ship soft separation
+    // Soft ship-to-ship separation on the sphere
     for (const other of allShips) {
       if (other === this || !other.alive) continue;
-      const dx = this.position.x - other.position.x;
-      const dz = this.position.z - other.position.z;
       const minDist = this.radius + other.radius + 0.8;
-      const distSq = dx * dx + dz * dz;
-      if (distSq < minDist * minDist && distSq > 0.0001) {
-        const dist = Math.sqrt(distSq);
-        const push = (minDist - dist) * 0.5;
-        this.position.x += (dx / dist) * push;
-        this.position.z += (dz / dist) * push;
+      const dist = surfaceDistance(this.up, other.up, R);
+      if (dist < minDist && dist > 0.01) {
+        const pushDir = tangentDirection(other.up, this.up, _tmpTan);
+        if (pushDir) {
+          const pushArc = (minDist - dist) * 0.5;
+          this.up.addScaledVector(pushDir, pushArc / R).normalize();
+          this.forward.addScaledVector(this.up, -this.forward.dot(this.up)).normalize();
+        }
       }
     }
 
-    // Arena circular boundary
-    const distFromCenter = Math.hypot(this.position.x, this.position.z);
-    if (distFromCenter > ARENA_RADIUS - 3) {
-      const scale = (ARENA_RADIUS - 3) / distFromCenter;
-      this.position.x *= scale;
-      this.position.z *= scale;
-    }
+    // Update world surface position & tangent quaternion
+    this.position.copy(this.up).multiplyScalar(R);
+    setSurfaceQuaternion(this.up, this.forward, this.surfaceQuat);
 
-    // Visual bobbing & turning heel
-    const bob = Math.sin(time * 2.1 + this.position.x * 0.09) * 0.16;
-    const pitch = Math.cos(time * 1.7 + this.position.z * 0.09) * 0.035;
+    // Visual bobbing & turning heel applied ONLY to hull mesh
+    const bob = Math.sin(time * 2.1 + this.id * 1.7) * 0.16;
+    const pitch = Math.cos(time * 1.7 + this.id * 2.3) * 0.035;
     const targetHeel = -this.turnInput * 0.14 * (this.speed / Math.max(1, this.getMaxSpeed()));
     this.heelAngle += (targetHeel - this.heelAngle) * Math.min(1, dt * 4.5);
 
-    this.mesh.position.set(this.position.x, bob, this.position.z);
-    this.mesh.rotation.set(pitch, this.heading, this.heelAngle);
+    this.mesh.position.copy(this.up).multiplyScalar(R + bob);
+    _tiltEuler.set(pitch, 0, this.heelAngle);
+    _tiltQuat.setFromEuler(_tiltEuler);
+    this.mesh.quaternion.copy(this.surfaceQuat).multiply(_tiltQuat);
 
-    // Sail puff animation based on throttle
+    // Sail puff animation
     const puff = 0.82 + this.throttle * 0.32 + Math.sin(time * 3.5 + this.id) * 0.04;
     for (const sail of this.sails) {
       sail.scale.z = puff;
     }
 
-    // Crisp V-shaped bow wave scales smoothly with forward speed
+    // V-shaped bow wave
     if (this.bowWaveGroup) {
       const spdNorm = Math.min(1, this.speed / Math.max(1, this.getMaxSpeed()));
       this.bowWaveGroup.visible = spdNorm > 0.08;
@@ -326,54 +363,68 @@ export class Ship {
       this.bowWaveMat.opacity = spdNorm * 0.62;
     }
 
-    // Player broadside aiming guides: keep flat on ocean surface (single-axis Y rotation only)
+    // Player curved broadside aiming guides: pure surfaceQuat (zero heel/pitch!)
     if (this.aimGuides) {
-      this.aimGuides.position.set(this.position.x, 0.2, this.position.z);
-      this.aimGuides.rotation.set(0, this.heading, 0);
+      this.aimGuides.position.copy(this.position);
+      this.aimGuides.quaternion.copy(this.surfaceQuat);
 
       const pReady = this.portCooldown <= 0;
       const sReady = this.starboardCooldown <= 0;
-      this.portGuideMat.opacity = pReady ? 0.22 : 0.08;
-      this.portLineMat.opacity = pReady ? 0.95 : 0.45;
-      this.starboardGuideMat.opacity = sReady ? 0.22 : 0.08;
-      this.starboardLineMat.opacity = sReady ? 0.95 : 0.45;
+      const pHover = this.hoveredSide === 'port';
+      const sHover = this.hoveredSide === 'starboard';
+      this.portGuideMat.opacity = pReady ? (pHover ? 0.32 : 0.16) : 0.06;
+      this.portLineMat.opacity = pReady ? (pHover ? 1.0 : 0.78) : 0.35;
+      this.starboardGuideMat.opacity = sReady ? (sHover ? 0.32 : 0.16) : 0.06;
+      this.starboardLineMat.opacity = sReady ? (sHover ? 1.0 : 0.78) : 0.35;
 
-      if (this.portPreviewGroup) {
-        this.portPreviewGroup.position.x = this.getAimRange(this.portAimPower);
-      }
-      if (this.starboardPreviewGroup) {
-        this.starboardPreviewGroup.position.x = -this.getAimRange(this.starboardAimPower);
-      }
+      this._positionCurvedPreview(this.portPreviewGroup, 1, this.getAimRange(this.portAimPower), R);
+      this._positionCurvedPreview(this.starboardPreviewGroup, -1, this.getAimRange(this.starboardAimPower), R);
     }
 
-    // Spawn white foam wakes behind stern
+    // Spawn foam wakes behind stern
     this.wakeTimer += dt * (0.4 + this.speed * 0.48);
     if (this.wakeTimer >= 0.45 && this.speed > 1.0) {
       this.wakeTimer = 0;
-      this._spawnWake();
+      this._spawnWake(R);
     }
   }
 
-  _spawnWake() {
-    const fwd = this.getForwardDir();
+  _positionCurvedPreview(previewGroup, dirSign, dist, R) {
+    if (!previewGroup) return;
+    const theta = dist / R;
+    const r = R + 0.25;
+    previewGroup.position.set(
+      dirSign * Math.sin(theta) * r,
+      Math.cos(theta) * r - R,
+      0
+    );
+    previewGroup.rotation.set(0, 0, -dirSign * theta);
+  }
+
+  _spawnWake(R) {
+    const port = this.getPortDir();
+    const wakeDir = this.up
+      .clone()
+      .addScaledVector(this.forward, -3.0 / R)
+      .addScaledVector(port, ((Math.random() - 0.5) * 0.5) / R)
+      .normalize();
+
     const mat = new THREE.MeshBasicMaterial({
       color: 0xe6f7ff,
       transparent: true,
       opacity: 0.55,
       depthWrite: false,
+      side: THREE.DoubleSide,
     });
     const wake = new THREE.Mesh(WAKE_GEO, mat);
-    wake.position.set(
-      this.position.x - fwd.x * 3.0 + (Math.random() - 0.5) * 0.5,
-      0.12,
-      this.position.z - fwd.z * 3.0 + (Math.random() - 0.5) * 0.5
-    );
+    wake.position.copy(wakeDir).multiplyScalar(R + 0.14);
+    wake.quaternion.setFromUnitVectors(UP_Y, wakeDir);
     wake.scale.setScalar(0.85);
     this.scene.add(wake);
-    this.wakes.push({ mesh: wake, age: 0, maxAge: 2.2 });
+    this.wakes.push({ mesh: wake, dir: wakeDir, age: 0, maxAge: 2.2 });
   }
 
-  _updateWakes(dt) {
+  _updateWakes(dt, R) {
     for (let i = this.wakes.length - 1; i >= 0; i--) {
       const w = this.wakes[i];
       w.age += dt;
@@ -383,6 +434,7 @@ export class Ship {
         this.wakes.splice(i, 1);
       } else {
         const t = w.age / w.maxAge;
+        w.mesh.position.copy(w.dir).multiplyScalar(R + 0.14);
         w.mesh.scale.setScalar(0.85 + t * 2.4);
         w.mesh.material.opacity = (1 - t) * 0.5;
       }
@@ -398,7 +450,6 @@ export class Ship {
     group.add(hullRoot);
 
     const isBlue = this.team === 'blue';
-    // Cozy illustrated harbor palette: Cream/Slate-Teal for Blue team, Terracotta/Ochre for Rival Fleet
     const sailColor = this.isPlayer ? 0xf5efe0 : isBlue ? 0x488596 : 0xd98f45;
     const trimColor = this.isPlayer ? 0xc85a43 : isBlue ? 0xf3ebd1 : 0xc4513d;
 
@@ -409,7 +460,6 @@ export class Ship {
     const trimMat = toonMat(trimColor);
     const sailMat = toonMat(sailColor, { side: THREE.DoubleSide });
 
-    // Soft water contact shadow directly beneath hull
     const shadowPlane = new THREE.Mesh(
       new THREE.PlaneGeometry(4.4, 8.6),
       new THREE.MeshBasicMaterial({
@@ -419,12 +469,11 @@ export class Ship {
       })
     );
     shadowPlane.rotation.x = -Math.PI / 2;
-    shadowPlane.position.set(0, 0.11, 0.35);
+    shadowPlane.position.set(0, 0.12, 0.35);
     hullRoot.add(shadowPlane);
 
-    // Crisp V-shaped bow wave foam streaks
     this.bowWaveGroup = new THREE.Group();
-    this.bowWaveGroup.position.set(0, 0.14, 3.85);
+    this.bowWaveGroup.position.set(0, 0.15, 3.85);
     this.bowWaveMat = new THREE.MeshBasicMaterial({
       color: 0xf4fcff,
       transparent: true,
@@ -444,21 +493,17 @@ export class Ship {
     this.bowWaveGroup.add(bowR);
     hullRoot.add(this.bowWaveGroup);
 
-    // Main sculpted wooden hull (elongated along Z)
-    const hullGeo = new THREE.BoxGeometry(2.35, 1.25, 5.4);
-    const hull = new THREE.Mesh(hullGeo, this.hullMat);
+    const hull = new THREE.Mesh(new THREE.BoxGeometry(2.35, 1.25, 5.4), this.hullMat);
     hull.position.set(0, 0.45, 0);
     hull.castShadow = true;
     hull.receiveShadow = true;
     addInkEdges(hull);
     hullRoot.add(hull);
 
-    // Horizontal wooden hull strake/plank accent band
     const strake = new THREE.Mesh(new THREE.BoxGeometry(2.43, 0.22, 5.42), plankAccentMat);
     strake.position.set(0, 0.52, 0);
     hullRoot.add(strake);
 
-    // Pointed bow (+Z)
     const bowGeo = new THREE.ConeGeometry(1.58, 2.3, 4);
     bowGeo.rotateY(Math.PI / 4);
     bowGeo.rotateX(Math.PI / 2);
@@ -469,13 +514,11 @@ export class Ship {
     addInkEdges(bow);
     hullRoot.add(bow);
 
-    // Deck planking
     const deck = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.16, 5.1), deckMat);
     deck.position.set(0, 1.08, 0.05);
     deck.receiveShadow = true;
     hullRoot.add(deck);
 
-    // Raised stern / cozy harbor cabin (-Z) with warm glowing stern windows & lantern
     const stern = new THREE.Mesh(
       new THREE.BoxGeometry(2.2, 0.9, 1.85),
       toonMat(this.isPlayer ? 0x467988 : isBlue ? 0x5c8c99 : 0xb8523f)
@@ -485,7 +528,6 @@ export class Ship {
     addInkEdges(stern);
     hullRoot.add(stern);
 
-    // Warm stern lantern(s)
     const lanternPositions = this.isPlayer ? [-0.65, 0.65] : [0];
     const lanternMat = new THREE.MeshBasicMaterial({ color: 0xffe49e });
     for (const lx of lanternPositions) {
@@ -508,7 +550,6 @@ export class Ship {
       hullRoot.add(glow);
     }
 
-    // Decorative side trim rail
     const railL = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.24, 5.3), trimMat);
     railL.position.set(1.18, 1.16, 0);
     addInkEdges(railL);
@@ -517,13 +558,11 @@ export class Ship {
     railR.position.x = -1.18;
     hullRoot.add(railR);
 
-    // Bowsprit pointing forward
     const bowsprit = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.15, 2.9, 6), darkWoodMat);
     bowsprit.rotation.x = Math.PI / 2 - 0.28;
     bowsprit.position.set(0, 1.32, 4.4);
     hullRoot.add(bowsprit);
 
-    // Masts, Crow's Nest & Billowing Sails
     this.sails = [];
     const mastConfigs = [
       { z: 0.45, height: 5.7, sailW: 3.15, sailH: 2.85, sailY: 3.25, hasCrowsNest: true },
@@ -539,7 +578,6 @@ export class Ship {
       mast.castShadow = true;
       hullRoot.add(mast);
 
-      // Crow's nest on main mast
       if (m.hasCrowsNest) {
         const nest = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.32, 0.44, 7), darkWoodMat);
         nest.position.set(0, 5.35, m.z);
@@ -547,7 +585,6 @@ export class Ship {
         hullRoot.add(nest);
       }
 
-      // Yardarm
       const yard = new THREE.Mesh(
         new THREE.CylinderGeometry(0.06, 0.06, m.sailW + 0.55, 6),
         darkWoodMat
@@ -556,7 +593,6 @@ export class Ship {
       yard.position.set(0, m.sailY + m.sailH * 0.48, m.z + 0.12);
       hullRoot.add(yard);
 
-      // Curved billowing sail
       const sailGeo = new THREE.PlaneGeometry(m.sailW, m.sailH, 8, 6);
       const posAttr = sailGeo.attributes.position;
       for (let i = 0; i < posAttr.count; i++) {
@@ -576,31 +612,22 @@ export class Ship {
       this.sails.push(sail);
     }
 
-    // Crisp rope rigging lines (shrouds & stays)
     const rigPts = [
-      // Forestay from main mast top to bowsprit tip
       new THREE.Vector3(0, 6.2, 0.45), new THREE.Vector3(0, 1.9, 5.5),
-      // Stay between main mast and mizzen mast
       new THREE.Vector3(0, 6.0, 0.45), new THREE.Vector3(0, 5.1, -1.4),
-      // Backstay to stern
       new THREE.Vector3(0, 5.1, -1.4), new THREE.Vector3(0, 1.9, -2.7),
-      // Main mast shrouds to port & starboard rails
       new THREE.Vector3(0, 5.3, 0.45), new THREE.Vector3(1.15, 1.2, 0.35),
       new THREE.Vector3(0, 5.3, 0.45), new THREE.Vector3(-1.15, 1.2, 0.35),
-      // Mizzen mast shrouds
       new THREE.Vector3(0, 4.3, -1.4), new THREE.Vector3(1.1, 1.5, -1.5),
       new THREE.Vector3(0, 4.3, -1.4), new THREE.Vector3(-1.1, 1.5, -1.5),
     ];
-    const rigGeo = new THREE.BufferGeometry().setFromPoints(rigPts);
-    hullRoot.add(new THREE.LineSegments(rigGeo, RIGGING_MAT));
+    hullRoot.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(rigPts), RIGGING_MAT));
 
-    // Top pennant flag
     const pennant = new THREE.Mesh(new THREE.ConeGeometry(0.28, 1.45, 3), trimMat);
     pennant.rotation.x = -Math.PI / 2;
     pennant.position.set(0, 6.65, -0.15);
     hullRoot.add(pennant);
 
-    // Player flagship crisp cream-white water halo
     if (this.isPlayer) {
       const ringGeo = new THREE.RingGeometry(3.45, 3.85, 32);
       ringGeo.rotateX(-Math.PI / 2);
@@ -612,11 +639,10 @@ export class Ship {
         depthWrite: false,
       });
       const halo = new THREE.Mesh(ringGeo, ringMat);
-      halo.position.y = 0.16;
+      halo.position.y = 0.17;
       group.add(halo);
     }
 
-    // Dynamic broadside cannons container
     this.cannonGroup = new THREE.Group();
     hullRoot.add(this.cannonGroup);
     this._rebuildCannons();
@@ -632,7 +658,6 @@ export class Ship {
     const span = Math.min(4.2, 1.4 + count * 0.45);
     for (let i = 0; i < count; i++) {
       const z = count === 1 ? 0 : -span * 0.5 + (i / (count - 1)) * span;
-      // Port (+X in local ship frame) gunport + barrel
       const portGunport = new THREE.Mesh(GUNPORT_GEO, GUNPORT_MAT);
       portGunport.position.set(1.19, 0.88, z);
       this.cannonGroup.add(portGunport);
@@ -640,7 +665,6 @@ export class Ship {
       portBarrel.position.set(1.36, 0.9, z);
       this.cannonGroup.add(portBarrel);
 
-      // Starboard (-X in local ship frame) gunport + barrel
       const stbdGunport = new THREE.Mesh(GUNPORT_GEO, GUNPORT_MAT);
       stbdGunport.position.set(-1.19, 0.88, z);
       this.cannonGroup.add(stbdGunport);
@@ -652,8 +676,8 @@ export class Ship {
 
   _buildAimGuides() {
     this.aimGuides = new THREE.Group();
-    this.aimGuides.position.set(this.position.x, 0.2, this.position.z);
-    this.aimGuides.rotation.set(0, this.heading, 0);
+    this.aimGuides.position.copy(this.position);
+    this.aimGuides.quaternion.copy(this.surfaceQuat);
     this.portGuideMat = new THREE.MeshBasicMaterial({
       color: 0x162b36,
       transparent: true,
@@ -686,6 +710,19 @@ export class Ship {
     this._rebuildAimGuides();
   }
 
+  // Curve any flat XZ BufferGeometry onto the ocean sphere!
+  _curveGeometryToSphere(geo, lift, R) {
+    const pos = geo.attributes.position;
+    const p = new THREE.Vector3();
+    for (let i = 0; i < pos.count; i++) {
+      projectLocalToSphere(pos.getX(i), pos.getZ(i), lift, R, p);
+      pos.setXYZ(i, p.x, p.y, p.z);
+    }
+    pos.needsUpdate = true;
+    geo.computeBoundingSphere();
+    return geo;
+  }
+
   _rebuildAimGuides() {
     if (!this.aimGuides) return;
     while (this.aimGuides.children.length > 0) {
@@ -698,57 +735,60 @@ export class Ship {
         }
       }
     }
+
+    const R = getPlanetRadius();
     const range = this.getCannonRange();
     const blastR = this.getBlastRadius();
-    const arcSpan = 0.42; // ~24 deg broadside sector
+    const arcSpan = 0.42;
     const innerR = 4.2;
 
     const buildSideGuide = (baseAngle, fillMat, lineMat, dirSign) => {
-      // Soft filled sector showing cannon reach
-      const sectorGeo = new THREE.RingGeometry(innerR, range, 24, 1, baseAngle - arcSpan * 0.5, arcSpan);
+      // Subdivided radial sector curved smoothly across the sphere surface!
+      const sectorGeo = new THREE.RingGeometry(innerR, range, 22, 12, baseAngle - arcSpan * 0.5, arcSpan);
       sectorGeo.rotateX(-Math.PI / 2);
+      this._curveGeometryToSphere(sectorGeo, 0.2, R);
       this.aimGuides.add(new THREE.Mesh(sectorGeo, fillMat));
 
-      // Crisp outer range arc rim
-      const outerArcGeo = new THREE.RingGeometry(range - 0.55, range + 0.15, 28, 1, baseAngle - arcSpan * 0.5, arcSpan);
+      // Crisp curved outer range arc rim
+      const outerArcGeo = new THREE.RingGeometry(range - 0.55, range + 0.15, 24, 1, baseAngle - arcSpan * 0.5, arcSpan);
       outerArcGeo.rotateX(-Math.PI / 2);
+      this._curveGeometryToSphere(outerArcGeo, 0.23, R);
       this.aimGuides.add(new THREE.Mesh(outerArcGeo, lineMat));
 
-      // Side radial range lines
+      // Curved side radial lines hugging the ocean
       for (const edgeSign of [-1, 1]) {
         const a = baseAngle + edgeSign * arcSpan * 0.5;
-        const pts = [
-          new THREE.Vector3(Math.cos(a) * innerR, 0.02, -Math.sin(a) * innerR),
-          new THREE.Vector3(Math.cos(a) * range, 0.02, -Math.sin(a) * range),
-        ];
-        const lineGeo = new THREE.BufferGeometry().setFromPoints(pts);
-        this.aimGuides.add(new THREE.Line(lineGeo, lineMat));
+        const pts = [];
+        const segs = 14;
+        for (let k = 0; k <= segs; k++) {
+          const d = innerR + ((range - innerR) * k) / segs;
+          pts.push(projectLocalToSphere(Math.cos(a) * d, -Math.sin(a) * d, 0.23, R));
+        }
+        this.aimGuides.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), lineMat));
       }
 
-      // Predicted ocean blast-radius landing preview ring (moves with charge strength!)
+      // Sliding blast-radius preview ring curved slightly to hug the sphere
       const previewGroup = new THREE.Group();
       const previewRingGeo = new THREE.RingGeometry(Math.max(0.5, blastR - 0.3), blastR, 24);
       previewRingGeo.rotateX(-Math.PI / 2);
-      const previewRing = new THREE.Mesh(previewRingGeo, lineMat);
-      previewRing.position.y = 0.03;
-      previewGroup.add(previewRing);
+      this._curveGeometryToSphere(previewRingGeo, 0.02, R);
+      previewGroup.add(new THREE.Mesh(previewRingGeo, lineMat));
 
-      // Center dot inside predicted impact zone
       const dotGeo = new THREE.CircleGeometry(0.45, 12);
       dotGeo.rotateX(-Math.PI / 2);
-      const dot = new THREE.Mesh(dotGeo, lineMat);
-      dot.position.y = 0.03;
-      previewGroup.add(dot);
+      previewGroup.add(new THREE.Mesh(dotGeo, lineMat));
 
-      const initialDist = this.getAimRange(dirSign > 0 ? this.portAimPower : this.starboardAimPower);
-      previewGroup.position.set(dirSign * initialDist, 0, 0);
+      this._positionCurvedPreview(
+        previewGroup,
+        dirSign,
+        this.getAimRange(dirSign > 0 ? this.portAimPower : this.starboardAimPower),
+        R
+      );
       this.aimGuides.add(previewGroup);
       return previewGroup;
     };
 
-    // Port (+X in local ship frame -> baseAngle 0)
     this.portPreviewGroup = buildSideGuide(0, this.portGuideMat, this.portLineMat, 1);
-    // Starboard (-X in local ship frame -> baseAngle PI)
     this.starboardPreviewGroup = buildSideGuide(Math.PI, this.starboardGuideMat, this.starboardLineMat, -1);
   }
 

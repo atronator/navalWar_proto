@@ -1,19 +1,23 @@
-export const ARENA_RADIUS = 135;
+import * as THREE from 'three';
+
+// Compact tiny-planet base radius (scaled live by BASE_SHIP_STATS.worldScale)
+export const BASE_PLANET_RADIUS = 64;
+
+// Islands distributed around the 3D sphere using unit direction vectors!
+// Note: Player spawns near the North Pole (0, 1, 0), so Island 0 is immediately visible nearby.
+function norm(x, y, z) {
+  return new THREE.Vector3(x, y, z).normalize();
+}
 
 export const ISLANDS = [
-  // Prominent northeast rocky island with lighthouse (inspired by screenshot)
-  { x: 78, z: -72, radius: 26, height: 15, hasLighthouse: true, palms: 9 },
-  // Southwest reef island
-  { x: -84, z: 68, radius: 19, height: 10, hasLighthouse: false, palms: 6 },
-  // Northwest rocky outcrop
-  { x: -72, z: -76, radius: 15, height: 9, hasLighthouse: false, palms: 4 },
-  // Southeast small islet
-  { x: 82, z: 72, radius: 14, height: 8, hasLighthouse: false, palms: 4 },
+  // Single cozy lighthouse harbor island on the ocean planet
+  { dir: norm(0.42, 0.78, -0.46), radius: 17, height: 12, hasLighthouse: true, palms: 7 },
 ];
 
 // Deliberately slow naval movement and slow arcing cannonballs
 export const DEFAULT_SHIP_STATS = {
   maxHp: 100,
+  worldScale: 1.0,        // Planet radius multiplier (0.55x to 2.2x)
   shipSpeed: 7.2,         // Player & ally sailing speed (units/sec)
   enemySpeed: 7.2,        // Enemy AI sailing speed (units/sec)
   turnRate: 0.72,         // Deliberate rudder turning (rad/sec)
@@ -25,10 +29,17 @@ export const DEFAULT_SHIP_STATS = {
   damage: 16,             // Base direct/splash damage per cannonball
   enemyCount: 7,          // Target enemy count in wave
   chargeSpeed: 1.25,      // Power bar oscillation speed (sweeps/sec)
+  octopusDelay: 2.0,      // Seconds red warning circle shows before octopus tentacle erupts
+  rainEnabled: true,      // Toggle localized cloud rain & water ripples
   godMode: false,         // Invincible player flagship toggle
+  enableEnemyShips: true,
+  enableSmallBombFish: true,
+  enableLargeBombFish: true,
+  enableFishSchools: true,
+  enableOctopus: true,
 };
 
-export const DEBUG_STORAGE_KEY = 'broadside_debug_tuning_v1';
+export const DEBUG_STORAGE_KEY = 'broadside_debug_tuning_v2';
 
 export const BASE_SHIP_STATS = { ...DEFAULT_SHIP_STATS };
 
@@ -116,6 +127,16 @@ export const ITEM_TYPES = {
     hex: 0x2dd4bf,
     symbol: '✚',
     weight: 0.45,
+    maxLevel: 99,
+  },
+  waveBomb: {
+    id: 'waveBomb',
+    label: 'Wave Bomb',
+    toast: '🌊 WAVE BOMB BLAST!',
+    color: '#22d3ee',
+    hex: 0x22d3ee,
+    symbol: '🌊',
+    weight: 0.35,
     maxLevel: 99,
   },
 };
