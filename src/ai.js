@@ -1,25 +1,33 @@
 import * as THREE from 'three';
 import { ISLANDS } from './config.js';
-import { getPlanetRadius, surfaceDistance, tangentDirection } from './planet.js';
+import {
+  getBoardHalfSize,
+  getPlanetRadius,
+  isBoardMode,
+  worldSurfaceDistance,
+  worldTangentDirection,
+} from './planet.js';
 
 const _toTarget = new THREE.Vector3();
 const _steer = new THREE.Vector3();
 const _tangentOrbit = new THREE.Vector3();
 const _repel = new THREE.Vector3();
-const _predDir = new THREE.Vector3();
+const _predPos = new THREE.Vector3();
+const _obsPos = new THREE.Vector3();
 
-export function updateShipAI(ship, dt, allShips, items, combat) {
+export function updateShipAI(ship, dt, allShips, items, combat, coverManager = null) {
   if (!ship.alive || ship.isPlayer) return;
 
+  const board = isBoardMode();
   const R = getPlanetRadius();
   ship.ai.retargetTimer -= dt;
 
-  // Find nearest alive enemy ship along spherical surface distance
+  // Find nearest alive enemy ship
   let target = null;
   let bestDist = Infinity;
   for (const other of allShips) {
     if (!other.alive || other.team === ship.team) continue;
-    const d = surfaceDistance(ship.up, other.up, R);
+    const d = worldSurfaceDistance(ship.position, other.position);
     if (d < bestDist) {
       bestDist = d;
       target = other;
@@ -30,7 +38,7 @@ export function updateShipAI(ship, dt, allShips, items, combat) {
   let nearItem = null;
   let bestItemDist = 22;
   for (const it of items) {
-    const d = surfaceDistance(ship.up, it.dir, R);
+    const d = worldSurfaceDistance(ship.position, it.pos);
     if (d < bestItemDist) {
       bestItemDist = d;
       nearItem = it;
@@ -40,11 +48,11 @@ export function updateShipAI(ship, dt, allShips, items, combat) {
   _steer.set(0, 0, 0);
 
   if (nearItem && (!target || bestDist > 16)) {
-    const dir = tangentDirection(ship.up, nearItem.dir, _toTarget);
+    const dir = worldTangentDirection(ship.position, ship.up, nearItem.pos, _toTarget);
     if (dir) _steer.copy(dir);
     ship.throttle = 0.85;
   } else if (target) {
-    const dir = tangentDirection(ship.up, target.up, _toTarget);
+    const dir = worldTangentDirection(ship.position, ship.up, target.position, _toTarget);
     if (dir) {
       const idealDist = ship.getCannonRange() * 0.65;
       // Tangent vector perpendicular to `ship.up` and `toTarget` to circle for broadside!
@@ -74,20 +82,61 @@ export function updateShipAI(ship, dt, allShips, items, combat) {
     _steer.copy(ship.forward);
   }
 
-  // Island avoidance repulsion in tangent plane
-  for (const isl of ISLANDS) {
-    const dist = surfaceDistance(ship.up, isl.dir, R);
-    const safeDist = isl.radius + 14;
+  // Obstacle & Bomber-cover avoidance in tangent plane
+  const addRepulsion = (obsPos, obsRadius, pad = 11, mult = 2.6) => {
+    const dist = worldSurfaceDistance(ship.position, obsPos);
+    const safeDist = obsRadius + pad;
     if (dist < safeDist && dist > 0.05) {
-      const away = tangentDirection(isl.dir, ship.up, _repel);
+      const away = worldTangentDirection(obsPos, ship.up, ship.position, _repel);
       if (away) {
-        // Project `away` onto ship's tangent plane
         away.addScaledVector(ship.up, -away.dot(ship.up));
         if (away.lengthSq() > 1e-5) {
           away.normalize();
-          const strength = ((safeDist - dist) / safeDist) * 2.8;
+          const strength = ((safeDist - dist) / safeDist) * mult;
           _steer.addScaledVector(away, strength);
         }
+      }
+    }
+  };
+
+  if (board) {
+    const B = getBoardHalfSize();
+    // Avoid top-corner harbor fortress bastion
+    _obsPos.set(-B + 7.5, 0, -B + 7.5);
+    addRepulsion(_obsPos, 14.5, 11, 3.0);
+
+    // Smoothly curve away from the 4 cutaway board edges so AI ships maneuver cleanly inside the arena
+    const wallPad = 14;
+    if (ship.position.x > B - wallPad) {
+      _steer.x -= ((ship.position.x - (B - wallPad)) / wallPad) * 2.4;
+    } else if (ship.position.x < -B + wallPad) {
+      _steer.x += ((-B + wallPad - ship.position.x) / wallPad) * 2.4;
+    }
+    if (ship.position.z > B - wallPad) {
+      _steer.z -= ((ship.position.z - (B - wallPad)) / wallPad) * 2.4;
+    } else if (ship.position.z < -B + wallPad) {
+      _steer.z += ((-B + wallPad - ship.position.z) / wallPad) * 2.4;
+    }
+  } else {
+    for (const isl of ISLANDS) {
+      _obsPos.copy(isl.dir).multiplyScalar(R);
+      addRepulsion(_obsPos, isl.radius, 14, 2.8);
+    }
+  }
+
+  if (coverManager && coverManager.active) {
+    for (const t of coverManager.turtles) addRepulsion(t.position, t.radius, 7, 2.4);
+    for (const ice of coverManager.icebergs) {
+      if (ice.alive) addRepulsion(ice.position, ice.radius, 6.5, 2.2);
+    }
+    for (const p of coverManager.pillars) addRepulsion(p.position, p.radius, 6.5, 2.4);
+
+    // In Bomber Mode, flee active bomb blast zones!
+    for (const z of combat.getActiveDangerZones()) {
+      const d = worldSurfaceDistance(ship.position, z.pos);
+      if (d < z.radius + 3) {
+        addRepulsion(z.pos, z.radius, 4, 3.6);
+        ship.throttle = 1.0;
       }
     }
   }
@@ -105,7 +154,7 @@ export function updateShipAI(ship, dt, allShips, items, combat) {
     ship.turnInput = 0;
   }
 
-  // Broadside firing check on the sphere
+  // Broadside firing check
   const maxR = ship.getCannonRange();
   const minR = Math.min(8.5, maxR * 0.25);
   const ballSpeed = ship.getBallSpeed();
@@ -115,19 +164,34 @@ export function updateShipAI(ship, dt, allShips, items, combat) {
   for (const enemy of allShips) {
     if (!enemy.alive || enemy.team === ship.team) continue;
 
-    const rawDist = surfaceDistance(ship.up, enemy.up, R);
+    const rawDist = worldSurfaceDistance(ship.position, enemy.position);
     if (rawDist > maxR + 6 || rawDist < 4) continue;
 
-    // Predict enemy position slightly along its forward tangent
+    // Predict enemy position slightly along its forward vector
     const flightEst = rawDist / Math.max(1, ballSpeed);
     const leadArc = enemy.speed * flightEst * 0.7;
-    _predDir.copy(enemy.up).addScaledVector(enemy.forward, leadArc / R).normalize();
+    if (board) {
+      _predPos.set(
+        enemy.position.x + enemy.forward.x * leadArc,
+        0,
+        enemy.position.z + enemy.forward.z * leadArc
+      );
+    } else {
+      _predPos
+        .copy(enemy.up)
+        .addScaledVector(enemy.forward, leadArc / R)
+        .normalize()
+        .multiplyScalar(R);
+    }
 
-    const predDist = surfaceDistance(ship.up, _predDir, R);
+    const predDist = worldSurfaceDistance(ship.position, _predPos);
     if (predDist > maxR * 1.04 || predDist < 4) continue;
 
-    const aimTan = tangentDirection(ship.up, _predDir, _toTarget);
+    const aimTan = worldTangentDirection(ship.position, ship.up, _predPos, _toTarget);
     if (!aimTan) continue;
+
+    // In Bomber mode, keep minimum safe firing distance so AI doesn't blow itself up at point-blank!
+    if (ship.bomberMode && predDist < ship.getBlastRadius() + 2.5) continue;
 
     const aiPower = Math.max(0, Math.min(1, (predDist - minR) / Math.max(1, maxR - minR)));
 

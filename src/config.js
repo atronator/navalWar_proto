@@ -30,6 +30,8 @@ export const DEFAULT_SHIP_STATS = {
   enemyCount: 7,          // Target enemy count in wave
   chargeSpeed: 1.25,      // Power bar oscillation speed (sweeps/sec)
   octopusDelay: 2.0,      // Seconds red warning circle shows before octopus tentacle erupts
+  bomberBlastRadius: 16.5,// Base wide explosion radius in Bomber Sea mode
+  bomberFuse: 0.0,        // Optional floating bomb fuse delay after water impact (seconds)
   rainEnabled: true,      // Toggle localized cloud rain & water ripples
   godMode: false,         // Invincible player flagship toggle
   enableEnemyShips: true,

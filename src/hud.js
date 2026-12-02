@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import { ISLANDS } from './config.js';
-import { getPlanetRadius } from './planet.js';
+import { getBoardHalfSize, getPlanetRadius, isBoardMode } from './planet.js';
 
 const _right = new THREE.Vector3();
+const UP_Y = new THREE.Vector3(0, 1, 0);
 
 export class HudController {
   constructor() {
@@ -112,11 +113,185 @@ export class HudController {
     this.lvlEls.blastRadius.textContent = `Lv.${player.levels.blastRadius}`;
     this.lvlEls.cannonRange.textContent = `Lv.${player.levels.cannonRange}`;
 
-    this._drawMinimap(player, ships, items, state.radarNorth, state.monsters);
+    if (isBoardMode()) {
+      this._drawBoardMinimap(player, ships, items, state.radarNorth, state.monsters, state.cover);
+    } else {
+      this._drawSphereMinimap(player, ships, items, state.radarNorth, state.monsters, state.cover);
+    }
+  }
+
+  // Isometric Diamond Arena Minimap for Bomber Sea!
+  _drawBoardMinimap(player, ships, items, radarNorth, monsters, cover) {
+    const ctx = this.minimapCtx;
+    const w = this.minimapCanvas.width;
+    const h = this.minimapCanvas.height;
+    const cx = w / 2;
+    const cy = h / 2;
+    const B = getBoardHalfSize();
+    const scale = (w * 0.44) / (B * Math.SQRT2);
+
+    ctx.clearRect(0, 0, w, h);
+
+    const north = radarNorth ? radarNorth.clone() : new THREE.Vector3(-0.7071, 0, -0.7071);
+    north.y = 0;
+    if (north.lengthSq() < 1e-4) north.set(-0.7071, 0, -0.7071);
+    else north.normalize();
+    _right.crossVectors(north, UP_Y).normalize();
+
+    const projectXZ = (x, z) => ({
+      x: cx + (x * _right.x + z * _right.z) * scale,
+      y: cy - (x * north.x + z * north.z) * scale,
+    });
+
+    const cTL = projectXZ(-B, -B);
+    const cTR = projectXZ(B, -B);
+    const cBR = projectXZ(B, B);
+    const cBL = projectXZ(-B, B);
+
+    ctx.save();
+    // Clip inside isometric diamond board
+    ctx.beginPath();
+    ctx.moveTo(cTL.x, cTL.y);
+    ctx.lineTo(cTR.x, cTR.y);
+    ctx.lineTo(cBR.x, cBR.y);
+    ctx.lineTo(cBL.x, cBL.y);
+    ctx.closePath();
+    ctx.fillStyle = '#3f9cd0';
+    ctx.fill();
+    ctx.clip();
+
+    // Subtle tactical grid crosshairs inside the diamond board
+    ctx.strokeStyle = 'rgba(243, 235, 209, 0.14)';
+    ctx.lineWidth = 1;
+    const mL = projectXZ(-B, 0);
+    const mR = projectXZ(B, 0);
+    const mT = projectXZ(0, -B);
+    const mB = projectXZ(0, B);
+    ctx.beginPath();
+    ctx.moveTo(mL.x, mL.y);
+    ctx.lineTo(mR.x, mR.y);
+    ctx.moveTo(mT.x, mT.y);
+    ctx.lineTo(mB.x, mB.y);
+    ctx.stroke();
+
+    // Top-corner Harbor Fortress Bastion
+    const bast = projectXZ(-B + 7.5, -B + 7.5);
+    ctx.beginPath();
+    ctx.arc(bast.x, bast.y, Math.max(5, 13.5 * scale), 0, Math.PI * 2);
+    ctx.fillStyle = '#e7d9b8';
+    ctx.fill();
+    ctx.strokeStyle = '#68916d';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    // Cover obstacles (Turtles, Icebergs, Brazier Pillars)
+    if (cover && cover.active) {
+      for (const t of cover.turtles) {
+        const p = projectXZ(t.position.x, t.position.z);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, Math.max(3.5, t.radius * scale), 0, Math.PI * 2);
+        ctx.fillStyle = '#5e9a78';
+        ctx.fill();
+        ctx.strokeStyle = '#d4e2df';
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+      }
+      for (const ice of cover.icebergs) {
+        if (!ice.alive) continue;
+        const p = projectXZ(ice.position.x, ice.position.z);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, Math.max(2.8, ice.radius * scale), 0, Math.PI * 2);
+        ctx.fillStyle = '#bae6fd';
+        ctx.fill();
+      }
+      for (const pl of cover.pillars) {
+        const p = projectXZ(pl.position.x, pl.position.z);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, Math.max(2.8, pl.radius * scale), 0, Math.PI * 2);
+        ctx.fillStyle = '#fbbf24';
+        ctx.fill();
+        ctx.strokeStyle = '#64748b';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+      }
+    }
+
+    // Floating buoys
+    for (const it of items) {
+      const p = projectXZ(it.pos.x, it.pos.z);
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 2.2, 0, Math.PI * 2);
+      ctx.fillStyle = it.def.color;
+      ctx.fill();
+    }
+
+    // Sea monsters
+    if (monsters) {
+      for (const bf of monsters.bombFish) {
+        if (!bf.alive) continue;
+        const p = projectXZ(bf.position.x, bf.position.z);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, bf.isLarge ? 3.4 : 2.3, 0, Math.PI * 2);
+        ctx.fillStyle = bf.isLarge ? '#fb7185' : '#fb923c';
+        ctx.fill();
+      }
+      for (const sc of monsters.fishSchools) {
+        if (!sc.alive) continue;
+        const p = projectXZ(sc.centerPos.x, sc.centerPos.z);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 2.5, 0, Math.PI * 2);
+        ctx.fillStyle = '#38bdf8';
+        ctx.fill();
+      }
+      for (const octo of monsters.octopuses) {
+        if (!octo.alive) continue;
+        const p = projectXZ(octo.position.x, octo.position.z);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 4.2, 0, Math.PI * 2);
+        ctx.fillStyle = '#c084fc';
+        ctx.fill();
+        ctx.strokeStyle = '#f5efe0';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+      }
+    }
+
+    // Ships
+    for (const s of ships) {
+      if (!s.alive) continue;
+      const p = projectXZ(s.position.x, s.position.z);
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, s.isPlayer ? 4.2 : 3.2, 0, Math.PI * 2);
+      ctx.fillStyle = s.isPlayer ? '#f5efe0' : s.team === 'blue' ? '#3d7c8d' : '#c85a43';
+      ctx.fill();
+      if (s.isPlayer) {
+        ctx.strokeStyle = '#263234';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+
+    // Crisp outer border (rocky cliff top edges vs bright cyan cutaway bottom edges!)
+    ctx.beginPath();
+    ctx.moveTo(cBL.x, cBL.y);
+    ctx.lineTo(cTL.x, cTL.y);
+    ctx.lineTo(cTR.x, cTR.y);
+    ctx.strokeStyle = 'rgba(229, 214, 181, 0.85)';
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(cTR.x, cTR.y);
+    ctx.lineTo(cBR.x, cBR.y);
+    ctx.lineTo(cBL.x, cBL.y);
+    ctx.strokeStyle = 'rgba(186, 242, 255, 0.72)';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
   }
 
   // Spherical globe radar centered on player's position (near hemisphere inside, far side pinned on horizon rim)
-  _drawMinimap(player, ships, items, radarNorth, monsters) {
+  _drawSphereMinimap(player, ships, items, radarNorth, monsters, cover) {
     const ctx = this.minimapCtx;
     const w = this.minimapCanvas.width;
     const h = this.minimapCanvas.height;
@@ -180,6 +355,37 @@ export class HudController {
       ctx.stroke();
     }
 
+    if (cover && cover.active) {
+      for (const t of cover.turtles) {
+        const p = projectDir(t.up);
+        if (p.farSide) continue;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 4.0, 0, Math.PI * 2);
+        ctx.fillStyle = '#5e9a78';
+        ctx.fill();
+        ctx.strokeStyle = '#d4e2df';
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+      }
+      for (const ice of cover.icebergs) {
+        if (!ice.alive) continue;
+        const p = projectDir(ice.up);
+        if (p.farSide) continue;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 3.2, 0, Math.PI * 2);
+        ctx.fillStyle = '#bae6fd';
+        ctx.fill();
+      }
+      for (const pl of cover.pillars) {
+        const p = projectDir(pl.up);
+        if (p.farSide) continue;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 3.0, 0, Math.PI * 2);
+        ctx.fillStyle = '#94a3b8';
+        ctx.fill();
+      }
+    }
+
     // Floating buoys (near hemisphere)
     for (const it of items) {
       const p = projectDir(it.dir);
@@ -190,7 +396,7 @@ export class HudController {
       ctx.fill();
     }
 
-    // Sea monsters (bomb fish = bright orange/rose, octopuses = large purple, fish schools = cyan)
+    // Sea monsters
     if (monsters) {
       for (const bf of monsters.bombFish) {
         if (!bf.alive) continue;
@@ -228,7 +434,7 @@ export class HudController {
       }
     }
 
-    // Ships (enemies on far side appear softly on the rim so you know which way to sail!)
+    // Ships
     for (const s of ships) {
       if (!s.alive) continue;
       const p = projectDir(s.up);

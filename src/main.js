@@ -1,16 +1,23 @@
 import * as THREE from 'three';
 import { BASE_SHIP_STATS, DEBUG_STORAGE_KEY, DEFAULT_SHIP_STATS, ISLANDS } from './config.js';
 import {
+  getBoardHalfSize,
   getPlanetRadius,
+  isBoardMode,
+  setWorldTopology,
   surfaceDistance,
   arbitraryTangent,
+  offsetSurfacePoint,
   randomSphereDir,
 } from './planet.js';
 import { createEnvironment } from './environment.js';
+import { createPostPipeline } from './post.js';
+import { enableRealShadows } from './toon.js';
 import { Ship } from './ship.js';
 import { CombatSystem } from './combat.js';
 import { ItemManager } from './items.js';
 import { MonsterManager } from './monsters.js';
+import { CoverManager } from './cover.js';
 import { updateShipAI } from './ai.js';
 import { HudController } from './hud.js';
 import { sound } from './audio.js';
@@ -19,21 +26,28 @@ import { sound } from './audio.js';
 const container = document.getElementById('game-container');
 const scene = new THREE.Scene();
 
-const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+// MSAA lives on the HDR scene target, so the canvas itself needs no multisampling
+const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+// Tone mapping, grading and sRGB encoding all happen in the HDR post pipeline
 renderer.toneMapping = THREE.NoToneMapping;
 container.appendChild(renderer.domElement);
+const post = createPostPipeline(renderer);
 
-// Low-FOV isometric diorama camera (gives crisp miniature tiny-planet proportions)
-const camera = new THREE.PerspectiveCamera(32, window.innerWidth / window.innerHeight, 1, 900);
-const CAM_STORAGE_KEY = 'broadside_default_camera_v2';
+// Anything that joins the stage (ships, cover, monsters, pickups...) takes part in real shadowing
+scene.addEventListener('childadded', (e) => enableRealShadows(e.child));
 
-function loadDefaultCamera() {
+// Low-FOV miniature diorama camera (26° in Isometric Board mode, 32° in Spherical Planet mode)
+const camera = new THREE.PerspectiveCamera(32, window.innerWidth / window.innerHeight, 1, 1100);
+const SPHERE_CAM_STORAGE_KEY = 'broadside_default_camera_v2';
+const BOARD_CAM_STORAGE_KEY = 'broadside_board_camera_v1';
+
+function loadSavedCamera(key, fallback) {
   try {
-    const raw = localStorage.getItem(CAM_STORAGE_KEY);
+    const raw = localStorage.getItem(key);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (
@@ -47,19 +61,29 @@ function loadDefaultCamera() {
   } catch {
     // ignore storage errors
   }
-  return { yaw: 0.55, pitch: 0.78, zoom: 1.15 };
+  return { ...fallback };
 }
 
-let defaultCam = loadDefaultCamera();
-let cameraZoom = defaultCam.zoom; // 0.55 (close) to 2.8 (full globe overview)
-let cameraYaw = defaultCam.yaw;
-let cameraPitch = defaultCam.pitch;
+let defaultSphereCam = loadSavedCamera(SPHERE_CAM_STORAGE_KEY, {
+  yaw: 0.55,
+  pitch: 0.78,
+  zoom: 1.15,
+});
+let defaultBoardCam = loadSavedCamera(BOARD_CAM_STORAGE_KEY, {
+  yaw: Math.PI * 0.25,
+  pitch: 0.62,
+  zoom: 1.0,
+});
+
+let cameraZoom = defaultSphereCam.zoom;
+let cameraYaw = defaultSphereCam.yaw;
+let cameraPitch = defaultSphereCam.pitch;
 let isOrbiting = false;
 let lastMouseX = 0;
 let lastMouseY = 0;
 let shakeIntensity = 0;
 
-// Parallel-transported camera surface frame on the sphere (prevents camera flipping or whipping on turns!)
+// Camera frame vectors
 const camUp = new THREE.Vector3(0, 1, 0);
 const camRefFwd = new THREE.Vector3(0, 0, -1);
 const _prevCamUp = new THREE.Vector3();
@@ -67,20 +91,40 @@ const _deltaQuat = new THREE.Quaternion();
 const _orbitBack = new THREE.Vector3();
 const _camSide = new THREE.Vector3();
 const _lookTarget = new THREE.Vector3();
+const _desiredTarget = new THREE.Vector3();
+const _focusPoint = new THREE.Vector3();
 
-const environment = createEnvironment(scene);
-const hud = new HudController();
+const environment = createEnvironment(scene, renderer);const hud = new HudController();
 
 // ---- Game State ----
 let ships = [];
 let nextShipId = 1;
 let player = null;
-let mode = 'skirmish'; // 'skirmish' | 'solo'
+let mode = 'skirmish'; // 'skirmish' | 'solo' | 'bomber'
 let phase = 'menu'; // 'menu' | 'playing' | 'paused' | 'gameover'
 let wave = 1;
 let sunkCount = 0;
 let itemsLooted = 0;
 let waveBannerTimer = 0;
+
+function getActiveDefaultCam() {
+  return isBoardMode() ? defaultBoardCam : defaultSphereCam;
+}
+
+function applyModeTopology() {
+  const board = mode === 'bomber';
+  setWorldTopology(board ? 'board' : 'sphere');
+  environment.setTopology(board ? 'board' : 'sphere');
+  camera.fov = board ? 26 : 32;
+  camera.updateProjectionMatrix();
+
+  const activeCam = getActiveDefaultCam();
+  cameraYaw = activeCam.yaw;
+  cameraPitch = activeCam.pitch;
+  cameraZoom = activeCam.zoom;
+  camUp.set(0, 1, 0);
+  camRefFwd.set(0, 0, -1);
+}
 
 const keys = new Set();
 
@@ -141,17 +185,21 @@ const combat = new CombatSystem(
   scene,
   (sunkShip, killer) => {
     if (sunkShip.team === 'yellow') {
-      const R = getPlanetRadius();
       const t1 = arbitraryTangent(sunkShip.up);
       const t2 = new THREE.Vector3().crossVectors(sunkShip.up, t1).normalize();
+      const dropPos = new THREE.Vector3();
       const drops = Math.random() < 0.45 ? 2 : 1;
       for (let i = 0; i < drops; i++) {
-        const dropDir = sunkShip.up
-          .clone()
-          .addScaledVector(t1, ((Math.random() - 0.5) * 4) / R)
-          .addScaledVector(t2, ((Math.random() - 0.5) * 4) / R)
-          .normalize();
-        itemManager.spawnAtDir(dropDir);
+        offsetSurfacePoint(
+          sunkShip.position,
+          sunkShip.up,
+          t1,
+          (Math.random() - 0.5) * 4,
+          t2,
+          (Math.random() - 0.5) * 4,
+          dropPos
+        );
+        itemManager.spawnAtPoint(dropPos);
       }
       if (phase === 'playing') {
         sunkCount += 1;
@@ -167,19 +215,97 @@ const combat = new CombatSystem(
   },
   (amount) => {
     shakeIntensity = Math.min(1.6, shakeIntensity + amount);
+  },
+  () => {
+    hud.showToast('🛡 PROTECTED BY COVER SHADOW!', '#8edbd6');
   }
 );
 
-// ---- Spherical Spawning Helpers ----
-function findSafeSpawnDir(nearDir = null, minArc = 26, maxArc = 95) {
+const coverManager = new CoverManager(scene, itemManager);
+combat.setCoverManager(coverManager);
+
+// ---- Dual-Topology Safe Spawning Helper (Isometric Board & Spherical Planet) ----
+function findSafeSpawnDir(nearRef = null, minDist = 26, maxDist = 95) {
+  if (isBoardMode()) {
+    const B = getBoardHalfSize();
+    const bound = B - 6.5;
+    const bastionX = -B + 7.5;
+    const bastionZ = -B + 7.5;
+
+    for (let i = 0; i < 65; i++) {
+      let cx;
+      let cz;
+      if (nearRef && i < 42) {
+        const lo = Math.min(minDist, bound * 0.55);
+        const hi = Math.max(lo + 8, Math.min(maxDist, bound * 1.35));
+        const dist = lo + Math.random() * (hi - lo);
+        const a = Math.random() * Math.PI * 2;
+        cx = nearRef.x + Math.cos(a) * dist;
+        cz = nearRef.z + Math.sin(a) * dist;
+        if (Math.abs(cx) > bound || Math.abs(cz) > bound) {
+          cx = (Math.random() * 2 - 1) * bound;
+          cz = (Math.random() * 2 - 1) * bound;
+        }
+      } else {
+        cx = (Math.random() * 2 - 1) * bound;
+        cz = (Math.random() * 2 - 1) * bound;
+      }
+
+      // Avoid top-corner harbor fortress bastion
+      if (Math.hypot(cx - bastionX, cz - bastionZ) < 19.5) continue;
+
+      // Respect minimum distance from reference point (usually player)
+      if (nearRef && Math.hypot(cx - nearRef.x, cz - nearRef.z) < Math.min(minDist, 12.5)) {
+        continue;
+      }
+
+      let safe = true;
+      for (const s of ships) {
+        if (s.alive && Math.hypot(cx - s.position.x, cz - s.position.z) < 10.5) {
+          safe = false;
+          break;
+        }
+      }
+      if (!safe) continue;
+
+      if (coverManager.active) {
+        for (const t of coverManager.turtles) {
+          if (Math.hypot(cx - t.position.x, cz - t.position.z) < t.radius + 6.0) {
+            safe = false;
+            break;
+          }
+        }
+        if (!safe) continue;
+        for (const ice of coverManager.icebergs) {
+          if (ice.alive && Math.hypot(cx - ice.position.x, cz - ice.position.z) < ice.radius + 5.2) {
+            safe = false;
+            break;
+          }
+        }
+        if (!safe) continue;
+        for (const p of coverManager.pillars) {
+          if (Math.hypot(cx - p.position.x, cz - p.position.z) < p.radius + 5.5) {
+            safe = false;
+            break;
+          }
+        }
+      }
+
+      if (safe) return new THREE.Vector3(cx, 0, cz);
+    }
+    return new THREE.Vector3(B * 0.42, 0, -B * 0.28);
+  }
+
+  // Spherical Planet safe spawn
   const R = getPlanetRadius();
+  const nearDir = nearRef ? nearRef.clone().normalize() : null;
   const candidate = new THREE.Vector3();
   const t1 = nearDir ? arbitraryTangent(nearDir) : null;
   const t2 = nearDir ? new THREE.Vector3().crossVectors(nearDir, t1).normalize() : null;
 
   for (let i = 0; i < 50; i++) {
     if (nearDir) {
-      const arc = minArc + Math.random() * Math.max(4, maxArc - minArc);
+      const arc = minDist + Math.random() * Math.max(4, maxDist - minDist);
       const theta = Math.min(Math.PI * 0.92, arc / R);
       const a = Math.random() * Math.PI * 2;
       candidate
@@ -207,6 +333,30 @@ function findSafeSpawnDir(nearDir = null, minArc = 26, maxArc = 95) {
         break;
       }
     }
+    if (!safe) continue;
+
+    if (coverManager.active) {
+      for (const t of coverManager.turtles) {
+        if (surfaceDistance(candidate, t.up, R) < t.radius + 7) {
+          safe = false;
+          break;
+        }
+      }
+      if (!safe) continue;
+      for (const ice of coverManager.icebergs) {
+        if (ice.alive && surfaceDistance(candidate, ice.up, R) < ice.radius + 6) {
+          safe = false;
+          break;
+        }
+      }
+      if (!safe) continue;
+      for (const p of coverManager.pillars) {
+        if (surfaceDistance(candidate, p.up, R) < p.radius + 6) {
+          safe = false;
+          break;
+        }
+      }
+    }
     if (safe) return candidate.clone();
   }
   return new THREE.Vector3(0, 1, 0);
@@ -219,16 +369,24 @@ function clearEntities() {
   combat.clear();
   itemManager.clear();
   monsters.clear();
+  coverManager.clear();
 }
 
 function spawnSingleEnemy(waveNum = 1) {
-  const near = player ? player.up : new THREE.Vector3(0, 1, 0);
-  const dir = findSafeSpawnDir(near, 34, Math.max(70, getPlanetRadius() * 2.2));
+  const board = isBoardMode();
+  const near = player ? player.position : board ? new THREE.Vector3(0, 0, 10) : new THREE.Vector3(0, 1, 0);
+  const spawnPt = findSafeSpawnDir(
+    near,
+    board ? 24 : 34,
+    board ? getBoardHalfSize() * 1.3 : Math.max(70, getPlanetRadius() * 2.2)
+  );
   const enemy = new Ship(scene, {
     id: nextShipId++,
     team: 'yellow',
     isPlayer: false,
-    dir,
+    bomberMode: mode === 'bomber',
+    pos: spawnPt,
+    dir: spawnPt,
     maxHp: 75 + (waveNum - 1) * 15,
   });
   for (let u = 1; u < waveNum; u++) {
@@ -267,20 +425,22 @@ function spawnWave(waveNum) {
   }
 
   if (phase === 'playing') {
-    monsters.spawnWaveMonsters(waveNum, findSafeSpawnDir, player ? player.up : new THREE.Vector3(0, 1, 0));
+    const near = player ? player.position : new THREE.Vector3(0, 1, 0);
+    monsters.spawnWaveMonsters(waveNum, findSafeSpawnDir, near);
   }
 
   if (mode === 'skirmish' && phase === 'playing') {
     const blueAllies = ships.filter((s) => s.alive && s.team === 'blue' && !s.isPlayer).length;
     const needed = Math.max(0, 2 - blueAllies);
     for (let i = 0; i < needed; i++) {
-      const dir = findSafeSpawnDir(player.up, 16, 36);
+      const spawnPt = findSafeSpawnDir(player.position, 16, 36);
       ships.push(
         new Ship(scene, {
           id: nextShipId++,
           team: 'blue',
           isPlayer: false,
-          dir,
+          pos: spawnPt,
+          dir: spawnPt,
           maxHp: 95,
         })
       );
@@ -289,25 +449,40 @@ function spawnWave(waveNum) {
 }
 
 function startBackgroundDemo() {
+  applyModeTopology();
   clearEntities();
   phase = 'menu';
-  for (let i = 0; i < 5; i++) {
+
+  const board = isBoardMode();
+  if (board) {
+    coverManager.populateBomberArena(findSafeSpawnDir, new THREE.Vector3(0, 0, 12));
+  }
+
+  const blueCount = board ? 3 : 5;
+  const yellowCount = board ? 5 : 8;
+  for (let i = 0; i < blueCount; i++) {
+    const pt = findSafeSpawnDir();
     ships.push(
       new Ship(scene, {
         id: nextShipId++,
         team: 'blue',
         isPlayer: false,
-        dir: findSafeSpawnDir(),
+        bomberMode: board,
+        pos: pt,
+        dir: pt,
       })
     );
   }
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < yellowCount; i++) {
+    const pt = findSafeSpawnDir();
     ships.push(
       new Ship(scene, {
         id: nextShipId++,
         team: 'yellow',
         isPlayer: false,
-        dir: findSafeSpawnDir(),
+        bomberMode: board,
+        pos: pt,
+        dir: pt,
       })
     );
   }
@@ -316,6 +491,7 @@ function startBackgroundDemo() {
 
 function startNewGame() {
   sound.init();
+  applyModeTopology();
   clearEntities();
   resetChargeState();
 
@@ -325,42 +501,84 @@ function startNewGame() {
   itemsLooted = 0;
   waveBannerTimer = 0;
 
-  // Spawn Player Flagship near North Pole looking north (-Z) with main harbor island visible nearby!
-  const startUp = new THREE.Vector3(0, 1, 0);
-  const startFwd = new THREE.Vector3(0, 0, -1);
-  camUp.copy(startUp);
-  camRefFwd.copy(startFwd);
+  const board = isBoardMode();
+  const starterItems = [
+    'shipSpeed',
+    'fireRate',
+    'ballSpeed',
+    'cannonCount',
+    'blastRadius',
+    'cannonRange',
+  ];
 
-  player = new Ship(scene, {
-    id: nextShipId++,
-    team: 'blue',
-    isPlayer: true,
-    dir: startUp,
-    forward: startFwd,
-    maxHp: 120,
-  });
-  ships.push(player);
+  if (board) {
+    // Spawn Player Flagship in the lower-center of the isometric diamond facing up-board (-X, -Z)!
+    const startPos = new THREE.Vector3(8, 0, 16);
+    const startFwd = new THREE.Vector3(-0.7071, 0, -0.7071);
+    camUp.set(0, 1, 0);
+    camRefFwd.set(0, 0, -1);
+    _lookTarget.set(startPos.x * 0.28, -1.5, startPos.z * 0.28);
 
-  // Spawn starter upgrade buoys in a gentle ring around the player on the sphere
-  const R = getPlanetRadius();
-  const starterItems = ['shipSpeed', 'fireRate', 'ballSpeed', 'cannonCount', 'blastRadius', 'cannonRange'];
-  starterItems.forEach((itemId, i) => {
-    const a = (i / starterItems.length) * Math.PI * 2;
-    const theta = 26 / R;
-    const dir = new THREE.Vector3(
-      Math.cos(a) * Math.sin(theta),
-      Math.cos(theta),
-      Math.sin(a) * Math.sin(theta)
-    ).normalize();
-    itemManager.spawnAtDir(dir, itemId);
-  });
+    player = new Ship(scene, {
+      id: nextShipId++,
+      team: 'blue',
+      isPlayer: true,
+      bomberMode: true,
+      pos: startPos,
+      forward: startFwd,
+      maxHp: 120,
+    });
+    ships.push(player);
+
+    coverManager.populateBomberArena(findSafeSpawnDir, player.position);
+
+    starterItems.forEach((itemId, i) => {
+      const a = (i / starterItems.length) * Math.PI * 2 + 0.35;
+      const pt = new THREE.Vector3(Math.cos(a) * 22, 0, Math.sin(a) * 22);
+      itemManager.spawnAtPoint(pt, itemId);
+    });
+  } else {
+    // Spherical Planet spawn near North Pole looking north (-Z)
+    const startUp = new THREE.Vector3(0, 1, 0);
+    const startFwd = new THREE.Vector3(0, 0, -1);
+    camUp.copy(startUp);
+    camRefFwd.copy(startFwd);
+
+    player = new Ship(scene, {
+      id: nextShipId++,
+      team: 'blue',
+      isPlayer: true,
+      bomberMode: false,
+      dir: startUp,
+      forward: startFwd,
+      maxHp: 120,
+    });
+    ships.push(player);
+
+    const R = getPlanetRadius();
+    starterItems.forEach((itemId, i) => {
+      const a = (i / starterItems.length) * Math.PI * 2;
+      const theta = 26 / R;
+      const dir = new THREE.Vector3(
+        Math.cos(a) * Math.sin(theta),
+        Math.cos(theta),
+        Math.sin(a) * Math.sin(theta)
+      ).normalize();
+      itemManager.spawnAtPoint(dir, itemId);
+    });
+  }
 
   spawnWave(wave);
 
   document.getElementById('menu-overlay').classList.add('hidden');
   document.getElementById('gameover-overlay').classList.add('hidden');
   hud.setVisible(true);
-  hud.showToast('WAVE 1 — BROADSIDE ENGAGE!', '#7dd3fc');
+  hud.showToast(
+    mode === 'bomber'
+      ? '💣 BOMBER SEA — USE TURTLES & ICEBERGS FOR BLAST COVER!'
+      : 'WAVE 1 — BROADSIDE ENGAGE!',
+    mode === 'bomber' ? '#facc15' : '#7dd3fc'
+  );
 }
 
 function triggerGameOver() {
@@ -398,9 +616,10 @@ window.addEventListener('keydown', (e) => {
       startCharge('starboard');
     }
   } else if (code === 'KeyR') {
-    cameraYaw = defaultCam.yaw;
-    cameraPitch = defaultCam.pitch;
-    cameraZoom = defaultCam.zoom;
+    const activeCam = getActiveDefaultCam();
+    cameraYaw = activeCam.yaw;
+    cameraPitch = activeCam.pitch;
+    cameraZoom = activeCam.zoom;
     hud.showToast('CAMERA RESET', '#8edbd6');
   } else if (code === 'Escape') {
     togglePause();
@@ -433,6 +652,7 @@ window.addEventListener('blur', () => {
 const _raycaster = new THREE.Raycaster();
 const _mouseNdc = new THREE.Vector2();
 const _shipPlane = new THREE.Plane();
+const _waterPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 const _planeHit = new THREE.Vector3();
 const _projOrigin = new THREE.Vector3();
 const _projPort = new THREE.Vector3();
@@ -448,22 +668,30 @@ function getSideForClientPoint(clientX, clientY) {
   );
 
   _raycaster.setFromCamera(_mouseNdc, camera);
-  _planetSphere.radius = getPlanetRadius();
 
-  // Exact 3D intersection on the spherical ocean surface
-  if (_raycaster.ray.intersectSphere(_planetSphere, _planeHit)) {
-    const rel = _planeHit.sub(player.position);
-    return rel.dot(player.getPortDir()) >= 0 ? 'port' : 'starboard';
+  // In Isometric Board mode, intersect directly with the flat sea plane y = 0!
+  if (isBoardMode()) {
+    if (_raycaster.ray.intersectPlane(_waterPlane, _planeHit)) {
+      const rel = _planeHit.sub(player.position);
+      return rel.dot(player.getPortDir()) >= 0 ? 'port' : 'starboard';
+    }
+  } else {
+    // Exact 3D intersection on the spherical ocean surface
+    _planetSphere.radius = getPlanetRadius();
+    if (_raycaster.ray.intersectSphere(_planetSphere, _planeHit)) {
+      const rel = _planeHit.sub(player.position);
+      return rel.dot(player.getPortDir()) >= 0 ? 'port' : 'starboard';
+    }
+
+    // Fallback: ship's local tangent plane
+    _shipPlane.setFromNormalAndCoplanarPoint(player.up, player.position);
+    if (_raycaster.ray.intersectPlane(_shipPlane, _planeHit)) {
+      const rel = _planeHit.sub(player.position);
+      return rel.dot(player.getPortDir()) >= 0 ? 'port' : 'starboard';
+    }
   }
 
-  // Fallback: ship's local tangent plane
-  _shipPlane.setFromNormalAndCoplanarPoint(player.up, player.position);
-  if (_raycaster.ray.intersectPlane(_shipPlane, _planeHit)) {
-    const rel = _planeHit.sub(player.position);
-    return rel.dot(player.getPortDir()) >= 0 ? 'port' : 'starboard';
-  }
-
-  // Screen-space fallback if clicking out in open space
+  // Screen-space fallback
   _projOrigin.copy(player.position).project(camera);
   _projPort.copy(player.position).addScaledVector(player.getPortDir(), 5).project(camera);
   const sx = _mouseNdc.x - _projOrigin.x;
@@ -529,7 +757,7 @@ renderer.domElement.addEventListener('contextmenu', (e) => {
 window.addEventListener(
   'wheel',
   (e) => {
-    cameraZoom = Math.max(0.55, Math.min(2.8, cameraZoom + e.deltaY * 0.0009));
+    cameraZoom = Math.max(0.45, Math.min(2.8, cameraZoom + e.deltaY * 0.0009));
   },
   { passive: true }
 );
@@ -538,6 +766,7 @@ window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
+  post.setSize();
 });
 
 // ---- UI Buttons ----
@@ -545,7 +774,13 @@ document.querySelectorAll('.mode-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
     document.querySelectorAll('.mode-btn').forEach((b) => b.classList.remove('active'));
     btn.classList.add('active');
-    mode = btn.dataset.mode;
+    const nextMode = btn.dataset.mode;
+    if (nextMode !== mode) {
+      mode = nextMode;
+      if (phase === 'menu') {
+        startBackgroundDemo();
+      }
+    }
   });
 });
 
@@ -554,11 +789,21 @@ document.getElementById('btn-restart').addEventListener('click', startNewGame);
 
 const saveCamBtn = document.getElementById('btn-save-cam');
 saveCamBtn.addEventListener('click', () => {
-  defaultCam = { yaw: cameraYaw, pitch: cameraPitch, zoom: cameraZoom };
-  try {
-    localStorage.setItem(CAM_STORAGE_KEY, JSON.stringify(defaultCam));
-  } catch {
-    // ignore storage errors
+  const saved = { yaw: cameraYaw, pitch: cameraPitch, zoom: cameraZoom };
+  if (isBoardMode()) {
+    defaultBoardCam = saved;
+    try {
+      localStorage.setItem(BOARD_CAM_STORAGE_KEY, JSON.stringify(saved));
+    } catch {
+      // ignore storage errors
+    }
+  } else {
+    defaultSphereCam = saved;
+    try {
+      localStorage.setItem(SPHERE_CAM_STORAGE_KEY, JSON.stringify(saved));
+    } catch {
+      // ignore storage errors
+    }
   }
   hud.showToast('📌 DEFAULT CAMERA SAVED', '#f5efe0');
 });
@@ -605,6 +850,8 @@ const debugSliderKeys = [
   'cannonRange',
   'reloadTime',
   'blastRadius',
+  'bomberBlastRadius',
+  'bomberFuse',
   'damage',
   'chargeSpeed',
 ];
@@ -621,6 +868,8 @@ document.querySelectorAll('.dbg-tab').forEach((tabBtn) => {
 
 function applyWorldScaleLive() {
   environment.updateWorldScale();
+  coverManager.syncToPlanetRadius();
+  monsters.syncToPlanetRadius();
   for (const s of ships) {
     s.syncToPlanetRadius();
   }
@@ -671,7 +920,11 @@ for (const key of debugSliderKeys) {
       applyWorldScaleLive();
     } else if (key === 'enemyCount' && phase === 'playing') {
       setEnemyCountLive(Math.round(val));
-    } else if ((key === 'cannonRange' || key === 'blastRadius') && player && player.isPlayer) {
+    } else if (
+      (key === 'cannonRange' || key === 'blastRadius' || key === 'bomberBlastRadius') &&
+      player &&
+      player.isPlayer
+    ) {
       player._rebuildAimGuides();
     }
   });
@@ -692,23 +945,23 @@ function applyEnemyToggleLive(key, enabled) {
   } else if (key === 'enableSmallBombFish') {
     if (!enabled) monsters.removeByType('smallBombFish');
     else if (!monsters.bombFish.some((b) => !b.isLarge && b.alive)) {
-      monsters.spawnBombFish(findSafeSpawnDir(player.up, 24, 42), false);
-      monsters.spawnBombFish(findSafeSpawnDir(player.up, 24, 42), false);
+      monsters.spawnBombFish(findSafeSpawnDir(player.position, 24, 42), false);
+      monsters.spawnBombFish(findSafeSpawnDir(player.position, 24, 42), false);
     }
   } else if (key === 'enableLargeBombFish') {
     if (!enabled) monsters.removeByType('largeBombFish');
     else if (!monsters.bombFish.some((b) => b.isLarge && b.alive)) {
-      monsters.spawnBombFish(findSafeSpawnDir(player.up, 28, 46), true);
+      monsters.spawnBombFish(findSafeSpawnDir(player.position, 28, 46), true);
     }
   } else if (key === 'enableFishSchools') {
     if (!enabled) monsters.removeByType('fishSchool');
     else if (monsters.fishSchools.length === 0) {
-      monsters.spawnFishSchool(findSafeSpawnDir(player.up, 38, 54), player.up);
+      monsters.spawnFishSchool(findSafeSpawnDir(player.position, 34, 52), player.position);
     }
   } else if (key === 'enableOctopus') {
     if (!enabled) monsters.removeByType('octopus');
     else if (monsters.octopuses.length === 0) {
-      monsters.spawnOctopus(findSafeSpawnDir(player.up, 28, 46));
+      monsters.spawnOctopus(findSafeSpawnDir(player.position, 28, 46));
     }
   }
 }
@@ -800,22 +1053,31 @@ function animate(now) {
   const dt = Math.min(0.05, (now - lastTime) / 1000);
   lastTime = now;
 
+  const board = isBoardMode();
   const R = getPlanetRadius();
 
   if (phase !== 'paused') {
     elapsed += dt;
-    environment.update(elapsed, dt, phase === 'playing' && player ? camUp : new THREE.Vector3(0, 1, 0));
+    environment.update(
+      elapsed,
+      dt,
+      phase === 'playing' && player && !board ? camUp : new THREE.Vector3(0, 1, 0)
+    );
 
     if (phase === 'playing') {
       updatePlayerControls(dt);
     }
 
+    coverManager.update(dt, elapsed, combat, findSafeSpawnDir, player ? player.position : null);
+
     for (const ship of ships) {
       if (!ship.isPlayer) {
-        updateShipAI(ship, dt, ships, itemManager.items, combat);
+        updateShipAI(ship, dt, ships, itemManager.items, combat, coverManager);
       }
       ship.update(dt, elapsed, ships);
     }
+
+    coverManager.resolveShipCollisions(ships);
 
     for (let i = ships.length - 1; i >= 0; i--) {
       if (ships[i].sinking && ships[i].sinkTimer > 3.2) {
@@ -843,7 +1105,7 @@ function animate(now) {
           hud.showToast(`WAVE ${wave} — REINFORCEMENTS INBOUND!`, '#facc15');
         }
       }
-      // Pass current screen-up compass north into spherical minimap
+      // Pass current screen-up compass north into minimap
       const radarNorth = camRefFwd.clone().applyAxisAngle(camUp, cameraYaw);
       hud.update(player, ships, itemManager.items, {
         sunkCount,
@@ -851,25 +1113,74 @@ function animate(now) {
         charge: chargeState,
         radarNorth,
         monsters,
+        cover: coverManager,
       });
     } else if (phase === 'menu') {
       const yellows = ships.filter((s) => s.alive && s.team === 'yellow').length;
       const blues = ships.filter((s) => s.alive && s.team === 'blue').length;
-      if (yellows < 6 || blues < 3) {
+      const wantYellows = board ? 4 : 6;
+      const wantBlues = board ? 2 : 3;
+      if (yellows < wantYellows || blues < wantBlues) {
+        const pt = findSafeSpawnDir();
         ships.push(
           new Ship(scene, {
             id: nextShipId++,
-            team: yellows < 6 ? 'yellow' : 'blue',
+            team: yellows < wantYellows ? 'yellow' : 'blue',
             isPlayer: false,
-            dir: findSafeSpawnDir(),
+            bomberMode: board,
+            pos: pt,
+            dir: pt,
           })
         );
       }
     }
   }
 
-  // ---- Spherical Planet Camera ----
-  if (phase === 'menu') {
+  // ---- Dual Camera Framing: Cutaway Isometric Diorama Board vs Spherical Ocean Planet ----
+  if (board) {
+    camUp.set(0, 1, 0);
+    camRefFwd.set(0, 0, -1);
+    shakeIntensity = Math.max(0, shakeIntensity - dt * 2.4);
+    const ws = BASE_SHIP_STATS.worldScale || 1.0;
+
+    if (phase === 'menu') {
+      const swayYaw = Math.PI * 0.25 + Math.sin(elapsed * 0.22) * 0.11;
+      const dist = 232 * (0.45 + 0.55 * ws);
+      _orbitBack.set(Math.sin(swayYaw), 0, Math.cos(swayYaw)).normalize();
+      _lookTarget.set(0, -1.5, 0);
+      camera.position
+        .copy(_lookTarget)
+        .addScaledVector(camUp, Math.sin(0.62) * dist)
+        .addScaledVector(_orbitBack, Math.cos(0.62) * dist);
+      camera.up.set(0, 1, 0);
+      camera.lookAt(_lookTarget);
+    } else if (player) {
+      // Follow ship gently while keeping the cutaway geological edges, waterfall & fortress framed!
+      const followWeight = cameraZoom < 0.85 ? 0.68 : cameraZoom > 1.25 ? 0.12 : 0.34;
+      _desiredTarget.set(
+        player.position.x * followWeight,
+        -1.2,
+        player.position.z * followWeight
+      );
+      _lookTarget.lerp(_desiredTarget, Math.min(1, dt * 4.2));
+
+      _orbitBack.copy(camRefFwd).negate().applyAxisAngle(camUp, cameraYaw).normalize();
+      _camSide.crossVectors(camUp, _orbitBack).normalize();
+
+      const dist = 224 * cameraZoom * (0.5 + 0.5 * ws);
+      const sx = (Math.random() - 0.5) * shakeIntensity * 1.3;
+      const sz = (Math.random() - 0.5) * shakeIntensity * 1.3;
+
+      camera.position
+        .copy(_lookTarget)
+        .addScaledVector(camUp, Math.sin(cameraPitch) * dist)
+        .addScaledVector(_orbitBack, Math.cos(cameraPitch) * dist + sz)
+        .addScaledVector(_camSide, sx);
+
+      camera.up.set(0, 1, 0);
+      camera.lookAt(_lookTarget);
+    }
+  } else if (phase === 'menu') {
     // Full globe diorama orbit showcasing the tiny ocean planet in starry space!
     const a = 0.55 + elapsed * 0.08;
     const orbitDist = R * 4.4;
@@ -880,6 +1191,7 @@ function animate(now) {
       Math.cos(a) * orbitDist * 0.88
     );
     camera.lookAt(0, 0, 0);
+    _focusPoint.copy(camera.position).setLength(R);
   } else if (player) {
     // Smoothly parallel-transport the camera tangent frame as player sails around the planet!
     _prevCamUp.copy(camUp);
@@ -912,8 +1224,10 @@ function animate(now) {
     camera.up.copy(camUp);
     camera.lookAt(_lookTarget);
   }
+  if (board || phase !== 'menu') _focusPoint.copy(_lookTarget);
 
-  renderer.render(scene, camera);
+  // Keep the lens focused on whatever the camera is framing (miniature depth of field)
+  post.render(scene, camera, camera.position.distanceTo(_focusPoint), elapsed);
 }
 
 startBackgroundDemo();

@@ -1,6 +1,13 @@
 import * as THREE from 'three';
 import { ISLANDS, ITEM_LIST, ITEM_TYPES } from './config.js';
-import { getPlanetRadius, surfaceDistance, randomSphereDir } from './planet.js';
+import {
+  getBoardHalfSize,
+  getPlanetRadius,
+  isBoardMode,
+  surfaceDistance,
+  worldSurfaceDistance,
+  randomSphereDir,
+} from './planet.js';
 import { sound } from './audio.js';
 import { toonMat, addInkEdges } from './toon.js';
 
@@ -60,8 +67,13 @@ export class ItemManager {
     return pool[0];
   }
 
-  spawnAtDir(dirVec, typeId = null) {
-    const dir = dirVec.clone().normalize();
+  // Backward-compatible alias used by sphere callers
+  spawnAtDir(dirOrPos, typeId = null) {
+    return this.spawnAtPoint(dirOrPos, typeId);
+  }
+
+  spawnAtPoint(posOrDir, typeId = null) {
+    const board = isBoardMode();
     const def = typeId ? ITEM_TYPES[typeId] : this.pickRandomType(true);
     const group = new THREE.Group();
 
@@ -97,15 +109,30 @@ export class ItemManager {
     sprite.position.set(0, 3.3, 0);
     group.add(sprite);
 
-    const R = getPlanetRadius();
-    group.position.copy(dir).multiplyScalar(R);
-    group.quaternion.setFromUnitVectors(UP_Y, dir);
-    this.scene.add(group);
+    let pos;
+    let dir;
+    if (board) {
+      const B = getBoardHalfSize() - 4;
+      pos = new THREE.Vector3(
+        Math.max(-B, Math.min(B, posOrDir.x)),
+        0,
+        Math.max(-B, Math.min(B, posOrDir.z))
+      );
+      dir = UP_Y.clone();
+      group.position.copy(pos);
+    } else {
+      dir = posOrDir.clone().normalize();
+      pos = dir.clone().multiplyScalar(getPlanetRadius());
+      group.position.copy(pos);
+      group.quaternion.setFromUnitVectors(UP_Y, dir);
+    }
 
+    this.scene.add(group);
     this.items.push({
       def,
       mesh: group,
       ring,
+      pos,
       dir,
       age: 0,
       phase: Math.random() * Math.PI * 2,
@@ -113,6 +140,18 @@ export class ItemManager {
   }
 
   spawnAmbient() {
+    if (isBoardMode()) {
+      const B = getBoardHalfSize() - 7;
+      for (let attempt = 0; attempt < 25; attempt++) {
+        const x = (Math.random() * 2 - 1) * B;
+        const z = (Math.random() * 2 - 1) * B;
+        if (Math.hypot(x - (-B + 3), z - (-B + 3)) < 18) continue;
+        this.spawnAtPoint(new THREE.Vector3(x, 0, z));
+        return;
+      }
+      return;
+    }
+
     const R = getPlanetRadius();
     const dir = new THREE.Vector3();
     for (let attempt = 0; attempt < 30; attempt++) {
@@ -125,7 +164,7 @@ export class ItemManager {
         }
       }
       if (clear) {
-        this.spawnAtDir(dir);
+        this.spawnAtPoint(dir);
         return;
       }
     }
@@ -133,6 +172,7 @@ export class ItemManager {
 
   update(dt, time, ships) {
     const R = getPlanetRadius();
+    const board = isBoardMode();
 
     this.spawnTimer -= dt;
     if (this.spawnTimer <= 0) {
@@ -147,7 +187,12 @@ export class ItemManager {
       it.age += dt;
 
       const bob = Math.sin(time * 2.6 + it.phase) * 0.24;
-      it.mesh.position.copy(it.dir).multiplyScalar(R + bob);
+      if (board) {
+        it.mesh.position.set(it.pos.x, bob, it.pos.z);
+      } else {
+        it.pos.copy(it.dir).multiplyScalar(R);
+        it.mesh.position.copy(it.dir).multiplyScalar(R + bob);
+      }
       it.mesh.children[0].rotation.y = time * 0.9 + it.phase;
       it.mesh.children[1].rotation.y = time * 0.9 + it.phase;
       const pulse = 1 + Math.sin(time * 3.8 + it.phase) * 0.16;
@@ -156,7 +201,7 @@ export class ItemManager {
       let collected = false;
       for (const ship of ships) {
         if (!ship.alive) continue;
-        if (surfaceDistance(ship.up, it.dir, R) <= ship.radius + 2.3) {
+        if (worldSurfaceDistance(ship.position, it.pos) <= ship.radius + 2.3) {
           const applied = ship.applyUpgrade(it.def.id);
           if (ship.isPlayer) {
             sound.playPickup();

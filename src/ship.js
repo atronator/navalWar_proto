@@ -1,22 +1,26 @@
 import * as THREE from 'three';
 import { BASE_SHIP_STATS, ISLANDS } from './config.js';
 import {
+  getBoardHalfSize,
   getPlanetRadius,
+  isBoardMode,
   surfaceDistance,
   tangentDirection,
+  worldSurfaceDistance,
+  worldTangentDirection,
   setSurfaceQuaternion,
   arbitraryTangent,
-  advanceOnSphere,
+  advanceWorldPose,
   rotateAroundUp,
   projectLocalToSphere,
 } from './planet.js';
-import { toonMat, addInkEdges } from './toon.js';
+import { toonMat, glowMat, addInkEdges } from './toon.js';
 import { getSoftGlowTexture } from './environment.js';
 
 // Shared geometries/materials for wake foam, contact shadow & cannon barrels
 const CANNON_BARREL_GEO = new THREE.CylinderGeometry(0.11, 0.14, 0.95, 7);
 CANNON_BARREL_GEO.rotateZ(Math.PI / 2);
-const CANNON_MAT = toonMat(0x2f3a3d);
+const CANNON_MAT = toonMat(0x2f3a3d, { surface: 'metal' });
 const GUNPORT_GEO = new THREE.BoxGeometry(0.08, 0.34, 0.36);
 const GUNPORT_MAT = new THREE.MeshBasicMaterial({ color: 0x1e2629 });
 
@@ -61,20 +65,36 @@ export class Ship {
     this.id = options.id;
     this.team = options.team; // 'blue' | 'yellow'
     this.isPlayer = Boolean(options.isPlayer);
+    this.bomberMode = Boolean(options.bomberMode);
 
-    // Spherical surface pose: radial `up` unit vector & tangent `forward` unit vector
-    this.up = options.dir ? options.dir.clone().normalize() : new THREE.Vector3(0, 1, 0);
-    if (options.forward) {
-      this.forward = options.forward.clone();
-      this.forward.addScaledVector(this.up, -this.forward.dot(this.up));
-      if (this.forward.lengthSq() < 1e-4) arbitraryTangent(this.up, this.forward);
-      else this.forward.normalize();
+    // Surface pose: supports both Isometric Board `(x, 0, z)` and Spherical Planet `dir * R`
+    if (isBoardMode()) {
+      this.up = new THREE.Vector3(0, 1, 0);
+      const p = options.pos || options.dir || new THREE.Vector3(0, 0, 0);
+      this.position = new THREE.Vector3(p.x, 0, p.z);
+      if (options.forward) {
+        this.forward = new THREE.Vector3(options.forward.x, 0, options.forward.z);
+        if (this.forward.lengthSq() < 1e-4) this.forward.set(0, 0, -1);
+        else this.forward.normalize();
+      } else {
+        const a = Math.random() * Math.PI * 2;
+        this.forward = new THREE.Vector3(Math.sin(a), 0, Math.cos(a));
+      }
     } else {
-      this.forward = arbitraryTangent(this.up);
+      this.up = options.dir ? options.dir.clone().normalize() : new THREE.Vector3(0, 1, 0);
+      if (options.forward) {
+        this.forward = options.forward.clone();
+        this.forward.addScaledVector(this.up, -this.forward.dot(this.up));
+        if (this.forward.lengthSq() < 1e-4) arbitraryTangent(this.up, this.forward);
+        else this.forward.normalize();
+      } else {
+        this.forward = arbitraryTangent(this.up);
+      }
+      const R = getPlanetRadius();
+      this.position = this.up.clone().multiplyScalar(R);
     }
 
-    const R = getPlanetRadius();
-    this.position = this.up.clone().multiplyScalar(R);
+    this.lastBoardHalf = getBoardHalfSize();
     this.surfaceQuat = new THREE.Quaternion();
     setSurfaceQuaternion(this.up, this.forward, this.surfaceQuat);
 
@@ -84,12 +104,12 @@ export class Ship {
     this.heelAngle = 0;
     this.radius = 2.6;
 
-    // Upgrade levels (start at 1)
+    // Upgrade levels (start at 1; Bomber mode starts at 1 mega-bomb per side so upgrades add multi-bombs!)
     this.levels = {
       shipSpeed: 1,
       fireRate: 1,
       ballSpeed: 1,
-      cannonCount: BASE_SHIP_STATS.cannonCount,
+      cannonCount: this.bomberMode ? 1 : BASE_SHIP_STATS.cannonCount,
       blastRadius: 1,
       cannonRange: 1,
     };
@@ -156,6 +176,9 @@ export class Ship {
   }
 
   getBlastRadius() {
+    if (this.bomberMode) {
+      return BASE_SHIP_STATS.bomberBlastRadius * (1 + (this.levels.blastRadius - 1) * 0.16);
+    }
     return BASE_SHIP_STATS.blastRadius * (1 + (this.levels.blastRadius - 1) * 0.24);
   }
 
@@ -187,8 +210,19 @@ export class Ship {
   }
 
   syncToPlanetRadius() {
-    const R = getPlanetRadius();
-    this.position.copy(this.up).multiplyScalar(R);
+    if (isBoardMode()) {
+      const curB = getBoardHalfSize();
+      if (this.lastBoardHalf > 1) {
+        const ratio = curB / this.lastBoardHalf;
+        this.position.x *= ratio;
+        this.position.z *= ratio;
+      }
+      this.lastBoardHalf = curB;
+      this.up.set(0, 1, 0);
+    } else {
+      const R = getPlanetRadius();
+      this.position.copy(this.up).multiplyScalar(R);
+    }
     this.mesh.position.copy(this.position);
     if (this.isPlayer && this.aimGuides) {
       this._rebuildAimGuides();
@@ -263,11 +297,12 @@ export class Ship {
 
   update(dt, time, allShips) {
     const R = getPlanetRadius();
+    const board = isBoardMode();
     this._updateWakes(dt, R);
 
     if (this.sinking) {
       this.sinkTimer += dt;
-      this.mesh.position.copy(this.up).multiplyScalar(R - this.sinkTimer * 2.2);
+      this.mesh.position.copy(this.position).addScaledVector(this.up, -this.sinkTimer * 2.2);
       _tiltEuler.set(this.sinkTimer * 0.25, 0, this.sinkTimer * 0.55);
       _tiltQuat.setFromEuler(_tiltEuler);
       this.mesh.quaternion.copy(this.surfaceQuat).multiply(_tiltQuat);
@@ -290,52 +325,73 @@ export class Ship {
     const targetSpeed = this.getMaxSpeed() * this.throttle;
     this.speed += (targetSpeed - this.speed) * Math.min(1, dt * 2.6);
 
-    // Rudder turning around local radial `up`
+    // Rudder turning around local `up`
     const speedFactor = 0.45 + 0.55 * (this.speed / Math.max(1, this.getMaxSpeed()));
     const dHeading = this.turnInput * this.getTurnRate() * speedFactor * dt;
     rotateAroundUp(this.forward, this.up, dHeading);
 
-    // Sail forward along great circle
-    advanceOnSphere(this.up, this.forward, this.speed * dt, R);
+    // Advance across board or sphere
+    advanceWorldPose(this.position, this.up, this.forward, this.speed * dt, 4.2, false);
 
-    // Island collision resolution along spherical great-circle distance
-    for (const isl of ISLANDS) {
-      const minDist = isl.radius + this.radius + 1.4;
-      const dist = surfaceDistance(this.up, isl.dir, R);
-      if (dist < minDist) {
-        const pushDir = tangentDirection(isl.dir, this.up, _tmpTan);
-        if (pushDir) {
-          const theta = minDist / R;
-          this.up
-            .copy(isl.dir)
-            .multiplyScalar(Math.cos(theta))
-            .addScaledVector(pushDir, Math.sin(theta))
-            .normalize();
-          this.forward.addScaledVector(this.up, -this.forward.dot(this.up));
-          if (this.forward.lengthSq() < 1e-4) arbitraryTangent(this.up, this.forward);
-          else this.forward.normalize();
-          this.speed *= 0.84;
+    if (board) {
+      // Corner Harbor Bastion collision on Isometric Board
+      const B = getBoardHalfSize();
+      const bx = -B + 7.5;
+      const bz = -B + 7.5;
+      const minD = 14.0 + this.radius;
+      const dx = this.position.x - bx;
+      const dz = this.position.z - bz;
+      const d = Math.hypot(dx, dz);
+      if (d < minD && d > 0.01) {
+        this.position.x = bx + (dx / d) * minD;
+        this.position.z = bz + (dz / d) * minD;
+        this.speed *= 0.84;
+      }
+    } else {
+      // Island collision resolution along spherical great-circle distance
+      for (const isl of ISLANDS) {
+        const minDist = isl.radius + this.radius + 1.4;
+        const dist = surfaceDistance(this.up, isl.dir, R);
+        if (dist < minDist) {
+          const pushDir = tangentDirection(isl.dir, this.up, _tmpTan);
+          if (pushDir) {
+            const theta = minDist / R;
+            this.up
+              .copy(isl.dir)
+              .multiplyScalar(Math.cos(theta))
+              .addScaledVector(pushDir, Math.sin(theta))
+              .normalize();
+            this.position.copy(this.up).multiplyScalar(R);
+            this.forward.addScaledVector(this.up, -this.forward.dot(this.up));
+            if (this.forward.lengthSq() < 1e-4) arbitraryTangent(this.up, this.forward);
+            else this.forward.normalize();
+            this.speed *= 0.84;
+          }
         }
       }
     }
 
-    // Soft ship-to-ship separation on the sphere
+    // Soft ship-to-ship separation
     for (const other of allShips) {
       if (other === this || !other.alive) continue;
       const minDist = this.radius + other.radius + 0.8;
-      const dist = surfaceDistance(this.up, other.up, R);
+      const dist = worldSurfaceDistance(this.position, other.position);
       if (dist < minDist && dist > 0.01) {
-        const pushDir = tangentDirection(other.up, this.up, _tmpTan);
+        const pushDir = worldTangentDirection(other.position, this.up, this.position, _tmpTan);
         if (pushDir) {
           const pushArc = (minDist - dist) * 0.5;
-          this.up.addScaledVector(pushDir, pushArc / R).normalize();
-          this.forward.addScaledVector(this.up, -this.forward.dot(this.up)).normalize();
+          if (board) {
+            this.position.x += pushDir.x * pushArc;
+            this.position.z += pushDir.z * pushArc;
+          } else {
+            this.up.addScaledVector(pushDir, pushArc / R).normalize();
+            this.position.copy(this.up).multiplyScalar(R);
+            this.forward.addScaledVector(this.up, -this.forward.dot(this.up)).normalize();
+          }
         }
       }
     }
 
-    // Update world surface position & tangent quaternion
-    this.position.copy(this.up).multiplyScalar(R);
     setSurfaceQuaternion(this.up, this.forward, this.surfaceQuat);
 
     // Visual bobbing & turning heel applied ONLY to hull mesh
@@ -344,7 +400,7 @@ export class Ship {
     const targetHeel = -this.turnInput * 0.14 * (this.speed / Math.max(1, this.getMaxSpeed()));
     this.heelAngle += (targetHeel - this.heelAngle) * Math.min(1, dt * 4.5);
 
-    this.mesh.position.copy(this.up).multiplyScalar(R + bob);
+    this.mesh.position.copy(this.position).addScaledVector(this.up, bob);
     _tiltEuler.set(pitch, 0, this.heelAngle);
     _tiltQuat.setFromEuler(_tiltEuler);
     this.mesh.quaternion.copy(this.surfaceQuat).multiply(_tiltQuat);
@@ -391,6 +447,11 @@ export class Ship {
 
   _positionCurvedPreview(previewGroup, dirSign, dist, R) {
     if (!previewGroup) return;
+    if (isBoardMode()) {
+      previewGroup.position.set(dirSign * dist, 0.25, 0);
+      previewGroup.rotation.set(0, 0, 0);
+      return;
+    }
     const theta = dist / R;
     const r = R + 0.25;
     previewGroup.position.set(
@@ -403,12 +464,6 @@ export class Ship {
 
   _spawnWake(R) {
     const port = this.getPortDir();
-    const wakeDir = this.up
-      .clone()
-      .addScaledVector(this.forward, -3.0 / R)
-      .addScaledVector(port, ((Math.random() - 0.5) * 0.5) / R)
-      .normalize();
-
     const mat = new THREE.MeshBasicMaterial({
       color: 0xe6f7ff,
       transparent: true,
@@ -417,11 +472,31 @@ export class Ship {
       side: THREE.DoubleSide,
     });
     const wake = new THREE.Mesh(WAKE_GEO, mat);
+
+    if (isBoardMode()) {
+      const wakePos = this.position
+        .clone()
+        .addScaledVector(this.forward, -3.0)
+        .addScaledVector(port, (Math.random() - 0.5) * 0.5);
+      wakePos.y = 0.14;
+      wake.position.copy(wakePos);
+      wake.scale.setScalar(0.85);
+      this.scene.add(wake);
+      this.wakes.push({ mesh: wake, pos: wakePos, dir: null, age: 0, maxAge: 2.2 });
+      return;
+    }
+
+    const wakeDir = this.up
+      .clone()
+      .addScaledVector(this.forward, -3.0 / R)
+      .addScaledVector(port, ((Math.random() - 0.5) * 0.5) / R)
+      .normalize();
+
     wake.position.copy(wakeDir).multiplyScalar(R + 0.14);
     wake.quaternion.setFromUnitVectors(UP_Y, wakeDir);
     wake.scale.setScalar(0.85);
     this.scene.add(wake);
-    this.wakes.push({ mesh: wake, dir: wakeDir, age: 0, maxAge: 2.2 });
+    this.wakes.push({ mesh: wake, pos: null, dir: wakeDir, age: 0, maxAge: 2.2 });
   }
 
   _updateWakes(dt, R) {
@@ -434,7 +509,7 @@ export class Ship {
         this.wakes.splice(i, 1);
       } else {
         const t = w.age / w.maxAge;
-        w.mesh.position.copy(w.dir).multiplyScalar(R + 0.14);
+        if (w.dir) w.mesh.position.copy(w.dir).multiplyScalar(R + 0.14);
         w.mesh.scale.setScalar(0.85 + t * 2.4);
         w.mesh.material.opacity = (1 - t) * 0.5;
       }
@@ -453,12 +528,12 @@ export class Ship {
     const sailColor = this.isPlayer ? 0xf5efe0 : isBlue ? 0x488596 : 0xd98f45;
     const trimColor = this.isPlayer ? 0xc85a43 : isBlue ? 0xf3ebd1 : 0xc4513d;
 
-    this.hullMat = toonMat(isBlue ? 0xb47f52 : 0x9b6844);
-    const plankAccentMat = toonMat(isBlue ? 0x8e6039 : 0x7a4e31);
-    const deckMat = toonMat(0xe5d3ad);
-    const darkWoodMat = toonMat(0x6e4b32);
+    this.hullMat = toonMat(isBlue ? 0xb47f52 : 0x9b6844, { surface: 'wood' });
+    const plankAccentMat = toonMat(isBlue ? 0x8e6039 : 0x7a4e31, { surface: 'wood' });
+    const deckMat = toonMat(0xe5d3ad, { surface: 'wood' });
+    const darkWoodMat = toonMat(0x6e4b32, { surface: 'wood' });
     const trimMat = toonMat(trimColor);
-    const sailMat = toonMat(sailColor, { side: THREE.DoubleSide });
+    const sailMat = toonMat(sailColor, { side: THREE.DoubleSide, surface: 'cloth' });
 
     const shadowPlane = new THREE.Mesh(
       new THREE.PlaneGeometry(4.4, 8.6),
@@ -529,7 +604,7 @@ export class Ship {
     hullRoot.add(stern);
 
     const lanternPositions = this.isPlayer ? [-0.65, 0.65] : [0];
-    const lanternMat = new THREE.MeshBasicMaterial({ color: 0xffe49e });
+    const lanternMat = glowMat(0xffe49e, 3.0);
     for (const lx of lanternPositions) {
       const lBox = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.34, 0.24), lanternMat);
       lBox.position.set(lx, 2.08, -2.85);

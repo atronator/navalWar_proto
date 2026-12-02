@@ -759,6 +759,15 @@ body::after {
   margin-bottom: 18px;
 }
 
+.mode-selector.three-cols {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.mode-btn.bomber-card.active {
+  border-color: #facc15;
+  background: rgba(234, 179, 8, 0.22);
+}
+
 .mode-btn {
   padding: 12px 14px;
   border-radius: 12px;

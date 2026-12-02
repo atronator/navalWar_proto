@@ -1,12 +1,17 @@
 import * as THREE from 'three';
 import { BASE_SHIP_STATS, ISLANDS } from './config.js';
 import {
+  getBoardHalfSize,
   getPlanetRadius,
+  isBoardMode,
   surfaceDistance,
   tangentDirection,
+  worldSurfaceDistance,
+  worldTangentDirection,
   setSurfaceQuaternion,
   arbitraryTangent,
-  advanceOnSphere,
+  advanceWorldPose,
+  offsetSurfacePoint,
   rotateAroundUp,
 } from './planet.js';
 import { toonMat, addInkEdges } from './toon.js';
@@ -15,7 +20,7 @@ import { sound } from './audio.js';
 const UP_Y = new THREE.Vector3(0, 1, 0);
 const _tmpTan = new THREE.Vector3();
 const _tmpRepel = new THREE.Vector3();
-const _tmpQuat = new THREE.Quaternion();
+const _bastionPos = new THREE.Vector3();
 
 const WARN_RING_GEO = new THREE.RingGeometry(0.84, 1.0, 28);
 WARN_RING_GEO.rotateX(-Math.PI / 2);
@@ -37,8 +42,8 @@ function buildSmoothTentacle(tentacleMat, suckerMat, scale = 1.0) {
   for (let k = 0; k < segCount; k++) {
     const t0 = k / segCount;
     const t1 = (k + 1) / segCount;
-    const rBot = (0.56 * (1 - t0 * 0.82)) * scale;
-    const rTop = (0.56 * (1 - t1 * 0.82)) * scale;
+    const rBot = 0.56 * (1 - t0 * 0.82) * scale;
+    const rTop = 0.56 * (1 - t1 * 0.82) * scale;
 
     const joint = new THREE.Group();
     joint.position.y = k === 0 ? 0 : segLen * 0.94;
@@ -104,13 +109,22 @@ function drawHealthBar(bar, ratio, color = '#f87171') {
  * Swims toward player's boat; explodes on death or contact, damaging EVERYTHING nearby (including enemies!).
  */
 class BombFish {
-  constructor(scene, dir, isLarge = false) {
+  constructor(scene, posOrDir, isLarge = false) {
     this.scene = scene;
     this.type = isLarge ? 'largeBombFish' : 'smallBombFish';
     this.isLarge = isLarge;
 
-    this.up = dir.clone().normalize();
-    this.forward = arbitraryTangent(this.up);
+    if (isBoardMode()) {
+      this.up = new THREE.Vector3(0, 1, 0);
+      this.position = new THREE.Vector3(posOrDir.x, 0, posOrDir.z);
+      const a = Math.random() * Math.PI * 2;
+      this.forward = new THREE.Vector3(Math.sin(a), 0, Math.cos(a));
+    } else {
+      this.up = posOrDir.clone().normalize();
+      this.forward = arbitraryTangent(this.up);
+      this.position = this.up.clone().multiplyScalar(getPlanetRadius());
+    }
+
     this.surfaceQuat = new THREE.Quaternion();
     setSurfaceQuaternion(this.up, this.forward, this.surfaceQuat);
 
@@ -219,11 +233,30 @@ class BombFish {
     return g;
   }
 
+  syncWorldScale(ratio) {
+    if (isBoardMode()) {
+      const clampB = getBoardHalfSize() - 3.2;
+      if (ratio) {
+        this.position.x = Math.max(-clampB, Math.min(clampB, this.position.x * ratio));
+        this.position.z = Math.max(-clampB, Math.min(clampB, this.position.z * ratio));
+      }
+      this.up.set(0, 1, 0);
+    } else {
+      this.position.copy(this.up).multiplyScalar(getPlanetRadius());
+    }
+    this._syncTransform(0);
+  }
+
   _syncTransform(time) {
-    const R = getPlanetRadius();
     const bob = Math.sin(time * 4.2 + this.phase) * 0.18;
     setSurfaceQuaternion(this.up, this.forward, this.surfaceQuat);
-    this.mesh.position.copy(this.up).multiplyScalar(R + bob);
+    if (isBoardMode()) {
+      this.mesh.position.set(this.position.x, bob, this.position.z);
+    } else {
+      const R = getPlanetRadius();
+      this.position.copy(this.up).multiplyScalar(R);
+      this.mesh.position.copy(this.up).multiplyScalar(R + bob);
+    }
     this.mesh.quaternion.copy(this.surfaceQuat);
   }
 
@@ -243,7 +276,7 @@ class BombFish {
 
   update(dt, time, player, ships, onExplode) {
     if (!this.alive) return;
-    const R = getPlanetRadius();
+    const board = isBoardMode();
 
     if (this.hitFlash > 0) {
       this.hitFlash = Math.max(0, this.hitFlash - dt);
@@ -267,20 +300,34 @@ class BombFish {
 
     const steer = new THREE.Vector3().copy(this.forward);
     if (target) {
-      const dir = tangentDirection(this.up, target.up, _tmpTan);
+      const dir = worldTangentDirection(this.position, this.up, target.position, _tmpTan);
       if (dir) steer.copy(dir);
     }
 
-    // Avoid island
-    for (const isl of ISLANDS) {
-      const dist = surfaceDistance(this.up, isl.dir, R);
-      const safe = isl.radius + this.radius + 7;
+    if (board) {
+      // Avoid top-corner harbor bastion on the isometric board
+      const B = getBoardHalfSize();
+      _bastionPos.set(-B + 7.5, 0, -B + 7.5);
+      const dist = worldSurfaceDistance(this.position, _bastionPos);
+      const safe = 14.5 + this.radius + 5;
       if (dist < safe && dist > 0.05) {
-        const away = tangentDirection(isl.dir, this.up, _tmpRepel);
+        const away = worldTangentDirection(_bastionPos, this.up, this.position, _tmpRepel);
         if (away) {
-          away.addScaledVector(this.up, -away.dot(this.up));
-          if (away.lengthSq() > 1e-5) {
-            steer.addScaledVector(away.normalize(), ((safe - dist) / safe) * 3.0);
+          steer.addScaledVector(away, ((safe - dist) / safe) * 3.0);
+        }
+      }
+    } else {
+      const R = getPlanetRadius();
+      for (const isl of ISLANDS) {
+        const dist = surfaceDistance(this.up, isl.dir, R);
+        const safe = isl.radius + this.radius + 7;
+        if (dist < safe && dist > 0.05) {
+          const away = tangentDirection(isl.dir, this.up, _tmpRepel);
+          if (away) {
+            away.addScaledVector(this.up, -away.dot(this.up));
+            if (away.lengthSq() > 1e-5) {
+              steer.addScaledVector(away.normalize(), ((safe - dist) / safe) * 3.0);
+            }
           }
         }
       }
@@ -296,7 +343,7 @@ class BombFish {
     }
 
     const speedScale = BASE_SHIP_STATS.enemySpeed / 7.2;
-    advanceOnSphere(this.up, this.forward, this.baseSpeed * speedScale * dt, R);
+    advanceWorldPose(this.position, this.up, this.forward, this.baseSpeed * speedScale * dt, 3.2, true);
 
     // Tail wiggle & pulsing warning ring
     this.tail.rotation.y = Math.sin(time * 12 + this.phase) * 0.45;
@@ -308,7 +355,7 @@ class BombFish {
     // Detonate on contact with player or allied blue ship!
     for (const s of ships) {
       if (!s.alive || s.team !== 'blue') continue;
-      if (surfaceDistance(this.up, s.up, R) <= this.radius + s.radius + 0.4) {
+      if (worldSurfaceDistance(this.position, s.position) <= this.radius + s.radius + 0.4) {
         this.alive = false;
         onExplode(this);
         return;
@@ -325,19 +372,31 @@ class BombFish {
 
 /**
  * 3. School of Fish (V-shape or I-shape formation!)
- * Spawns away from player, locks one straight great-circle direction toward player's position at spawn,
+ * Spawns away from player, locks one straight direction toward player's position at spawn,
  * flashes a brief telegraph, then darts fast in a single straight direction without homing.
  */
 class FishSchool {
-  constructor(scene, spawnDir, targetDir, formation = 'V') {
+  constructor(scene, spawnPosOrDir, targetPosOrDir, formation = 'V') {
     this.scene = scene;
     this.type = 'fishSchool';
     this.formation = formation; // 'V' or 'I'
     this.alive = true;
 
-    this.centerUp = spawnDir.clone().normalize();
-    const tan = tangentDirection(this.centerUp, targetDir);
-    this.forward = tan ? tan.clone() : arbitraryTangent(this.centerUp);
+    if (isBoardMode()) {
+      this.centerUp = new THREE.Vector3(0, 1, 0);
+      this.centerPos = new THREE.Vector3(spawnPosOrDir.x, 0, spawnPosOrDir.z);
+      const tPos = new THREE.Vector3(targetPosOrDir.x, 0, targetPosOrDir.z);
+      const tan = worldTangentDirection(this.centerPos, this.centerUp, tPos);
+      this.forward = tan ? tan.clone() : new THREE.Vector3(0, 0, 1);
+    } else {
+      const R = getPlanetRadius();
+      this.centerUp = spawnPosOrDir.clone().normalize();
+      this.centerPos = this.centerUp.clone().multiplyScalar(R);
+      const tDir = targetPosOrDir.clone().normalize();
+      const tan = tangentDirection(this.centerUp, tDir);
+      this.forward = tan ? tan.clone() : arbitraryTangent(this.centerUp);
+    }
+
     this.speed = 16.5; // Fast darting school!
     this.age = 0;
     this.windupTime = 0.75;
@@ -348,7 +407,6 @@ class FishSchool {
   }
 
   _buildFormation() {
-    const R = getPlanetRadius();
     const port = new THREE.Vector3().crossVectors(this.centerUp, this.forward).normalize();
     const offsets = [];
 
@@ -362,7 +420,7 @@ class FishSchool {
     } else {
       // I-shape torpedo line of 7 fish
       for (let i = 0; i < 7; i++) {
-        offsets.push({ fwd: -i * 2.1, side: (i % 2 === 0 ? 0.35 : -0.35) });
+        offsets.push({ fwd: -i * 2.1, side: i % 2 === 0 ? 0.35 : -0.35 });
       }
     }
 
@@ -372,11 +430,18 @@ class FishSchool {
 
     for (let idx = 0; idx < offsets.length; idx++) {
       const off = offsets[idx];
-      const fUp = this.centerUp
-        .clone()
-        .addScaledVector(this.forward, off.fwd / R)
-        .addScaledVector(port, off.side / R)
-        .normalize();
+      const fPos = new THREE.Vector3();
+      const fUp = new THREE.Vector3();
+      offsetSurfacePoint(
+        this.centerPos,
+        this.centerUp,
+        this.forward,
+        off.fwd,
+        port,
+        off.side,
+        fPos,
+        fUp
+      );
       const fFwd = this.forward.clone();
       fFwd.addScaledVector(fUp, -fFwd.dot(fUp)).normalize();
 
@@ -414,12 +479,13 @@ class FishSchool {
 
       const quat = new THREE.Quaternion();
       setSurfaceQuaternion(fUp, fFwd, quat);
-      g.position.copy(fUp).multiplyScalar(R);
+      g.position.copy(fPos);
       g.quaternion.copy(quat);
       this.scene.add(g);
 
       this.fish.push({
         mesh: g,
+        position: fPos,
         up: fUp,
         forward: fFwd,
         quat,
@@ -432,7 +498,9 @@ class FishSchool {
 
   update(dt, time, ships, combat) {
     if (!this.alive) return;
+    const board = isBoardMode();
     const R = getPlanetRadius();
+    const B = getBoardHalfSize();
     this.age += dt;
 
     if (this.age >= this.maxAge) {
@@ -440,7 +508,7 @@ class FishSchool {
       return;
     }
 
-    // Brief surface emergence windup, then charge straight along locked great circle!
+    // Brief surface emergence windup, then charge straight ahead!
     const charging = this.age >= this.windupTime;
     const speedScale = 0.85 + 0.15 * (BASE_SHIP_STATS.enemySpeed / 7.2);
     const curSpeed = charging ? this.speed * speedScale : 2.2;
@@ -450,32 +518,52 @@ class FishSchool {
       if (!f.alive) continue;
       anyAlive = true;
 
-      advanceOnSphere(f.up, f.forward, curSpeed * dt, R);
+      if (board) {
+        f.position.x += f.forward.x * curSpeed * dt;
+        f.position.z += f.forward.z * curSpeed * dt;
+        f.position.y = 0;
+        f.up.set(0, 1, 0);
 
-      // Dive out cleanly if hitting an island
-      for (const isl of ISLANDS) {
-        if (surfaceDistance(f.up, isl.dir, R) < isl.radius + 0.8) {
+        // Dive out cleanly at board walls or corner bastion
+        const hitWall = Math.abs(f.position.x) > B - 1.5 || Math.abs(f.position.z) > B - 1.5;
+        const hitBastion = Math.hypot(f.position.x - (-B + 7.5), f.position.z - (-B + 7.5)) < 14.5;
+        if (hitWall || hitBastion) {
           f.alive = false;
           this.scene.remove(f.mesh);
-          break;
+          continue;
         }
+      } else {
+        advanceWorldPose(f.position, f.up, f.forward, curSpeed * dt);
+        for (const isl of ISLANDS) {
+          if (surfaceDistance(f.up, isl.dir, R) < isl.radius + 0.8) {
+            f.alive = false;
+            this.scene.remove(f.mesh);
+            break;
+          }
+        }
+        if (!f.alive) continue;
       }
-      if (!f.alive) continue;
 
       setSurfaceQuaternion(f.up, f.forward, f.quat);
-      const hop = charging ? Math.abs(Math.sin(time * 9.5 + f.phase)) * 0.45 : -0.35 + (this.age / this.windupTime) * 0.45;
-      f.mesh.position.copy(f.up).multiplyScalar(R + hop);
+      const hop = charging
+        ? Math.abs(Math.sin(time * 9.5 + f.phase)) * 0.45
+        : -0.35 + (this.age / this.windupTime) * 0.45;
+      if (board) {
+        f.mesh.position.set(f.position.x, hop, f.position.z);
+      } else {
+        f.mesh.position.copy(f.up).multiplyScalar(R + hop);
+      }
       f.mesh.quaternion.copy(f.quat);
 
       // Ram check against blue ships (player + allies)
       if (charging) {
         for (const s of ships) {
           if (!s.alive || s.team !== 'blue') continue;
-          if (surfaceDistance(f.up, s.up, R) <= f.radius + s.radius) {
+          if (worldSurfaceDistance(f.position, s.position) <= f.radius + s.radius) {
             f.alive = false;
             this.scene.remove(f.mesh);
             sound.playHit();
-            combat.spawnMonsterSplash(f.up, 3.2);
+            combat.spawnMonsterSplash(f.position, 3.2);
             const sunk = s.takeDamage(10);
             if (sunk) combat.notifyExternalShipSink(s, null);
             break;
@@ -486,19 +574,21 @@ class FishSchool {
 
     // Keep track of representative position for minimap
     const firstAlive = this.fish.find((f) => f.alive);
-    if (firstAlive) this.centerUp.copy(firstAlive.up);
+    if (firstAlive) {
+      this.centerPos.copy(firstAlive.position);
+      this.centerUp.copy(firstAlive.up);
+    }
     if (!anyAlive) this.alive = false;
   }
 
-  damageAt(impactDir, radius, damage, combat) {
-    const R = getPlanetRadius();
+  damageAt(impactPos, radius, damage, combat) {
     let hitAny = false;
     for (const f of this.fish) {
       if (!f.alive) continue;
-      if (surfaceDistance(f.up, impactDir, R) <= radius + f.radius + 0.6) {
+      if (worldSurfaceDistance(f.position, impactPos) <= radius + f.radius + 0.6) {
         f.alive = false;
         this.scene.remove(f.mesh);
-        combat.spawnMonsterSplash(f.up, 2.8);
+        combat.spawnMonsterSplash(f.position, 2.8);
         hitAny = true;
       }
     }
@@ -522,12 +612,21 @@ class FishSchool {
  * Drops multiple upgrade buoys + Wave Bomb when defeated.
  */
 class Octopus {
-  constructor(scene, dir) {
+  constructor(scene, posOrDir) {
     this.scene = scene;
     this.type = 'octopus';
 
-    this.up = dir.clone().normalize();
-    this.forward = arbitraryTangent(this.up);
+    if (isBoardMode()) {
+      this.up = new THREE.Vector3(0, 1, 0);
+      this.position = new THREE.Vector3(posOrDir.x, 0, posOrDir.z);
+      const a = Math.random() * Math.PI * 2;
+      this.forward = new THREE.Vector3(Math.sin(a), 0, Math.cos(a));
+    } else {
+      this.up = posOrDir.clone().normalize();
+      this.forward = arbitraryTangent(this.up);
+      this.position = this.up.clone().multiplyScalar(getPlanetRadius());
+    }
+
     this.surfaceQuat = new THREE.Quaternion();
     setSurfaceQuaternion(this.up, this.forward, this.surfaceQuat);
 
@@ -619,11 +718,30 @@ class Octopus {
     return g;
   }
 
+  syncWorldScale(ratio) {
+    if (isBoardMode()) {
+      const clampB = getBoardHalfSize() - 4.5;
+      if (ratio) {
+        this.position.x = Math.max(-clampB, Math.min(clampB, this.position.x * ratio));
+        this.position.z = Math.max(-clampB, Math.min(clampB, this.position.z * ratio));
+      }
+      this.up.set(0, 1, 0);
+    } else {
+      this.position.copy(this.up).multiplyScalar(getPlanetRadius());
+    }
+    this._syncTransform(0);
+  }
+
   _syncTransform(time) {
-    const R = getPlanetRadius();
     const bob = Math.sin(time * 2.2 + this.phase) * 0.28;
     setSurfaceQuaternion(this.up, this.forward, this.surfaceQuat);
-    this.mesh.position.copy(this.up).multiplyScalar(R + bob);
+    if (isBoardMode()) {
+      this.mesh.position.set(this.position.x, bob, this.position.z);
+    } else {
+      const R = getPlanetRadius();
+      this.position.copy(this.up).multiplyScalar(R);
+      this.mesh.position.copy(this.up).multiplyScalar(R + bob);
+    }
     this.mesh.quaternion.copy(this.surfaceQuat);
   }
 
@@ -640,13 +758,15 @@ class Octopus {
     return false;
   }
 
-  _startTentacleSlam(targetUp, combat) {
+  _startTentacleSlam(targetPos, combat) {
+    const board = isBoardMode();
     const R = getPlanetRadius();
     const slamRadius = 5.6;
     const telegraphDur = Math.max(0.4, BASE_SHIP_STATS.octopusDelay || 2.0);
+    const targetUp = board ? UP_Y.clone() : targetPos.clone().normalize();
 
     // Pick the tentacle facing closest to the target so it visibly dives underwater first!
-    const toTarget = tangentDirection(this.up, targetUp, _tmpTan) || this.forward;
+    const toTarget = worldTangentDirection(this.position, this.up, targetPos, _tmpTan) || this.forward;
     const port = new THREE.Vector3().crossVectors(this.up, this.forward).normalize();
     const targetLocalAngle = Math.atan2(toTarget.dot(port), toTarget.dot(this.forward));
     let bestIdx = 0;
@@ -661,12 +781,16 @@ class Octopus {
     });
 
     // Small splash right where the attacking tentacle dives under from the octopus!
-    combat.spawnMonsterSplash(this.up, 3.2, false);
+    combat.spawnMonsterSplash(this.position, 3.2, false);
 
     // Red warning circle matching cannon landing reticles!
     const reticleGroup = new THREE.Group();
-    reticleGroup.position.copy(targetUp).multiplyScalar(R + 0.24);
-    reticleGroup.quaternion.setFromUnitVectors(UP_Y, targetUp);
+    if (board) {
+      reticleGroup.position.set(targetPos.x, 0.24, targetPos.z);
+    } else {
+      reticleGroup.position.copy(targetUp).multiplyScalar(R + 0.24);
+      reticleGroup.quaternion.setFromUnitVectors(UP_Y, targetUp);
+    }
 
     const outerMat = new THREE.MeshBasicMaterial({
       color: 0xff4757,
@@ -710,7 +834,8 @@ class Octopus {
 
     this.slam = {
       tentacleIdx: bestIdx,
-      targetDir: targetUp.clone().normalize(),
+      targetPos: targetPos.clone(),
+      targetDir: targetUp,
       phase: 'telegraph', // 'telegraph' -> 'strike' -> 'retract'
       timer: 0,
       telegraphDur,
@@ -736,6 +861,7 @@ class Octopus {
 
   update(dt, time, player, ships, combat) {
     if (!this.alive) return;
+    const board = isBoardMode();
     const R = getPlanetRadius();
 
     if (this.hitFlash > 0) {
@@ -750,9 +876,7 @@ class Octopus {
     for (let i = 0; i < this.tentacles.length; i++) {
       const t = this.tentacles[i];
       const shouldHide =
-        this.slam &&
-        this.slam.tentacleIdx === i &&
-        this.slam.phase !== 'retract';
+        this.slam && this.slam.tentacleIdx === i && this.slam.phase !== 'retract';
       const targetSub = shouldHide ? 1 : 0;
       t.submerge += (targetSub - t.submerge) * Math.min(1, dt * 6.5);
 
@@ -767,11 +891,9 @@ class Octopus {
         const wave = Math.sin(time * 2.7 - k * 0.68 + t.phase);
         const sway = Math.cos(time * 2.0 - k * 0.52 + t.phase * 1.3);
         if (k === 0) {
-          // Outward arch from body
           segs[k].rotation.x = 0.52 + wave * 0.18 + t.submerge * 0.5;
           segs[k].rotation.z = sway * 0.14;
         } else {
-          // Progressive graceful curl toward tip
           const curlBias = k < 3 ? 0.14 : -0.22;
           segs[k].rotation.x = curlBias + wave * (0.2 + k * 0.045);
           segs[k].rotation.z = sway * (0.1 + k * 0.025);
@@ -782,8 +904,8 @@ class Octopus {
     // Move deliberately toward medium tentacle-strike range from player
     const target = player && player.alive ? player : ships.find((s) => s.alive && s.team === 'blue');
     if (target) {
-      const dist = surfaceDistance(this.up, target.up, R);
-      const toTarget = tangentDirection(this.up, target.up, _tmpTan);
+      const dist = worldSurfaceDistance(this.position, target.position);
+      const toTarget = worldTangentDirection(this.position, this.up, target.position, _tmpTan);
       if (toTarget) {
         const port = new THREE.Vector3().crossVectors(this.up, this.forward).normalize();
         const angleDiff = Math.atan2(toTarget.dot(port), toTarget.dot(this.forward));
@@ -791,7 +913,14 @@ class Octopus {
 
         if (dist > 14) {
           const speedScale = BASE_SHIP_STATS.enemySpeed / 7.2;
-          advanceOnSphere(this.up, this.forward, this.baseSpeed * speedScale * dt, R);
+          advanceWorldPose(
+            this.position,
+            this.up,
+            this.forward,
+            this.baseSpeed * speedScale * dt,
+            4.5,
+            true
+          );
         }
       }
 
@@ -799,31 +928,56 @@ class Octopus {
         this.attackCooldown -= dt;
         if (this.attackCooldown <= 0 && dist <= 26) {
           this.attackCooldown = 2.6;
-          // Lead gently ahead of player boat
           const leadSec = Math.min(1.0, (BASE_SHIP_STATS.octopusDelay || 2.0) * 0.45);
-          const slamDir = target.up
-            .clone()
-            .addScaledVector(target.forward, (target.speed * leadSec) / R)
-            .normalize();
-          this._startTentacleSlam(slamDir, combat);
+          let slamPos;
+          if (board) {
+            const B = getBoardHalfSize() - 4;
+            slamPos = new THREE.Vector3(
+              Math.max(-B, Math.min(B, target.position.x + target.forward.x * target.speed * leadSec)),
+              0,
+              Math.max(-B, Math.min(B, target.position.z + target.forward.z * target.speed * leadSec))
+            );
+          } else {
+            const slamDir = target.up
+              .clone()
+              .addScaledVector(target.forward, (target.speed * leadSec) / R)
+              .normalize();
+            slamPos = slamDir.multiplyScalar(R);
+          }
+          this._startTentacleSlam(slamPos, combat);
         }
       }
     }
 
-    // Avoid island
-    for (const isl of ISLANDS) {
-      const dist = surfaceDistance(this.up, isl.dir, R);
-      const safe = isl.radius + this.radius + 4;
+    // Avoid corner bastion (board) or islands (sphere)
+    if (board) {
+      const B = getBoardHalfSize();
+      _bastionPos.set(-B + 7.5, 0, -B + 7.5);
+      const dist = worldSurfaceDistance(this.position, _bastionPos);
+      const safe = 14.5 + this.radius + 3;
       if (dist < safe && dist > 0.05) {
-        const away = tangentDirection(isl.dir, this.up, _tmpRepel);
+        const away = worldTangentDirection(_bastionPos, this.up, this.position, _tmpRepel);
         if (away) {
-          const theta = safe / R;
-          this.up
-            .copy(isl.dir)
-            .multiplyScalar(Math.cos(theta))
-            .addScaledVector(away, Math.sin(theta))
-            .normalize();
-          this.forward.addScaledVector(this.up, -this.forward.dot(this.up)).normalize();
+          this.position.x = _bastionPos.x + away.x * safe;
+          this.position.z = _bastionPos.z + away.z * safe;
+        }
+      }
+    } else {
+      for (const isl of ISLANDS) {
+        const dist = surfaceDistance(this.up, isl.dir, R);
+        const safe = isl.radius + this.radius + 4;
+        if (dist < safe && dist > 0.05) {
+          const away = tangentDirection(isl.dir, this.up, _tmpRepel);
+          if (away) {
+            const theta = safe / R;
+            this.up
+              .copy(isl.dir)
+              .multiplyScalar(Math.cos(theta))
+              .addScaledVector(away, Math.sin(theta))
+              .normalize();
+            this.position.copy(this.up).multiplyScalar(R);
+            this.forward.addScaledVector(this.up, -this.forward.dot(this.up)).normalize();
+          }
         }
       }
     }
@@ -832,12 +986,16 @@ class Octopus {
     if (this.slam) {
       const sl = this.slam;
       sl.timer += dt;
-      sl.reticleGroup.position.copy(sl.targetDir).multiplyScalar(R + 0.24);
+      if (board) {
+        sl.reticleGroup.position.set(sl.targetPos.x, 0.24, sl.targetPos.z);
+      } else {
+        sl.targetPos.copy(sl.targetDir).multiplyScalar(R);
+        sl.reticleGroup.position.copy(sl.targetDir).multiplyScalar(R + 0.24);
+      }
 
       if (sl.phase === 'telegraph') {
         const u = Math.min(1, sl.timer / sl.telegraphDur);
         sl.fill.scale.setScalar(Math.max(0.12, sl.radius * u));
-        // Subtle urgent pulse in final 0.5s before eruption
         const pulse = u > 0.72 ? 1 + Math.sin(time * 28) * 0.05 : 1;
         sl.outer.scale.setScalar(sl.radius * pulse);
 
@@ -846,18 +1004,16 @@ class Octopus {
           sl.timer = 0;
           sl.strikeTentacle.root.visible = true;
           sound.playSplash(1.65);
-          combat.spawnMonsterSplash(sl.targetDir, sl.radius + 1.2, true);
+          combat.spawnMonsterSplash(sl.targetPos, sl.radius + 1.2, true);
           combat.shake(0.32);
         }
       } else if (sl.phase === 'strike') {
         const u = Math.min(1, sl.timer / sl.strikeDur);
-        // Hide warning circle quickly as tentacle erupts out of the waves
         const fade = Math.max(0, 1 - u * 2.5);
         sl.mats[0].opacity = 0.94 * fade;
         sl.mats[1].opacity = 0.26 * fade;
         sl.mats[2].opacity = 0.92 * fade;
 
-        // Smooth eruption upward (0..0.45) then dramatic whip curl slam (0.45..1.0)!
         const rise = Math.min(1, u / 0.45);
         const whip = Math.max(0, (u - 0.42) / 0.58);
         sl.strikeTentacle.root.position.y = -7.5 + rise * 7.8;
@@ -869,12 +1025,11 @@ class Octopus {
           segs[k].rotation.z = Math.sin(time * 10 - k * 0.5) * 0.12;
         }
 
-        // Apply impact damage once at peak eruption/slam!
         if (!sl.damaged && u >= 0.35) {
           sl.damaged = true;
           for (const s of ships) {
             if (!s.alive || s.team !== 'blue') continue;
-            if (surfaceDistance(s.up, sl.targetDir, R) <= sl.radius + s.radius) {
+            if (worldSurfaceDistance(s.position, sl.targetPos) <= sl.radius + s.radius) {
               const sunk = s.takeDamage(22);
               if (sunk) combat.notifyExternalShipSink(s, null);
             }
@@ -909,7 +1064,7 @@ class Octopus {
 }
 
 /**
- * Coordinates all sea monster types on the spherical ocean planet!
+ * Coordinates all sea monster types across both the Isometric Diorama Board and Spherical Ocean Planet!
  */
 export class MonsterManager {
   constructor(scene, itemManager, onMonsterKilled, onToast) {
@@ -922,16 +1077,27 @@ export class MonsterManager {
     this.fishSchools = [];
     this.octopuses = [];
 
+    this.lastBoardHalf = getBoardHalfSize();
     this.schoolTimer = 6.5;
     this.bombTimer = 5.0;
   }
 
-  spawnWaveMonsters(waveNum, findSafeSpawnDir, playerUp) {
+  syncToPlanetRadius() {
+    const curB = getBoardHalfSize();
+    const ratio = this.lastBoardHalf > 1 ? curB / this.lastBoardHalf : 1;
+    this.lastBoardHalf = curB;
+    for (const bf of this.bombFish) bf.syncWorldScale(ratio);
+    for (const octo of this.octopuses) octo.syncWorldScale(ratio);
+  }
+
+  spawnWaveMonsters(waveNum, findSafeSpawnPoint, playerRef) {
+    this.lastBoardHalf = getBoardHalfSize();
+
     // 1. Small Bomb Fish
     if (BASE_SHIP_STATS.enableSmallBombFish) {
       const smallCount = 2 + Math.min(4, waveNum);
       for (let i = 0; i < smallCount; i++) {
-        this.spawnBombFish(findSafeSpawnDir(playerUp, 28, 75), false);
+        this.spawnBombFish(findSafeSpawnPoint(playerRef, 24, 68), false);
       }
     }
 
@@ -939,7 +1105,7 @@ export class MonsterManager {
     if (BASE_SHIP_STATS.enableLargeBombFish) {
       const largeCount = 1 + Math.floor(waveNum / 2);
       for (let i = 0; i < largeCount; i++) {
-        this.spawnBombFish(findSafeSpawnDir(playerUp, 36, 85), true);
+        this.spawnBombFish(findSafeSpawnPoint(playerRef, 30, 78), true);
       }
     }
 
@@ -947,7 +1113,7 @@ export class MonsterManager {
     if (BASE_SHIP_STATS.enableOctopus) {
       const octoCount = waveNum >= 3 ? 2 : 1;
       for (let i = 0; i < octoCount; i++) {
-        this.spawnOctopus(findSafeSpawnDir(playerUp, 38, 82));
+        this.spawnOctopus(findSafeSpawnPoint(playerRef, 32, 76));
       }
     }
 
@@ -973,22 +1139,22 @@ export class MonsterManager {
     }
   }
 
-  spawnBombFish(dir, isLarge = false) {
-    const bf = new BombFish(this.scene, dir, isLarge);
+  spawnBombFish(posOrDir, isLarge = false) {
+    const bf = new BombFish(this.scene, posOrDir, isLarge);
     this.bombFish.push(bf);
     return bf;
   }
 
-  spawnFishSchool(spawnDir, targetDir, formation = null) {
+  spawnFishSchool(spawnPosOrDir, targetPosOrDir, formation = null) {
     const form = formation || (Math.random() < 0.5 ? 'V' : 'I');
-    const school = new FishSchool(this.scene, spawnDir, targetDir, form);
+    const school = new FishSchool(this.scene, spawnPosOrDir, targetPosOrDir, form);
     this.fishSchools.push(school);
     this.onToast?.(`🐟 ${form}-FORMATION FISH SCHOOL INCOMING!`, '#7dd3fc');
     return school;
   }
 
-  spawnOctopus(dir) {
-    const octo = new Octopus(this.scene, dir);
+  spawnOctopus(posOrDir) {
+    const octo = new Octopus(this.scene, posOrDir);
     this.octopuses.push(octo);
     return octo;
   }
@@ -1003,14 +1169,12 @@ export class MonsterManager {
   /**
    * Called when a cannonball directly hits a monster or explodes in the ocean near monsters!
    */
-  damageInRadius(impactDir, radius, damage, ships, combat, fromPlayer = false) {
-    const R = getPlanetRadius();
+  damageInRadius(impactPos, radius, damage, ships, combat, fromPlayer = false) {
     let hitAny = false;
 
-    // Bomb Fish (triggers chain-reaction explosion damaging EVERYTHING nearby!)
     for (const bf of this.bombFish) {
       if (!bf.alive) continue;
-      if (surfaceDistance(bf.up, impactDir, R) <= radius + bf.radius) {
+      if (worldSurfaceDistance(bf.position, impactPos) <= radius + bf.radius) {
         hitAny = true;
         const died = bf.takeDamage(damage);
         if (died) {
@@ -1019,10 +1183,9 @@ export class MonsterManager {
       }
     }
 
-    // Giant Octopuses
     for (const octo of this.octopuses) {
       if (!octo.alive) continue;
-      if (surfaceDistance(octo.up, impactDir, R) <= radius + octo.radius) {
+      if (worldSurfaceDistance(octo.position, impactPos) <= radius + octo.radius) {
         hitAny = true;
         const died = octo.takeDamage(damage);
         if (died) {
@@ -1031,10 +1194,9 @@ export class MonsterManager {
       }
     }
 
-    // Fish Schools
     for (const sc of this.fishSchools) {
       if (!sc.alive) continue;
-      if (sc.damageAt(impactDir, radius, damage, combat)) {
+      if (sc.damageAt(impactPos, radius, damage, combat)) {
         hitAny = true;
       }
     }
@@ -1043,14 +1205,49 @@ export class MonsterManager {
   }
 
   /**
-   * Direct mid-air cannonball collision check against monsters.
+   * Shadow-clipped Bomber Mode blast check against monsters (detonates exposed bomb fish!).
    */
-  checkDirectHit(curDir, damage, ships, combat, fromPlayer) {
-    const R = getPlanetRadius();
-
+  damageWithShadow(centerPos, shadowData, coverManager, damage, ships, combat, fromPlayer = false) {
     for (const bf of this.bombFish) {
       if (!bf.alive) continue;
-      if (surfaceDistance(bf.up, curDir, R) <= bf.radius + 0.85) {
+      const res = coverManager.testPointInBlast(centerPos, shadowData, bf.position, bf.radius);
+      if (res.hit) {
+        const died = bf.takeDamage(damage);
+        if (died) this._detonateBombFish(bf, ships, combat, fromPlayer);
+      }
+    }
+
+    for (const octo of this.octopuses) {
+      if (!octo.alive) continue;
+      const res = coverManager.testPointInBlast(centerPos, shadowData, octo.position, octo.radius);
+      if (res.hit) {
+        const died = octo.takeDamage(damage);
+        if (died) this._killOctopus(octo, combat, fromPlayer);
+      }
+    }
+
+    for (const sc of this.fishSchools) {
+      if (!sc.alive) continue;
+      for (const f of sc.fish) {
+        if (!f.alive) continue;
+        const res = coverManager.testPointInBlast(centerPos, shadowData, f.position, f.radius);
+        if (res.hit) {
+          f.alive = false;
+          this.scene.remove(f.mesh);
+          combat.spawnMonsterSplash(f.position, 2.6);
+        }
+      }
+      if (!sc.fish.some((f) => f.alive)) sc.alive = false;
+    }
+  }
+
+  /**
+   * Direct mid-air cannonball collision check against monsters.
+   */
+  checkDirectHit(curPos, damage, ships, combat, fromPlayer) {
+    for (const bf of this.bombFish) {
+      if (!bf.alive) continue;
+      if (worldSurfaceDistance(bf.position, curPos) <= bf.radius + 0.85) {
         sound.playHit();
         const died = bf.takeDamage(damage * 1.25);
         if (died) this._detonateBombFish(bf, ships, combat, fromPlayer);
@@ -1060,7 +1257,7 @@ export class MonsterManager {
 
     for (const octo of this.octopuses) {
       if (!octo.alive) continue;
-      if (surfaceDistance(octo.up, curDir, R) <= octo.radius + 0.9) {
+      if (worldSurfaceDistance(octo.position, curPos) <= octo.radius + 0.9) {
         sound.playHit();
         const died = octo.takeDamage(damage * 1.25);
         if (died) this._killOctopus(octo, combat, fromPlayer);
@@ -1070,7 +1267,7 @@ export class MonsterManager {
 
     for (const sc of this.fishSchools) {
       if (!sc.alive) continue;
-      if (sc.damageAt(curDir, 1.4, damage, combat)) {
+      if (sc.damageAt(curPos, 1.4, damage, combat)) {
         sound.playHit();
         return true;
       }
@@ -1083,15 +1280,13 @@ export class MonsterManager {
    * Chain-reaction Bomb Fish explosion: damages ALL ships (player, allies, AND ENEMIES!) + nearby monsters!
    */
   _detonateBombFish(bf, ships, combat, fromPlayer) {
-    const R = getPlanetRadius();
     sound.playSink();
-    combat.spawnMonsterSplash(bf.up, bf.blastRadius, true);
+    combat.spawnMonsterSplash(bf.position, bf.blastRadius, true);
     combat.shake(bf.isLarge ? 0.65 : 0.4);
 
-    // Damage EVERY nearby ship regardless of team (enemies included!)
     for (const s of ships) {
       if (!s.alive) continue;
-      const dist = surfaceDistance(s.up, bf.up, R);
+      const dist = worldSurfaceDistance(s.position, bf.position);
       if (dist <= bf.blastRadius + s.radius) {
         const falloff = Math.max(0.4, 1 - (dist / (bf.blastRadius + s.radius)) * 0.6);
         const sunk = s.takeDamage(bf.blastDamage * falloff);
@@ -1101,12 +1296,10 @@ export class MonsterManager {
       }
     }
 
-    // Chain-detonate nearby bomb fish, octopuses, and fish schools!
-    this.damageInRadius(bf.up, bf.blastRadius, bf.blastDamage * 0.9, ships, combat, fromPlayer);
+    this.damageInRadius(bf.position, bf.blastRadius, bf.blastDamage * 0.9, ships, combat, fromPlayer);
 
-    // Large bomb fish drops a random upgrade buoy
     if (bf.isLarge) {
-      this.itemManager.spawnAtDir(bf.up);
+      this.itemManager.spawnAtPoint(bf.position);
     }
 
     this.onMonsterKilled?.(bf.type, fromPlayer);
@@ -1116,9 +1309,8 @@ export class MonsterManager {
    * Octopus defeated: drops weapon/speed upgrades AND a Wave Bomb!
    */
   _killOctopus(octo, combat, fromPlayer) {
-    const R = getPlanetRadius();
     sound.playSink();
-    combat.spawnMonsterSplash(octo.up, 9.5, true);
+    combat.spawnMonsterSplash(octo.position, 9.5, true);
     combat.shake(0.6);
 
     const t1 = arbitraryTangent(octo.up);
@@ -1130,30 +1322,34 @@ export class MonsterManager {
       upgradePool[Math.floor(Math.random() * upgradePool.length)],
     ];
 
+    const dropPos = new THREE.Vector3();
     lootTypes.forEach((itemId, i) => {
       const a = (i / lootTypes.length) * Math.PI * 2;
-      const dropDir = octo.up
-        .clone()
-        .addScaledVector(t1, (Math.cos(a) * 4.5) / R)
-        .addScaledVector(t2, (Math.sin(a) * 4.5) / R)
-        .normalize();
-      this.itemManager.spawnAtDir(dropDir, itemId);
+      offsetSurfacePoint(
+        octo.position,
+        octo.up,
+        t1,
+        Math.cos(a) * 4.5,
+        t2,
+        Math.sin(a) * 4.5,
+        dropPos
+      );
+      this.itemManager.spawnAtPoint(dropPos, itemId);
     });
 
     this.onToast?.('🐙 OCTOPUS DEFEATED — LOOT DROPPED!', '#c084fc');
     this.onMonsterKilled?.('octopus', fromPlayer);
   }
 
-  update(dt, time, player, ships, combat, findSafeSpawnDir, isPlaying) {
-    // Periodic Fish School (V or I formation) & occasional Bomb Fish spawns during active gameplay
+  update(dt, time, player, ships, combat, findSafeSpawnPoint, isPlaying) {
     if (isPlaying && player && player.alive) {
       if (BASE_SHIP_STATS.enableFishSchools) {
         this.schoolTimer -= dt;
         if (this.schoolTimer <= 0) {
           this.schoolTimer = 11 + Math.random() * 6;
           if (this.fishSchools.length < 2) {
-            const spawnDir = findSafeSpawnDir(player.up, 44, 62);
-            this.spawnFishSchool(spawnDir, player.up);
+            const spawnPt = findSafeSpawnPoint(player.position, 36, 56);
+            this.spawnFishSchool(spawnPt, player.position);
           }
         }
       }
@@ -1166,8 +1362,8 @@ export class MonsterManager {
             const canSmall = BASE_SHIP_STATS.enableSmallBombFish;
             const canLarge = BASE_SHIP_STATS.enableLargeBombFish;
             const isLarge = canLarge && (!canSmall || Math.random() < 0.32);
-            const spawnDir = findSafeSpawnDir(player.up, 36, 72);
-            this.spawnBombFish(spawnDir, isLarge);
+            const spawnPt = findSafeSpawnPoint(player.position, 30, 66);
+            this.spawnBombFish(spawnPt, isLarge);
           }
         }
       }

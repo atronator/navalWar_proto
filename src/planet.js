@@ -1,8 +1,24 @@
 import * as THREE from 'three';
 import { BASE_PLANET_RADIUS, BASE_SHIP_STATS } from './config.js';
 
+export const BASE_BOARD_HALF = 54;
+
+let currentTopology = 'sphere'; // 'sphere' | 'board'
+
+export function setWorldTopology(mode) {
+  currentTopology = mode === 'board' ? 'board' : 'sphere';
+}
+
+export function isBoardMode() {
+  return currentTopology === 'board';
+}
+
 export function getPlanetRadius() {
   return BASE_PLANET_RADIUS * (BASE_SHIP_STATS.worldScale || 1.0);
+}
+
+export function getBoardHalfSize() {
+  return BASE_BOARD_HALF * (BASE_SHIP_STATS.worldScale || 1.0);
 }
 
 /**
@@ -14,8 +30,24 @@ export function surfaceDistance(dirA, dirB, radius = getPlanetRadius()) {
 }
 
 /**
- * Compute tangent unit vector at `fromDir` pointing along the shortest geodesic toward `toDir`.
- * Returns false if vectors are collinear/antipodal.
+ * Unified surface distance between two 3D sea-level positions `posA` and `posB`
+ * (works in both flat Isometric Board mode and Spherical Planet mode!).
+ */
+const _dA = new THREE.Vector3();
+const _dB = new THREE.Vector3();
+
+export function worldSurfaceDistance(posA, posB) {
+  if (currentTopology === 'board') {
+    return Math.hypot(posA.x - posB.x, posA.z - posB.z);
+  }
+  const R = getPlanetRadius();
+  _dA.copy(posA).normalize();
+  _dB.copy(posB).normalize();
+  return surfaceDistance(_dA, _dB, R);
+}
+
+/**
+ * Compute tangent unit vector at `fromDir` pointing along shortest geodesic toward `toDir` (sphere).
  */
 export function tangentDirection(fromDir, toDir, out = new THREE.Vector3()) {
   out.copy(toDir).addScaledVector(fromDir, -toDir.dot(fromDir));
@@ -25,7 +57,21 @@ export function tangentDirection(fromDir, toDir, out = new THREE.Vector3()) {
 }
 
 /**
- * Build a clean orthonormal tangent frame for any point on the sphere:
+ * Unified tangent unit vector from `fromPos` (with normal `fromUp`) toward `toPos`.
+ */
+export function worldTangentDirection(fromPos, fromUp, toPos, out = new THREE.Vector3()) {
+  if (currentTopology === 'board') {
+    out.set(toPos.x - fromPos.x, 0, toPos.z - fromPos.z);
+    const len = out.length();
+    if (len < 1e-5) return null;
+    return out.divideScalar(len);
+  }
+  _dB.copy(toPos).normalize();
+  return tangentDirection(fromUp, _dB, out);
+}
+
+/**
+ * Build a clean orthonormal tangent frame:
  * X = port = cross(up, forward), Y = up, Z = forward.
  */
 const _mat = new THREE.Matrix4();
@@ -41,13 +87,16 @@ export function setSurfaceQuaternion(up, forward, outQuat) {
  * Pick an arbitrary stable tangent unit vector perpendicular to `up`.
  */
 export function arbitraryTangent(up, out = new THREE.Vector3()) {
+  if (currentTopology === 'board' && up.y > 0.99) {
+    return out.set(0, 0, 1);
+  }
   const ref = Math.abs(up.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0);
   out.crossVectors(ref, up).normalize();
   return out;
 }
 
 /**
- * Advance a point `up` and tangent `forward` along the great circle by `arcDist`.
+ * Advance a point `up` and tangent `forward` along the great circle by `arcDist` (sphere).
  */
 export function advanceOnSphere(up, forward, arcDist, radius = getPlanetRadius()) {
   if (Math.abs(arcDist) < 1e-6) return;
@@ -64,6 +113,97 @@ export function advanceOnSphere(up, forward, arcDist, radius = getPlanetRadius()
 }
 
 /**
+ * Unified advance for `(pos, up, forward)` by `dist` across either the Isometric Board or Sphere!
+ * In Board mode, `bounceMargin > 0` optionally reflects `forward` when hitting board walls (great for turtles/icebergs!).
+ */
+export function advanceWorldPose(pos, up, forward, dist, margin = 3.2, bounceWalls = false) {
+  if (currentTopology === 'board') {
+    const B = getBoardHalfSize() - margin;
+    pos.x += forward.x * dist;
+    pos.z += forward.z * dist;
+    pos.y = 0;
+    up.set(0, 1, 0);
+
+    if (pos.x > B) {
+      pos.x = B;
+      if (bounceWalls) forward.x = -Math.abs(forward.x);
+    } else if (pos.x < -B) {
+      pos.x = -B;
+      if (bounceWalls) forward.x = Math.abs(forward.x);
+    }
+    if (pos.z > B) {
+      pos.z = B;
+      if (bounceWalls) forward.z = -Math.abs(forward.z);
+    } else if (pos.z < -B) {
+      pos.z = -B;
+      if (bounceWalls) forward.z = Math.abs(forward.z);
+    }
+    forward.y = 0;
+    if (forward.lengthSq() < 1e-5) forward.set(0, 0, 1);
+    else forward.normalize();
+    return;
+  }
+
+  const R = getPlanetRadius();
+  advanceOnSphere(up, forward, dist, R);
+  pos.copy(up).multiplyScalar(R);
+}
+
+/**
+ * Offset a surface point `basePos` (with normal `baseUp`) by tangent vectors `t1 * dx + t2 * dz`
+ * and snap cleanly onto either the flat board or sphere surface!
+ */
+export function offsetSurfacePoint(basePos, baseUp, t1, dx, t2, dz, outPos = new THREE.Vector3(), outUp = null) {
+  if (currentTopology === 'board') {
+    outPos.copy(basePos).addScaledVector(t1, dx).addScaledVector(t2, dz);
+    outPos.y = 0;
+    if (outUp) outUp.set(0, 1, 0);
+    return outPos;
+  }
+  const R = getPlanetRadius();
+  const d = Math.hypot(dx, dz);
+  if (d < 1e-5) {
+    outPos.copy(baseUp).multiplyScalar(R);
+    if (outUp) outUp.copy(baseUp);
+    return outPos;
+  }
+  const theta = d / R;
+  const dir = _dA
+    .copy(baseUp)
+    .multiplyScalar(Math.cos(theta))
+    .addScaledVector(t1, (dx / d) * Math.sin(theta))
+    .addScaledVector(t2, (dz / d) * Math.sin(theta))
+    .normalize();
+  outPos.copy(dir).multiplyScalar(R);
+  if (outUp) outUp.copy(dir);
+  return outPos;
+}
+
+/**
+ * Re-snap an existing entity `(pos, up)` when `worldScale` changes in Debug UI!
+ * `boardNormalized` stores `(nx, nz)` in `[-1, 1]` for board mode so rescaling preserves relative board layout.
+ */
+export function resnapSurfacePose(pos, up, prevBoardHalf = null) {
+  if (currentTopology === 'board') {
+    const B = getBoardHalfSize();
+    if (prevBoardHalf && prevBoardHalf > 1) {
+      const ratio = B / prevBoardHalf;
+      pos.x *= ratio;
+      pos.z *= ratio;
+    }
+    const clampB = B - 2.5;
+    pos.x = Math.max(-clampB, Math.min(clampB, pos.x));
+    pos.z = Math.max(-clampB, Math.min(clampB, pos.z));
+    pos.y = 0;
+    up.set(0, 1, 0);
+  } else {
+    const R = getPlanetRadius();
+    up.normalize();
+    pos.copy(up).multiplyScalar(R);
+  }
+}
+
+/**
  * Rotate a tangent vector `vec` around `up` by `angle` radians (positive = turn Port / Left).
  */
 export function rotateAroundUp(vec, up, angle) {
@@ -74,10 +214,12 @@ export function rotateAroundUp(vec, up, angle) {
 }
 
 /**
- * Map a flat local XZ offset (relative to an entity at `(0, R, 0)`) onto the curved sphere surface
- * at altitude `lift` above radius `R`.
+ * Map a flat local XZ offset onto either the flat board `(x, lift, z)` or the curved sphere!
  */
 export function projectLocalToSphere(x, z, lift, radius = getPlanetRadius(), out = new THREE.Vector3()) {
+  if (currentTopology === 'board') {
+    return out.set(x, lift, z);
+  }
   const d = Math.hypot(x, z);
   if (d < 1e-5) {
     return out.set(0, lift, 0);

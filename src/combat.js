@@ -1,10 +1,21 @@
 import * as THREE from 'three';
+import { BASE_SHIP_STATS } from './config.js';
 import { sound } from './audio.js';
 import { getSoftGlowTexture } from './environment.js';
-import { getPlanetRadius, surfaceDistance, arbitraryTangent } from './planet.js';
+import {
+  getBoardHalfSize,
+  getPlanetRadius,
+  isBoardMode,
+  worldSurfaceDistance,
+  arbitraryTangent,
+} from './planet.js';
+import { SHADOW_RAY_COUNT } from './cover.js';
+import { toonMat, addInkEdges } from './toon.js';
 
 const BALL_GEO = new THREE.SphereGeometry(0.4, 8, 8);
+const BOMBER_BALL_GEO = new THREE.SphereGeometry(0.62, 10, 10);
 const BALL_MAT = new THREE.MeshBasicMaterial({ color: 0xf7cf76 });
+const BOMBER_BALL_MAT = new THREE.MeshBasicMaterial({ color: 0xfef08a });
 const GLOW_GEO = new THREE.SphereGeometry(0.66, 8, 8);
 const GLOW_MAT = new THREE.MeshBasicMaterial({
   color: 0xd96846,
@@ -12,6 +23,9 @@ const GLOW_MAT = new THREE.MeshBasicMaterial({
   opacity: 0.52,
   depthWrite: false,
 });
+
+const KEG_GEO = new THREE.CylinderGeometry(0.62, 0.68, 1.15, 9);
+const KEG_BAND_GEO = new THREE.CylinderGeometry(0.71, 0.71, 0.24, 9);
 
 const PARTICLE_GEO = new THREE.DodecahedronGeometry(0.46, 0);
 const RING_GEO = new THREE.RingGeometry(0.72, 1.0, 28);
@@ -25,16 +39,86 @@ LANDING_DOT_GEO.rotateX(-Math.PI / 2);
 
 const UP_Y = new THREE.Vector3(0, 1, 0);
 
+function createBlastWebVisual(scene, isPlayerShot) {
+  const color = isPlayerShot ? 0xfacc15 : 0xff6b4a;
+  const lineColor = isPlayerShot ? 0xfef08a : 0xff9e7d;
+
+  const fanGeo = new THREE.BufferGeometry();
+  fanGeo.setAttribute(
+    'position',
+    new THREE.BufferAttribute(new Float32Array(SHADOW_RAY_COUNT * 9), 3)
+  );
+  const fanMat = new THREE.MeshBasicMaterial({
+    color,
+    transparent: true,
+    opacity: isPlayerShot ? 0.22 : 0.18,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const fanMesh = new THREE.Mesh(fanGeo, fanMat);
+  fanMesh.frustumCulled = false;
+
+  // 4 concentric rings * SHADOW_RAY_COUNT segments + 18 radial spokes
+  const totalSegments = 4 * SHADOW_RAY_COUNT + 18;
+  const webLineGeo = new THREE.BufferGeometry();
+  webLineGeo.setAttribute(
+    'position',
+    new THREE.BufferAttribute(new Float32Array(totalSegments * 6), 3)
+  );
+  const webLineMat = new THREE.LineBasicMaterial({
+    color: lineColor,
+    transparent: true,
+    opacity: 0.9,
+  });
+  const webLines = new THREE.LineSegments(webLineGeo, webLineMat);
+  webLines.frustumCulled = false;
+
+  const group = new THREE.Group();
+  group.add(fanMesh);
+  group.add(webLines);
+  scene.add(group);
+
+  return { group, fanGeo, fanMat, webLineGeo, webLineMat };
+}
+
+function disposeBlastWebVisual(scene, web) {
+  if (!web) return;
+  scene.remove(web.group);
+  web.fanGeo.dispose();
+  web.fanMat.dispose();
+  web.webLineGeo.dispose();
+  web.webLineMat.dispose();
+}
+
 export class CombatSystem {
-  constructor(scene, onShipSunk, onShake) {
+  constructor(scene, onShipSunk, onShake, onCoverSaved = null) {
     this.scene = scene;
     this.onShipSunk = onShipSunk;
     this.onShake = onShake;
+    this.onCoverSaved = onCoverSaved;
+    this.coverManager = null;
 
     this.projectiles = [];
     this.pendingShots = [];
+    this.floatingBombs = []; // Used when Debug Bomb Fuse > 0s
+    this.blastFlashes = []; // Brief bright yellow shockwave flashes matching shadow polygon
     this.particles = [];
     this.rings = [];
+  }
+
+  setCoverManager(cm) {
+    this.coverManager = cm;
+  }
+
+  getActiveDangerZones() {
+    const zones = [];
+    for (const p of this.projectiles) {
+      if (p.isBomber) zones.push({ pos: p.landPos, dir: p.landDir, radius: p.blastRadius });
+    }
+    for (const b of this.floatingBombs) {
+      zones.push({ pos: b.pos, dir: b.dir, radius: b.blastRadius });
+    }
+    return zones;
   }
 
   fireBroadside(ship, side, powerRatio = 1.0) {
@@ -74,59 +158,96 @@ export class CombatSystem {
     const { ship, side, localZ, spreadIndex, powerRatio = 1.0 } = shot;
     if (!ship.alive) return;
 
+    const board = isBoardMode();
     const R = getPlanetRadius();
+    const isBomber = Boolean(ship.bomberMode);
     const up = ship.up.clone();
     const fwd = ship.getForwardDir();
     const broadDir = side === 'port' ? ship.getPortDir() : ship.getStarboardDir();
 
-    // Gunport radial surface direction
-    const startDir = up
-      .clone()
-      .addScaledVector(fwd, localZ / R)
-      .addScaledVector(broadDir, 1.55 / R)
-      .normalize();
-
-    // Slight horizontal fan & natural naval inaccuracy rotated around `up`
-    const fanAngle = spreadIndex * 0.045 + (Math.random() - 0.5) * 0.05;
+    const fanAngle = spreadIndex * (isBomber ? 0.08 : 0.045) + (Math.random() - 0.5) * 0.04;
     const hSpeed = ship.getBallSpeed();
-    const launchTan = broadDir
-      .clone()
-      .applyAxisAngle(up, fanAngle)
-      .addScaledVector(fwd, (ship.speed * 0.25) / Math.max(1, hSpeed));
-    launchTan.addScaledVector(startDir, -launchTan.dot(startDir)).normalize();
-
-    // Geodesic parabolic arc parameters
     const baseTargetRange = ship.getAimRange(powerRatio);
-    const arcDist = baseTargetRange * (0.94 + Math.random() * 0.12);
-    const flightTime = Math.max(0.42, arcDist / hSpeed);
-    const peakHeight = Math.min(18, 3.2 + arcDist * 0.15);
-    const totalAngle = arcDist / R;
+    const arcDist =
+      baseTargetRange * (isBomber ? 0.98 + Math.random() * 0.04 : 0.94 + Math.random() * 0.12);
+    const flightTime = Math.max(0.45, arcDist / hSpeed);
+    const peakHeight = Math.min(19, (isBomber ? 4.5 : 3.2) + arcDist * 0.16);
     const h0 = 1.15;
 
-    const originPos = startDir.clone().multiplyScalar(R + h0);
+    let startDir;
+    let launchTan;
+    let totalAngle = 0;
+    let startPosXZ;
+    let originPos;
+    let landDir;
+    let landPos;
 
-    // Exact analytical ocean landing normal on the sphere
-    const landDir = startDir
-      .clone()
-      .multiplyScalar(Math.cos(totalAngle))
-      .addScaledVector(launchTan, Math.sin(totalAngle))
-      .normalize();
+    if (board) {
+      startDir = UP_Y.clone();
+      landDir = UP_Y.clone();
+      startPosXZ = new THREE.Vector3(
+        ship.position.x + fwd.x * localZ + broadDir.x * 1.55,
+        0,
+        ship.position.z + fwd.z * localZ + broadDir.z * 1.55
+      );
+      originPos = new THREE.Vector3(startPosXZ.x, h0, startPosXZ.z);
+      launchTan = broadDir
+        .clone()
+        .applyAxisAngle(UP_Y, fanAngle)
+        .addScaledVector(fwd, (ship.speed * 0.25) / Math.max(1, hSpeed));
+      launchTan.y = 0;
+      if (launchTan.lengthSq() < 1e-5) launchTan.copy(broadDir);
+      else launchTan.normalize();
 
-    // Cannonball visual mesh + glowing aura + soft additive bloom sprite
+      const B = getBoardHalfSize() - 2.0;
+      landPos = new THREE.Vector3(
+        Math.max(-B, Math.min(B, startPosXZ.x + launchTan.x * arcDist)),
+        0,
+        Math.max(-B, Math.min(B, startPosXZ.z + launchTan.z * arcDist))
+      );
+    } else {
+      startDir = up
+        .clone()
+        .addScaledVector(fwd, localZ / R)
+        .addScaledVector(broadDir, 1.55 / R)
+        .normalize();
+      launchTan = broadDir
+        .clone()
+        .applyAxisAngle(up, fanAngle)
+        .addScaledVector(fwd, (ship.speed * 0.25) / Math.max(1, hSpeed));
+      launchTan.addScaledVector(startDir, -launchTan.dot(startDir)).normalize();
+
+      totalAngle = arcDist / R;
+      startPosXZ = startDir.clone().multiplyScalar(R);
+      originPos = startDir.clone().multiplyScalar(R + h0);
+      landDir = startDir
+        .clone()
+        .multiplyScalar(Math.cos(totalAngle))
+        .addScaledVector(launchTan, Math.sin(totalAngle))
+        .normalize();
+      landPos = landDir.clone().multiplyScalar(R);
+    }
+
+    // Cannonball visual mesh
     const group = new THREE.Group();
-    group.add(new THREE.Mesh(BALL_GEO, BALL_MAT));
+    group.add(
+      new THREE.Mesh(
+        isBomber ? BOMBER_BALL_GEO : BALL_GEO,
+        isBomber ? BOMBER_BALL_MAT : BALL_MAT
+      )
+    );
     group.add(new THREE.Mesh(GLOW_GEO, GLOW_MAT));
     const ballHalo = new THREE.Sprite(
       new THREE.SpriteMaterial({
         map: getSoftGlowTexture(),
-        color: 0xffb347,
+        color: isBomber ? 0xfde047 : 0xffb347,
         transparent: true,
-        opacity: 0.85,
+        opacity: 0.9,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       })
     );
-    ballHalo.scale.set(2.4, 2.4, 1);
+    ballHalo.scale.set(isBomber ? 3.2 : 2.4, isBomber ? 3.2 : 2.4, 1);
     group.add(ballHalo);
     group.position.copy(originPos);
     this.scene.add(group);
@@ -142,7 +263,7 @@ export class CombatSystem {
     const trailGeo = new THREE.BufferGeometry();
     trailGeo.setAttribute('position', new THREE.BufferAttribute(trailPositions, 3));
     const trailMat = new THREE.LineBasicMaterial({
-      color: 0xff9436,
+      color: isBomber ? 0xfacc15 : 0xff9436,
       transparent: true,
       opacity: 0.9,
     });
@@ -151,43 +272,84 @@ export class CombatSystem {
 
     const blastRadius = ship.getBlastRadius();
 
-    // Live landing-zone reticle tangent to `landDir` on the ocean sphere
-    const reticleColor = ship.isPlayer ? 0xffe082 : ship.team === 'blue' ? 0x8edbd6 : 0xff5a45;
-    const landingGroup = new THREE.Group();
-    landingGroup.position.copy(landDir).multiplyScalar(R + 0.24);
-    landingGroup.quaternion.setFromUnitVectors(UP_Y, landDir);
+    // In Bomber Mode, display the live shadow-cast Yellow Spiderweb on the water!
+    let landingGroup = null;
+    let fillDisc = null;
+    let landingMats = [];
+    let blastWeb = null;
 
-    const outerMat = new THREE.MeshBasicMaterial({
-      color: reticleColor,
-      transparent: true,
-      opacity: ship.isPlayer ? 0.92 : 0.72,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    const outerRing = new THREE.Mesh(LANDING_OUTER_GEO, outerMat);
-    outerRing.scale.setScalar(blastRadius);
-    landingGroup.add(outerRing);
+    if (isBomber && this.coverManager) {
+      blastWeb = createBlastWebVisual(this.scene, ship.isPlayer);
+      const shadowData = this.coverManager.computeBlastShadow(landPos, blastRadius, false);
+      this.coverManager.updateBlastWebGeometries(
+        landPos,
+        shadowData,
+        blastWeb.fanGeo,
+        blastWeb.webLineGeo,
+        0.25
+      );
 
-    const fillMat = new THREE.MeshBasicMaterial({
-      color: reticleColor,
-      transparent: true,
-      opacity: ship.isPlayer ? 0.24 : 0.2,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    const fillDisc = new THREE.Mesh(LANDING_FILL_GEO, fillMat);
-    fillDisc.scale.setScalar(0.1);
-    landingGroup.add(fillDisc);
+      // Center impact marker dot
+      landingGroup = new THREE.Group();
+      if (board) {
+        landingGroup.position.set(landPos.x, 0.27, landPos.z);
+      } else {
+        landingGroup.position.copy(landDir).multiplyScalar(R + 0.27);
+        landingGroup.quaternion.setFromUnitVectors(UP_Y, landDir);
+      }
+      const dotMat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.95,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      landingGroup.add(new THREE.Mesh(LANDING_DOT_GEO, dotMat));
+      this.scene.add(landingGroup);
+      landingMats = [dotMat];
+    } else {
+      const reticleColor = ship.isPlayer ? 0xffe082 : ship.team === 'blue' ? 0x8edbd6 : 0xff5a45;
+      landingGroup = new THREE.Group();
+      if (board) {
+        landingGroup.position.set(landPos.x, 0.24, landPos.z);
+      } else {
+        landingGroup.position.copy(landDir).multiplyScalar(R + 0.24);
+        landingGroup.quaternion.setFromUnitVectors(UP_Y, landDir);
+      }
 
-    const dotMat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      transparent: true,
-      opacity: 0.9,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    landingGroup.add(new THREE.Mesh(LANDING_DOT_GEO, dotMat));
-    this.scene.add(landingGroup);
+      const outerMat = new THREE.MeshBasicMaterial({
+        color: reticleColor,
+        transparent: true,
+        opacity: ship.isPlayer ? 0.92 : 0.72,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const outerRing = new THREE.Mesh(LANDING_OUTER_GEO, outerMat);
+      outerRing.scale.setScalar(blastRadius);
+      landingGroup.add(outerRing);
+
+      const fillMat = new THREE.MeshBasicMaterial({
+        color: reticleColor,
+        transparent: true,
+        opacity: ship.isPlayer ? 0.24 : 0.2,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      fillDisc = new THREE.Mesh(LANDING_FILL_GEO, fillMat);
+      fillDisc.scale.setScalar(0.1);
+      landingGroup.add(fillDisc);
+
+      const dotMat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.9,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      landingGroup.add(new THREE.Mesh(LANDING_DOT_GEO, dotMat));
+      this.scene.add(landingGroup);
+      landingMats = [outerMat, fillMat, dotMat];
+    }
 
     this.projectiles.push({
       mesh: group,
@@ -197,7 +359,12 @@ export class CombatSystem {
       trailMax,
       landingGroup,
       landingFill: fillDisc,
-      landingMats: [outerMat, fillMat, dotMat],
+      landingMats,
+      blastWeb,
+      board,
+      isBomber,
+      startPosXZ,
+      landPos,
       startDir,
       launchTan,
       landDir,
@@ -206,6 +373,7 @@ export class CombatSystem {
       peakHeight,
       h0,
       pos: originPos.clone(),
+      curSurfacePos: startPosXZ.clone(),
       curDir: startDir.clone(),
       owner: ship,
       team: ship.team,
@@ -215,7 +383,7 @@ export class CombatSystem {
       trailSpawnAccum: 0,
     });
 
-    // Gunport muzzle flash flame burst & cel-shaded smoke puffs
+    // Gunport muzzle flash
     const sideTan = new THREE.Vector3().crossVectors(startDir, launchTan).normalize();
     this._spawnParticle(
       originPos,
@@ -243,6 +411,160 @@ export class CombatSystem {
     }
   }
 
+  _spawnFloatingKeg(proj, fuseSeconds, R) {
+    const kegGroup = new THREE.Group();
+    const wood = toonMat(0x7c4a27);
+    const band = new THREE.MeshBasicMaterial({ color: 0xfde047 });
+
+    const body = new THREE.Mesh(KEG_GEO, wood);
+    body.position.y = 0.55;
+    addInkEdges(body, 30);
+    kegGroup.add(body);
+
+    const stripe = new THREE.Mesh(KEG_BAND_GEO, band);
+    stripe.position.y = 0.6;
+    kegGroup.add(stripe);
+
+    const halo = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: getSoftGlowTexture(),
+        color: 0xfde047,
+        transparent: true,
+        opacity: 0.9,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    halo.scale.set(3.2, 3.2, 1);
+    halo.position.y = 1.15;
+    kegGroup.add(halo);
+
+    if (proj.board) {
+      kegGroup.position.set(proj.landPos.x, 0, proj.landPos.z);
+    } else {
+      kegGroup.position.copy(proj.landDir).multiplyScalar(R);
+      kegGroup.quaternion.setFromUnitVectors(UP_Y, proj.landDir);
+    }
+    this.scene.add(kegGroup);
+
+    const blastWeb = createBlastWebVisual(this.scene, proj.owner.isPlayer);
+    if (this.coverManager) {
+      const shadowData = this.coverManager.computeBlastShadow(proj.landPos, proj.blastRadius, false);
+      this.coverManager.updateBlastWebGeometries(
+        proj.landPos,
+        shadowData,
+        blastWeb.fanGeo,
+        blastWeb.webLineGeo,
+        0.25
+      );
+    }
+
+    sound.playSplash(0.75);
+    this._spawnRing(proj.landPos, 0.5, 2.4, 0xfef08a, 0.8, 0.35, R);
+
+    this.floatingBombs.push({
+      mesh: kegGroup,
+      bandMat: band,
+      blastWeb,
+      board: proj.board,
+      pos: proj.landPos.clone(),
+      dir: proj.landDir.clone(),
+      blastRadius: proj.blastRadius,
+      damage: proj.damage,
+      owner: proj.owner,
+      timer: fuseSeconds,
+      duration: fuseSeconds,
+      detonated: false,
+    });
+  }
+
+  _detonateBomberBlast(landPos, blastRadius, baseDamage, owner, allShips, monsters, R) {
+    sound.playSink();
+    this.onShake?.(owner && owner.isPlayer ? 0.55 : 0.35);
+
+    let shadowData = null;
+    if (this.coverManager) {
+      // Trigger 1-hit Icebergs & Turtle Shell-Stones while computing exact shadow polygon!
+      shadowData = this.coverManager.computeBlastShadow(landPos, blastRadius, true);
+
+      // Brief bright yellow-gold shadow-clipped shockwave flash on the ocean!
+      const flashWeb = createBlastWebVisual(this.scene, true);
+      flashWeb.fanMat.color.setHex(0xfef08a);
+      flashWeb.fanMat.opacity = 0.62;
+      flashWeb.webLineMat.color.setHex(0xffffff);
+      flashWeb.webLineMat.opacity = 1.0;
+      this.coverManager.updateBlastWebGeometries(
+        landPos,
+        shadowData,
+        flashWeb.fanGeo,
+        flashWeb.webLineGeo,
+        0.29
+      );
+      this.blastFlashes.push({ web: flashWeb, age: 0, maxAge: 0.42 });
+    }
+
+    // Central fiery water plume
+    this._spawnSplashVisual(landPos, Math.min(10, blastRadius * 0.55), R, true);
+
+    const bomberDmg = baseDamage * 1.75;
+
+    // Damage ALL ships in the unshadowed blast zone — INCLUDING SELF-DAMAGE!
+    for (const s of allShips) {
+      if (!s.alive) continue;
+      if (shadowData && this.coverManager) {
+        const res = this.coverManager.testPointInBlast(landPos, shadowData, s.position, s.radius);
+        if (res.hit) {
+          const falloff = Math.max(0.45, 1 - (res.dist / (blastRadius + s.radius)) * 0.55);
+          const sunk = s.takeDamage(bomberDmg * falloff);
+          if (sunk) this._triggerShipSink(s, s === owner ? null : owner, R);
+        } else if (res.blockedByCover && s.isPlayer) {
+          this.onCoverSaved?.();
+        }
+      } else {
+        const dist = worldSurfaceDistance(s.position, landPos);
+        if (dist <= blastRadius + s.radius) {
+          const sunk = s.takeDamage(bomberDmg);
+          if (sunk) this._triggerShipSink(s, s === owner ? null : owner, R);
+        }
+      }
+    }
+
+    // Damage / chain-detonate monsters inside the unshadowed blast zone!
+    if (monsters) {
+      if (shadowData && this.coverManager) {
+        monsters.damageWithShadow(
+          landPos,
+          shadowData,
+          this.coverManager,
+          bomberDmg,
+          allShips,
+          this,
+          Boolean(owner && owner.isPlayer)
+        );
+      } else {
+        monsters.damageInRadius(
+          landPos,
+          blastRadius,
+          bomberDmg,
+          allShips,
+          this,
+          Boolean(owner && owner.isPlayer)
+        );
+      }
+    }
+
+    // Chain-detonate any other ticking floating Powder Kegs exposed to this blast!
+    for (const keg of this.floatingBombs) {
+      if (keg.detonated) continue;
+      if (shadowData && this.coverManager) {
+        const res = this.coverManager.testPointInBlast(landPos, shadowData, keg.pos, 1.0);
+        if (res.hit && res.dist > 0.2) {
+          keg.timer = Math.min(keg.timer, 0.06); // Rapid chain cascade!
+        }
+      }
+    }
+  }
+
   update(dt, ships, monsters = null) {
     const R = getPlanetRadius();
 
@@ -259,22 +581,47 @@ export class CombatSystem {
       const p = this.projectiles[i];
       p.age += dt;
       const u = Math.min(1, p.age / p.flightTime);
-      const theta = p.totalAngle * u;
-
-      p.curDir
-        .copy(p.startDir)
-        .multiplyScalar(Math.cos(theta))
-        .addScaledVector(p.launchTan, Math.sin(theta))
-        .normalize();
-
       const alt = p.h0 * (1 - u) + 4 * p.peakHeight * u * (1 - u);
-      p.pos.copy(p.curDir).multiplyScalar(R + alt);
+
+      if (p.board) {
+        p.curSurfacePos.lerpVectors(p.startPosXZ, p.landPos, u);
+        p.curDir.set(0, 1, 0);
+        p.pos.set(p.curSurfacePos.x, alt, p.curSurfacePos.z);
+      } else {
+        const theta = p.totalAngle * u;
+        p.curDir
+          .copy(p.startDir)
+          .multiplyScalar(Math.cos(theta))
+          .addScaledVector(p.launchTan, Math.sin(theta))
+          .normalize();
+        p.curSurfacePos.copy(p.curDir).multiplyScalar(R);
+        p.landPos.copy(p.landDir).multiplyScalar(R);
+        p.pos.copy(p.curDir).multiplyScalar(R + alt);
+      }
       p.mesh.position.copy(p.pos);
 
-      // Keep landing reticle seated on current R & animate countdown fill
+      // Update live landing visualization
+      if (p.blastWeb && this.coverManager) {
+        // Recompute shadow every frame so swimming Sea Turtles & drifting Icebergs carve a live moving safe wedge!
+        const shadowData = this.coverManager.computeBlastShadow(p.landPos, p.blastRadius, false);
+        this.coverManager.updateBlastWebGeometries(
+          p.landPos,
+          shadowData,
+          p.blastWeb.fanGeo,
+          p.blastWeb.webLineGeo,
+          0.25
+        );
+        p.blastWeb.fanMat.opacity = (p.owner.isPlayer ? 0.18 : 0.14) + u * 0.16;
+      }
       if (p.landingGroup) {
-        p.landingGroup.position.copy(p.landDir).multiplyScalar(R + 0.24);
-        p.landingFill.scale.setScalar(Math.max(0.12, p.blastRadius * u));
+        if (p.board) {
+          p.landingGroup.position.set(p.landPos.x, 0.25, p.landPos.z);
+        } else {
+          p.landingGroup.position.copy(p.landDir).multiplyScalar(R + 0.25);
+        }
+        if (p.landingFill) {
+          p.landingFill.scale.setScalar(Math.max(0.12, p.blastRadius * u));
+        }
       }
 
       // Shift trail positions
@@ -289,27 +636,25 @@ export class CombatSystem {
       arr[2] = p.pos.z;
       p.trailGeo.attributes.position.needsUpdate = true;
 
-      // Glowing ember puffs along curved arc
       p.trailSpawnAccum += dt;
       if (p.trailSpawnAccum >= 0.032) {
         p.trailSpawnAccum = 0;
-        const emberVel = p.curDir.clone().multiplyScalar(0.5);
         this._spawnParticle(
           p.pos,
-          emberVel,
+          p.curDir.clone().multiplyScalar(0.5),
           p.curDir,
-          Math.random() < 0.65 ? 0xff9f38 : 0xffe082,
-          0.62,
+          p.isBomber || Math.random() < 0.65 ? 0xfacc15 : 0xff9f38,
+          0.65,
           0.32
         );
       }
 
-      // Direct hull / monster hit check on sphere
+      // Direct hull / monster hit check (in normal modes; in Bomber mode shots arc to landPos so cover math governs!)
       let impacted = false;
-      if (alt <= 3.6 && p.age > 0.12) {
+      if (!p.isBomber && alt <= 3.6 && p.age > 0.12) {
         for (const ship of ships) {
           if (!ship.alive || ship.team === p.team) continue;
-          const dist = surfaceDistance(p.curDir, ship.up, R);
+          const dist = worldSurfaceDistance(p.curSurfacePos, ship.position);
           if (dist <= ship.radius + 0.7) {
             this._handleDirectHit(p, ship, ships, monsters, R);
             impacted = true;
@@ -317,17 +662,34 @@ export class CombatSystem {
           }
         }
         if (!impacted && monsters && p.team === 'blue') {
-          if (monsters.checkDirectHit(p.curDir, p.damage, ships, this, p.owner.isPlayer)) {
-            this._spawnSplashVisual(p.curDir, p.blastRadius * 0.85, R);
-            this._applySplashDamage(p, p.curDir, ships, null, monsters, R);
+          if (monsters.checkDirectHit(p.curSurfacePos, p.damage, ships, this, p.owner.isPlayer)) {
+            this._spawnSplashVisual(p.curSurfacePos, p.blastRadius * 0.85, R);
+            this._applySplashDamage(p, p.curSurfacePos, ships, null, monsters, R);
             impacted = true;
           }
         }
       }
 
-      // Ocean impact when arc completes
+      // Ocean impact when arc completes!
       if (!impacted && u >= 1.0) {
-        this._handleOceanExplosion(p, ships, monsters, R);
+        if (p.isBomber) {
+          const fuse = Math.max(0, BASE_SHIP_STATS.bomberFuse || 0);
+          if (fuse > 0.02) {
+            this._spawnFloatingKeg(p, fuse, R);
+          } else {
+            this._detonateBomberBlast(
+              p.landPos,
+              p.blastRadius,
+              p.damage,
+              p.owner,
+              ships,
+              monsters,
+              R
+            );
+          }
+        } else {
+          this._handleOceanExplosion(p, ships, monsters, R);
+        }
         impacted = true;
       }
 
@@ -340,11 +702,65 @@ export class CombatSystem {
           this.scene.remove(p.landingGroup);
           for (const m of p.landingMats) m.dispose();
         }
+        if (p.blastWeb) {
+          disposeBlastWebVisual(this.scene, p.blastWeb);
+        }
         this.projectiles.splice(i, 1);
       }
     }
 
-    // Update particles with radial planetary gravity
+    // Update optional ticking floating Powder Kegs (when Debug Bomb Fuse > 0s)
+    for (let i = this.floatingBombs.length - 1; i >= 0; i--) {
+      const b = this.floatingBombs[i];
+      b.timer -= dt;
+      const prog = 1 - Math.max(0, b.timer / Math.max(0.1, b.duration));
+      const bob = Math.sin(prog * 22) * 0.16;
+      if (b.board) {
+        b.mesh.position.set(b.pos.x, bob, b.pos.z);
+      } else {
+        b.pos.copy(b.dir).multiplyScalar(R);
+        b.mesh.position.copy(b.dir).multiplyScalar(R + bob);
+      }
+      const pulse = 0.5 + 0.5 * Math.sin(prog * 36);
+      b.bandMat.color.setRGB(1.0, 0.4 + pulse * 0.55, 0.2);
+
+      if (b.blastWeb && this.coverManager) {
+        const shadowData = this.coverManager.computeBlastShadow(b.pos, b.blastRadius, false);
+        this.coverManager.updateBlastWebGeometries(
+          b.pos,
+          shadowData,
+          b.blastWeb.fanGeo,
+          b.blastWeb.webLineGeo,
+          0.25
+        );
+        b.blastWeb.fanMat.opacity = 0.18 + pulse * 0.16;
+      }
+
+      if (b.timer <= 0) {
+        b.detonated = true;
+        this.scene.remove(b.mesh);
+        b.bandMat.dispose();
+        disposeBlastWebVisual(this.scene, b.blastWeb);
+        this.floatingBombs.splice(i, 1);
+        this._detonateBomberBlast(b.pos, b.blastRadius, b.damage, b.owner, ships, monsters, R);
+      }
+    }
+
+    // Update Bomber shockwave flashes
+    for (let i = this.blastFlashes.length - 1; i >= 0; i--) {
+      const fl = this.blastFlashes[i];
+      fl.age += dt;
+      if (fl.age >= fl.maxAge) {
+        disposeBlastWebVisual(this.scene, fl.web);
+        this.blastFlashes.splice(i, 1);
+      } else {
+        const fade = 1 - fl.age / fl.maxAge;
+        fl.web.fanMat.opacity = 0.62 * fade;
+        fl.web.webLineMat.opacity = fade;
+      }
+    }
+
+    // Update particles
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const pt = this.particles[i];
       pt.age += dt;
@@ -364,7 +780,7 @@ export class CombatSystem {
       }
     }
 
-    // Update expanding ocean splash rings on sphere
+    // Update expanding ocean splash rings
     for (let i = this.rings.length - 1; i >= 0; i--) {
       const r = this.rings[i];
       r.age += dt;
@@ -376,7 +792,11 @@ export class CombatSystem {
         const t = r.age / r.maxAge;
         const ease = 1 - Math.pow(1 - t, 2.2);
         const radius = r.startRadius + (r.endRadius - r.startRadius) * ease;
-        r.mesh.position.copy(r.dir).multiplyScalar(R + 0.18);
+        if (r.board) {
+          r.mesh.position.set(r.pos.x, 0.18, r.pos.z);
+        } else {
+          r.mesh.position.copy(r.dir).multiplyScalar(R + 0.18);
+        }
         r.mesh.scale.setScalar(radius);
         r.mesh.material.opacity = (1 - t) * r.startOpacity;
       }
@@ -401,11 +821,19 @@ export class CombatSystem {
         .multiplyScalar(3 + Math.random() * 5)
         .addScaledVector(t1, Math.cos(a) * spd)
         .addScaledVector(t2, Math.sin(a) * spd);
-      this._spawnParticle(proj.pos, vel, up, i % 2 === 0 ? 0xff7b1c : 0xffe066, 0.85, 0.55, 14);
+      this._spawnParticle(
+        proj.pos,
+        vel,
+        up,
+        i % 2 === 0 ? 0xff7b1c : 0xffe066,
+        0.85,
+        0.55,
+        14
+      );
     }
 
-    this._applySplashDamage(proj, proj.curDir, allShips, hitShip, monsters, R);
-    this._spawnSplashVisual(proj.curDir, proj.blastRadius * 0.85, R);
+    this._applySplashDamage(proj, proj.curSurfacePos, allShips, hitShip, monsters, R);
+    this._spawnSplashVisual(proj.curSurfacePos, proj.blastRadius * 0.85, R);
   }
 
   _handleOceanExplosion(proj, allShips, monsters, R) {
@@ -415,15 +843,15 @@ export class CombatSystem {
       this.onShake?.(0.18 * scaleFactor);
     }
 
-    this._spawnSplashVisual(proj.landDir, proj.blastRadius, R);
-    this._applySplashDamage(proj, proj.landDir, allShips, null, monsters, R);
+    this._spawnSplashVisual(proj.landPos, proj.blastRadius, R);
+    this._applySplashDamage(proj, proj.landPos, allShips, null, monsters, R);
   }
 
-  _applySplashDamage(proj, impactDir, allShips, excludeShip, monsters, R) {
+  _applySplashDamage(proj, impactPos, allShips, excludeShip, monsters, R) {
     const r = proj.blastRadius;
     for (const ship of allShips) {
       if (!ship.alive || ship.team === proj.team || ship === excludeShip) continue;
-      const dist = surfaceDistance(ship.up, impactDir, R);
+      const dist = worldSurfaceDistance(ship.position, impactPos);
       const effectiveRadius = r + ship.radius;
       if (dist <= effectiveRadius) {
         const falloff = Math.max(0.35, 1 - (dist / effectiveRadius) * 0.65);
@@ -434,13 +862,12 @@ export class CombatSystem {
       }
     }
     if (monsters && proj.team === 'blue') {
-      monsters.damageInRadius(impactDir, r, proj.damage, allShips, this, proj.owner.isPlayer);
+      monsters.damageInRadius(impactPos, r, proj.damage, allShips, this, proj.owner.isPlayer);
     }
   }
 
-  // Public helpers for monsters & Wave Bomb pickup!
-  spawnMonsterSplash(impactDir, blastRadius, fiery = false) {
-    this._spawnSplashVisual(impactDir, blastRadius, getPlanetRadius(), fiery);
+  spawnMonsterSplash(impactPosOrDir, blastRadius, fiery = false) {
+    this._spawnSplashVisual(impactPosOrDir, blastRadius, getPlanetRadius(), fiery);
   }
 
   shake(amount) {
@@ -455,40 +882,39 @@ export class CombatSystem {
     const R = getPlanetRadius();
     const waveRadius = 30;
     const waveDamage = 42;
-    const dir = originShip.up.clone().normalize();
+    const pos = originShip.position.clone();
 
     sound.playSink();
     this.onShake?.(0.75);
 
-    // Massive expanding turquoise & white tidal shockwave rings!
-    this._spawnRing(dir, 2.5, waveRadius, 0x22d3ee, 0.95, 1.05, R);
-    this._spawnRing(dir, 1.5, waveRadius * 0.8, 0xf4fcff, 0.9, 0.85, R);
-    this._spawnRing(dir, 1.0, waveRadius * 0.55, 0xa5f3fc, 0.75, 0.65, R);
+    this._spawnRing(pos, 2.5, waveRadius, 0x22d3ee, 0.95, 1.05, R);
+    this._spawnRing(pos, 1.5, waveRadius * 0.8, 0xf4fcff, 0.9, 0.85, R);
+    this._spawnRing(pos, 1.0, waveRadius * 0.55, 0xa5f3fc, 0.75, 0.65, R);
 
-    // Damage all enemy ships in wave radius
     for (const s of allShips) {
       if (!s.alive || s.team === originShip.team) continue;
-      if (surfaceDistance(s.up, dir, R) <= waveRadius + s.radius) {
+      if (worldSurfaceDistance(s.position, pos) <= waveRadius + s.radius) {
         const sunk = s.takeDamage(waveDamage);
         if (sunk) this._triggerShipSink(s, originShip, R);
       }
     }
 
-    // Damage / detonate all sea monsters in wave radius!
     if (monsters) {
-      monsters.damageInRadius(dir, waveRadius, waveDamage, allShips, this, originShip.isPlayer);
+      monsters.damageInRadius(pos, waveRadius, waveDamage, allShips, this, originShip.isPlayer);
     }
   }
 
   _triggerShipSink(ship, killer, R) {
     sound.playSink();
     this.onShake?.(0.45);
-    this._spawnSplashVisual(ship.up, 8.5, R, true);
+    this._spawnSplashVisual(ship.position, 8.5, R, true);
 
     const up = ship.up;
     const t1 = arbitraryTangent(up);
     const t2 = new THREE.Vector3().crossVectors(up, t1).normalize();
-    const origin = up.clone().multiplyScalar(R + 1.5);
+    const origin = isBoardMode()
+      ? new THREE.Vector3(ship.position.x, 1.5, ship.position.z)
+      : up.clone().multiplyScalar(R + 1.5);
     for (let i = 0; i < 18; i++) {
       const a = Math.random() * Math.PI * 2;
       const spd = 3 + Math.random() * 7;
@@ -510,11 +936,12 @@ export class CombatSystem {
     this.onShipSunk?.(ship, killer);
   }
 
-  _spawnSplashVisual(impactDir, blastRadius, R, fiery = false) {
-    const dir = impactDir.clone().normalize();
-    this._spawnRing(dir, 0.8, blastRadius, 0xf0fbff, 0.85, 0.78, R);
+  _spawnSplashVisual(impactPosOrDir, blastRadius, R, fiery = false) {
+    const board = isBoardMode();
+    const up = board ? UP_Y.clone() : impactPosOrDir.clone().normalize();
+    this._spawnRing(impactPosOrDir, 0.8, blastRadius, 0xf0fbff, 0.85, 0.78, R);
     this._spawnRing(
-      dir,
+      impactPosOrDir,
       0.5,
       blastRadius * 0.68,
       fiery || blastRadius > 5.5 ? 0xffb347 : 0xbbeeff,
@@ -523,9 +950,11 @@ export class CombatSystem {
       R
     );
 
-    const t1 = arbitraryTangent(dir);
-    const t2 = new THREE.Vector3().crossVectors(dir, t1).normalize();
-    const basePos = dir.clone().multiplyScalar(R + 0.25);
+    const t1 = arbitraryTangent(up);
+    const t2 = new THREE.Vector3().crossVectors(up, t1).normalize();
+    const basePos = board
+      ? new THREE.Vector3(impactPosOrDir.x, 0.25, impactPosOrDir.z)
+      : up.clone().multiplyScalar(R + 0.25);
 
     const count = Math.min(22, Math.floor(7 + blastRadius * 1.3));
     const power = 0.7 + blastRadius * 0.14;
@@ -537,7 +966,7 @@ export class CombatSystem {
         .clone()
         .addScaledVector(t1, (Math.random() - 0.5) * 0.8)
         .addScaledVector(t2, (Math.random() - 0.5) * 0.8);
-      const vel = dir
+      const vel = up
         .clone()
         .multiplyScalar((4.5 + Math.random() * 5.5) * power)
         .addScaledVector(t1, Math.cos(a) * spread)
@@ -545,7 +974,7 @@ export class CombatSystem {
       this._spawnParticle(
         pos,
         vel,
-        dir,
+        up,
         isFire ? 0xff9436 : 0xeaf8ff,
         0.65 + power * 0.35,
         0.6 + Math.random() * 0.3,
@@ -554,7 +983,8 @@ export class CombatSystem {
     }
   }
 
-  _spawnRing(dir, startR, endR, color, opacity, duration, R) {
+  _spawnRing(impactPosOrDir, startR, endR, color, opacity, duration, R) {
+    const board = isBoardMode();
     const mat = new THREE.MeshBasicMaterial({
       color,
       transparent: true,
@@ -563,13 +993,26 @@ export class CombatSystem {
       depthWrite: false,
     });
     const mesh = new THREE.Mesh(RING_GEO, mat);
-    mesh.position.copy(dir).multiplyScalar(R + 0.18);
-    mesh.quaternion.setFromUnitVectors(UP_Y, dir);
+    let dir = UP_Y.clone();
+    let pos = new THREE.Vector3();
+
+    if (board) {
+      pos.set(impactPosOrDir.x, 0.18, impactPosOrDir.z);
+      mesh.position.copy(pos);
+    } else {
+      dir = impactPosOrDir.clone().normalize();
+      pos.copy(dir).multiplyScalar(R + 0.18);
+      mesh.position.copy(pos);
+      mesh.quaternion.setFromUnitVectors(UP_Y, dir);
+    }
+
     mesh.scale.setScalar(startR);
     this.scene.add(mesh);
     this.rings.push({
       mesh,
-      dir: dir.clone(),
+      board,
+      pos,
+      dir,
       age: 0,
       maxAge: duration,
       startRadius: startR,
@@ -612,6 +1055,15 @@ export class CombatSystem {
         this.scene.remove(p.landingGroup);
         for (const m of p.landingMats) m.dispose();
       }
+      if (p.blastWeb) disposeBlastWebVisual(this.scene, p.blastWeb);
+    }
+    for (const b of this.floatingBombs) {
+      this.scene.remove(b.mesh);
+      b.bandMat.dispose();
+      disposeBlastWebVisual(this.scene, b.blastWeb);
+    }
+    for (const fl of this.blastFlashes) {
+      disposeBlastWebVisual(this.scene, fl.web);
     }
     for (const pt of this.particles) {
       this.scene.remove(pt.mesh);
@@ -623,6 +1075,8 @@ export class CombatSystem {
     }
     this.projectiles = [];
     this.pendingShots = [];
+    this.floatingBombs = [];
+    this.blastFlashes = [];
     this.particles = [];
     this.rings = [];
   }

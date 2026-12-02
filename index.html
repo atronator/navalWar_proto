@@ -127,6 +127,16 @@
             <input type="range" id="dbg-chargeSpeed" min="0.4" max="3.0" step="0.05" value="1.25" />
             <span class="dbg-val" id="val-chargeSpeed">1.25</span>
           </label>
+          <label class="dbg-row">
+            <span>Bomber Blast</span>
+            <input type="range" id="dbg-bomberBlastRadius" min="8" max="34" step="0.5" value="16.5" />
+            <span class="dbg-val" id="val-bomberBlastRadius">16.5</span>
+          </label>
+          <label class="dbg-row">
+            <span>Bomb Fuse (s)</span>
+            <input type="range" id="dbg-bomberFuse" min="0" max="3.0" step="0.1" value="0.0" />
+            <span class="dbg-val" id="val-bomberFuse">0.0</span>
+          </label>
           <label class="dbg-check">
             <input type="checkbox" id="dbg-rainEnabled" checked />
             <span>Cloud Rain</span>
@@ -286,14 +296,18 @@
           <strong>Port (Left)</strong> and <strong>Starboard (Right)</strong> flanks—lead your arcing shots and collect drifting supply crates!
         </p>
 
-        <div class="mode-selector">
+        <div class="mode-selector three-cols">
           <button class="mode-btn active" data-mode="skirmish">
             <strong>Fleet Skirmish</strong>
-            <span>You + 2 Blue Escorts vs Yellow AI Fleet</span>
+            <span>You + 2 Escorts vs Pirate Fleet</span>
           </button>
           <button class="mode-btn" data-mode="solo">
             <strong>Solo Captain</strong>
-            <span>1 Flagship vs Relentless Yellow AI</span>
+            <span>1 Flagship vs Relentless Fleet</span>
+          </button>
+          <button class="mode-btn bomber-card" data-mode="bomber">
+            <strong>💣 Bomber Sea</strong>
+            <span>Wide Self-Hit Blasts · Hide Behind Turtles &amp; Icebergs!</span>
           </button>
         </div>
 
