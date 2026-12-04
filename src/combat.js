@@ -8,6 +8,7 @@ import {
   isBoardMode,
   worldSurfaceDistance,
   arbitraryTangent,
+  computeBlastFalloff,
 } from './planet.js';
 import { SHADOW_RAY_COUNT } from './cover.js';
 import { toonMat, addInkEdges } from './toon.js';
@@ -90,6 +91,135 @@ function disposeBlastWebVisual(scene, web) {
   web.webLineMat.dispose();
 }
 
+const VOLCANIC_VERT = /* glsl */ `
+  varying vec2 vLocal;
+  void main() {
+    vLocal = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const VOLCANIC_FRAG = /* glsl */ `
+  uniform float uAge;
+  uniform float uDuration;
+  uniform float uSpreadTime;
+  uniform float uMaxRadius;
+  uniform float uSeed;
+  varying vec2 vLocal;
+
+  float hash(vec2 p) {
+    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+  }
+
+  float noise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(
+      mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
+      mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x),
+      f.y
+    );
+  }
+
+  float fbm(vec2 p) {
+    float v = 0.0;
+    float a = 0.5;
+    for (int i = 0; i < 4; i++) {
+      v += a * noise(p);
+      p = p * 2.04 + vec2(17.1, 31.7);
+      a *= 0.5;
+    }
+    return v;
+  }
+
+  void main() {
+    float t = clamp(uAge / max(0.01, uDuration), 0.0, 1.0);
+    float r = length(vLocal);
+    float ang = atan(vLocal.y, vLocal.x);
+
+    // Fast initial outward expansion to full upgraded blastRadius
+    float expandEase = 1.0 - pow(1.0 - clamp(uAge / max(0.05, uSpreadTime), 0.0, 1.0), 3.0);
+    float waveR = max(0.6, uMaxRadius * expandEase);
+    float normR = r / waveR;
+
+    // Radial flame streaks + organic volcanic turbulence
+    vec2 dir = r > 0.001 ? vLocal / r : vec2(1.0, 0.0);
+    float streakNoise = fbm(vec2(ang * 7.5 + uSeed, r * 0.34 - uAge * 5.2));
+    float streakFine = fbm(vec2(ang * 19.0 - uSeed * 1.7, r * 0.72 - uAge * 7.5));
+    float flameTurb = fbm(vLocal * 0.45 - dir * (uAge * 5.0) + uSeed);
+
+    // Sharp jagged lava tendrils & dark soot pockets (high-contrast volcanic look)
+    float jaggedEdge = 0.66 + 0.38 * streakNoise + 0.16 * streakFine;
+    float edgeMask = 1.0 - smoothstep(jaggedEdge - 0.16, jaggedEdge + 0.05, normR);
+
+    float fadeOut = 1.0 - smoothstep(0.30, 1.0, t);
+    float innerHollow = smoothstep(0.05, 0.60, t) * (1.0 - smoothstep(0.10, 0.68, normR));
+    float rawHeat =
+      (1.0 - normR * 0.78) * 0.58 +
+      pow(streakFine, 1.35) * 0.62 +
+      flameTurb * 0.38 -
+      innerHollow * 0.72;
+    float heat = clamp(rawHeat, 0.0, 1.35);
+
+    // Deep charred soot, crimson magma, rich orange flames, and a tight hot-gold core
+    vec3 sootCol = vec3(0.03, 0.02, 0.015);
+    vec3 lavaRed = vec3(0.75, 0.09, 0.01);
+    vec3 flameOrange = vec3(1.55, 0.36, 0.03);
+    vec3 coreGold = vec3(2.4, 1.25, 0.32);
+
+    vec3 col = mix(sootCol, lavaRed, smoothstep(0.26, 0.50, heat));
+    col = mix(col, flameOrange, smoothstep(0.50, 0.80, heat));
+    col = mix(col, coreGold, smoothstep(0.90, 1.18, heat) * (1.0 - smoothstep(0.0, 0.42, t)));
+
+    // Crisp ember rim at the expanding shockwave front
+    float rimBand = smoothstep(0.68, 0.90, normR) * (1.0 - smoothstep(0.90, 1.06, normR));
+    col += vec3(1.1, 0.28, 0.03) * rimBand * streakFine * (1.0 - smoothstep(0.15, 0.68, t));
+
+    float alpha = edgeMask * fadeOut * smoothstep(0.10, 0.36, heat + 0.22);
+    if (alpha < 0.01) discard;
+    gl_FragColor = vec4(col, alpha * 0.96);
+  }
+`;
+
+function createVolcanicBlastVisual(scene, maxRadius) {
+  const fanGeo = new THREE.BufferGeometry();
+  fanGeo.setAttribute(
+    'position',
+    new THREE.BufferAttribute(new Float32Array(SHADOW_RAY_COUNT * 9), 3)
+  );
+  fanGeo.setAttribute(
+    'uv',
+    new THREE.BufferAttribute(new Float32Array(SHADOW_RAY_COUNT * 6), 2)
+  );
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      uAge: { value: 0 },
+      uDuration: { value: 1.05 },
+      uSpreadTime: { value: 0.44 },
+      uMaxRadius: { value: maxRadius },
+      uSeed: { value: Math.random() * 40.0 },
+    },
+    vertexShader: VOLCANIC_VERT,
+    fragmentShader: VOLCANIC_FRAG,
+    transparent: true,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    toneMapped: false,
+  });
+  const mesh = new THREE.Mesh(fanGeo, mat);
+  mesh.frustumCulled = false;
+  scene.add(mesh);
+  return { mesh, fanGeo, mat };
+}
+
+function disposeVolcanicBlastVisual(scene, v) {
+  if (!v) return;
+  scene.remove(v.mesh);
+  v.fanGeo.dispose();
+  v.mat.dispose();
+}
+
 export class CombatSystem {
   constructor(scene, onShipSunk, onShake, onCoverSaved = null) {
     this.scene = scene;
@@ -102,6 +232,7 @@ export class CombatSystem {
     this.pendingShots = [];
     this.floatingBombs = []; // Used when Debug Bomb Fuse > 0s
     this.blastFlashes = []; // Brief bright yellow shockwave flashes matching shadow polygon
+    this.volcanicBlasts = []; // Shadow-clipped expanding volcanic flame carpets
     this.particles = [];
     this.rings = [];
   }
@@ -121,9 +252,63 @@ export class CombatSystem {
     return zones;
   }
 
+  getActiveBombCount(ship) {
+    let count = 0;
+    for (const s of this.pendingShots) {
+      if (s.ship === ship) count++;
+    }
+    for (const p of this.projectiles) {
+      if (p.owner === ship) count++;
+    }
+    for (const b of this.floatingBombs) {
+      if (b.owner === ship && !b.detonated) count++;
+    }
+    for (const vb of this.volcanicBlasts) {
+      if (vb.owner === ship && vb.age < vb.spreadTime) count++;
+    }
+    return count;
+  }
+
+  dropTimeBomb(ship, fuseSeconds = 2.5) {
+    if (!ship.alive || !ship.bomberMode || !ship.hasTimeBomb) return false;
+    if (this.getActiveBombCount(ship) >= ship.getMaxActiveBombs()) return false;
+
+    const board = isBoardMode();
+    const R = getPlanetRadius();
+    const fwd = ship.getForwardDir();
+    const dropPos = ship.position.clone().addScaledVector(fwd, -2.4);
+    if (board) {
+      const B = getBoardHalfSize() - 2.2;
+      dropPos.x = Math.max(-B, Math.min(B, dropPos.x));
+      dropPos.z = Math.max(-B, Math.min(B, dropPos.z));
+      dropPos.y = 0;
+    } else {
+      dropPos.normalize().multiplyScalar(R);
+    }
+
+    const landDir = board ? UP_Y.clone() : dropPos.clone().normalize();
+    this._spawnFloatingKeg(
+      {
+        board,
+        landPos: dropPos,
+        landDir,
+        blastRadius: ship.getBlastRadius(),
+        damage: ship.getDamage(),
+        owner: ship,
+      },
+      fuseSeconds,
+      R
+    );
+    ship.activeBombs += 1;
+    return true;
+  }
+
   fireBroadside(ship, side, powerRatio = 1.0) {
     if (!ship.canFire(side)) return false;
     ship.triggerCooldown(side);
+    if (ship.bomberMode) {
+      ship.activeBombs += 1;
+    }
 
     const count = ship.getCannonCount();
     const span = Math.min(4.2, 1.4 + count * 0.45);
@@ -279,6 +464,7 @@ export class CombatSystem {
     let blastWeb = null;
 
     if (isBomber && this.coverManager) {
+      const showGrid = Boolean(BASE_SHIP_STATS.debugBlastGrid);
       blastWeb = createBlastWebVisual(this.scene, ship.isPlayer);
       const shadowData = this.coverManager.computeBlastShadow(landPos, blastRadius, false);
       this.coverManager.updateBlastWebGeometries(
@@ -286,8 +472,13 @@ export class CombatSystem {
         shadowData,
         blastWeb.fanGeo,
         blastWeb.webLineGeo,
-        0.25
+        0.25,
+        showGrid
       );
+      if (!showGrid) {
+        blastWeb.fanMat.opacity = 0.08;
+        blastWeb.webLineMat.opacity = 0.58;
+      }
 
       // Center impact marker dot
       landingGroup = new THREE.Group();
@@ -449,14 +640,20 @@ export class CombatSystem {
 
     const blastWeb = createBlastWebVisual(this.scene, proj.owner.isPlayer);
     if (this.coverManager) {
+      const showGrid = Boolean(BASE_SHIP_STATS.debugBlastGrid);
       const shadowData = this.coverManager.computeBlastShadow(proj.landPos, proj.blastRadius, false);
       this.coverManager.updateBlastWebGeometries(
         proj.landPos,
         shadowData,
         blastWeb.fanGeo,
         blastWeb.webLineGeo,
-        0.25
+        0.25,
+        showGrid
       );
+      if (!showGrid) {
+        blastWeb.fanMat.opacity = 0.08;
+        blastWeb.webLineMat.opacity = 0.62;
+      }
     }
 
     sound.playSplash(0.75);
@@ -487,24 +684,32 @@ export class CombatSystem {
       // Trigger 1-hit Icebergs & Turtle Shell-Stones while computing exact shadow polygon!
       shadowData = this.coverManager.computeBlastShadow(landPos, blastRadius, true);
 
-      // Brief bright yellow-gold shadow-clipped shockwave flash on the ocean!
-      const flashWeb = createBlastWebVisual(this.scene, true);
-      flashWeb.fanMat.color.setHex(0xfef08a);
-      flashWeb.fanMat.opacity = 0.62;
-      flashWeb.webLineMat.color.setHex(0xffffff);
-      flashWeb.webLineMat.opacity = 1.0;
-      this.coverManager.updateBlastWebGeometries(
-        landPos,
-        shadowData,
-        flashWeb.fanGeo,
-        flashWeb.webLineGeo,
-        0.29
-      );
-      this.blastFlashes.push({ web: flashWeb, age: 0, maxAge: 0.42 });
+      if (BASE_SHIP_STATS.debugBlastGrid) {
+        // Debug mode: bright yellow-gold shadow-clipped radial grid flash
+        const flashWeb = createBlastWebVisual(this.scene, true);
+        flashWeb.fanMat.color.setHex(0xfef08a);
+        flashWeb.fanMat.opacity = 0.62;
+        flashWeb.webLineMat.color.setHex(0xffffff);
+        flashWeb.webLineMat.opacity = 1.0;
+        this.coverManager.updateBlastWebGeometries(
+          landPos,
+          shadowData,
+          flashWeb.fanGeo,
+          flashWeb.webLineGeo,
+          0.29,
+          true
+        );
+        this.blastFlashes.push({ web: flashWeb, age: 0, maxAge: 0.42 });
+      } else {
+        // Actual Volcanic Explosion visualization scaled to upgraded blastRadius & clipped by cover!
+        this._spawnVolcanicExplosion(landPos, blastRadius, shadowData, R, owner);
+      }
     }
 
-    // Central fiery water plume
-    this._spawnSplashVisual(landPos, Math.min(10, blastRadius * 0.55), R, true);
+    if (BASE_SHIP_STATS.debugBlastGrid || !shadowData) {
+      // Central fiery water plume
+      this._spawnSplashVisual(landPos, Math.min(10, blastRadius * 0.55), R, true);
+    }
 
     const bomberDmg = baseDamage * 1.75;
 
@@ -514,7 +719,7 @@ export class CombatSystem {
       if (shadowData && this.coverManager) {
         const res = this.coverManager.testPointInBlast(landPos, shadowData, s.position, s.radius);
         if (res.hit) {
-          const falloff = Math.max(0.45, 1 - (res.dist / (blastRadius + s.radius)) * 0.55);
+          const falloff = computeBlastFalloff(res.dist, blastRadius, s.radius);
           const sunk = s.takeDamage(bomberDmg * falloff);
           if (sunk) this._triggerShipSink(s, s === owner ? null : owner, R);
         } else if (res.blockedByCover && s.isPlayer) {
@@ -523,7 +728,8 @@ export class CombatSystem {
       } else {
         const dist = worldSurfaceDistance(s.position, landPos);
         if (dist <= blastRadius + s.radius) {
-          const sunk = s.takeDamage(bomberDmg);
+          const falloff = computeBlastFalloff(dist, blastRadius, s.radius);
+          const sunk = s.takeDamage(bomberDmg * falloff);
           if (sunk) this._triggerShipSink(s, s === owner ? null : owner, R);
         }
       }
@@ -567,6 +773,11 @@ export class CombatSystem {
 
   update(dt, ships, monsters = null) {
     const R = getPlanetRadius();
+    for (const s of ships) {
+      if (s.bomberMode) {
+        s.activeBombs = this.getActiveBombCount(s);
+      }
+    }
 
     for (let i = this.pendingShots.length - 1; i >= 0; i--) {
       const s = this.pendingShots[i];
@@ -602,6 +813,7 @@ export class CombatSystem {
 
       // Update live landing visualization
       if (p.blastWeb && this.coverManager) {
+        const showGrid = Boolean(BASE_SHIP_STATS.debugBlastGrid);
         // Recompute shadow every frame so swimming Sea Turtles & drifting Icebergs carve a live moving safe wedge!
         const shadowData = this.coverManager.computeBlastShadow(p.landPos, p.blastRadius, false);
         this.coverManager.updateBlastWebGeometries(
@@ -609,9 +821,13 @@ export class CombatSystem {
           shadowData,
           p.blastWeb.fanGeo,
           p.blastWeb.webLineGeo,
-          0.25
+          0.25,
+          showGrid
         );
-        p.blastWeb.fanMat.opacity = (p.owner.isPlayer ? 0.18 : 0.14) + u * 0.16;
+        p.blastWeb.fanMat.opacity = showGrid
+          ? (p.owner.isPlayer ? 0.18 : 0.14) + u * 0.16
+          : (p.owner.isPlayer ? 0.06 : 0.05) + u * 0.06;
+        p.blastWeb.webLineMat.opacity = showGrid ? 0.9 : 0.45 + u * 0.35;
       }
       if (p.landingGroup) {
         if (p.board) {
@@ -725,15 +941,18 @@ export class CombatSystem {
       b.bandMat.color.setRGB(1.0, 0.4 + pulse * 0.55, 0.2);
 
       if (b.blastWeb && this.coverManager) {
+        const showGrid = Boolean(BASE_SHIP_STATS.debugBlastGrid);
         const shadowData = this.coverManager.computeBlastShadow(b.pos, b.blastRadius, false);
         this.coverManager.updateBlastWebGeometries(
           b.pos,
           shadowData,
           b.blastWeb.fanGeo,
           b.blastWeb.webLineGeo,
-          0.25
+          0.25,
+          showGrid
         );
-        b.blastWeb.fanMat.opacity = 0.18 + pulse * 0.16;
+        b.blastWeb.fanMat.opacity = showGrid ? 0.18 + pulse * 0.16 : 0.06 + pulse * 0.08;
+        b.blastWeb.webLineMat.opacity = showGrid ? 0.9 : 0.55 + pulse * 0.35;
       }
 
       if (b.timer <= 0) {
@@ -757,6 +976,28 @@ export class CombatSystem {
         const fade = 1 - fl.age / fl.maxAge;
         fl.web.fanMat.opacity = 0.62 * fade;
         fl.web.webLineMat.opacity = fade;
+      }
+    }
+
+    // Update Volcanic Explosions
+    for (let i = this.volcanicBlasts.length - 1; i >= 0; i--) {
+      const vb = this.volcanicBlasts[i];
+      vb.age += dt;
+      if (vb.age >= vb.maxAge) {
+        disposeVolcanicBlastVisual(this.scene, vb.carpet);
+        if (vb.coreSprite) {
+          this.scene.remove(vb.coreSprite);
+          vb.coreSprite.material.dispose();
+        }
+        this.volcanicBlasts.splice(i, 1);
+      } else {
+        vb.carpet.mat.uniforms.uAge.value = vb.age;
+        if (vb.coreSprite) {
+          const ct = Math.min(1, vb.age / 0.48);
+          const s = vb.blastRadius * (0.45 + ct * 0.75);
+          vb.coreSprite.scale.set(s, s, 1);
+          vb.coreSprite.material.opacity = Math.max(0, 1 - ct * 1.15);
+        }
       }
     }
 
@@ -854,7 +1095,7 @@ export class CombatSystem {
       const dist = worldSurfaceDistance(ship.position, impactPos);
       const effectiveRadius = r + ship.radius;
       if (dist <= effectiveRadius) {
-        const falloff = Math.max(0.35, 1 - (dist / effectiveRadius) * 0.65);
+        const falloff = computeBlastFalloff(dist, r, ship.radius);
         const sunk = ship.takeDamage(proj.damage * falloff);
         if (sunk) {
           this._triggerShipSink(ship, proj.owner, R);
@@ -983,6 +1224,133 @@ export class CombatSystem {
     }
   }
 
+  _spawnVolcanicExplosion(landPos, blastRadius, shadowData, R, owner = null) {
+    const board = isBoardMode();
+    const up = board ? UP_Y.clone() : landPos.clone().normalize();
+    const t1 = arbitraryTangent(up);
+    const t2 = new THREE.Vector3().crossVectors(up, t1).normalize();
+    const basePos = board
+      ? new THREE.Vector3(landPos.x, 0.28, landPos.z)
+      : up.clone().multiplyScalar(R + 0.28);
+
+    const sizeFactor = Math.max(0.65, blastRadius / 16.5);
+    const spreadSpeed = Math.max(0.2, BASE_SHIP_STATS.bomberSpreadSpeed || 1.0);
+    const spreadTime = 0.44 / spreadSpeed;
+    const duration = Math.max(0.75, spreadTime + 0.55 + Math.min(0.35, sizeFactor * 0.16));
+
+    // 1. Shadow-clipped Volcanic Flame Carpet (expands from center to upgraded blastRadius!)
+    const carpet = createVolcanicBlastVisual(this.scene, blastRadius);
+    carpet.mat.uniforms.uDuration.value = duration;
+    carpet.mat.uniforms.uSpreadTime.value = spreadTime;
+    this.coverManager.updateBlastWebGeometries(landPos, shadowData, carpet.fanGeo, null, 0.28, false);
+
+    // 2. Blazing Ignition Core Glow Sprite (blooms brightly on impact)
+    const coreMat = new THREE.SpriteMaterial({
+      map: getSoftGlowTexture(),
+      color: 0xff7b00,
+      transparent: true,
+      opacity: 0.85,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const coreSprite = new THREE.Sprite(coreMat);
+    coreSprite.position.copy(basePos).addScaledVector(up, 1.1);
+    coreSprite.scale.set(blastRadius * 0.5, blastRadius * 0.5, 1);
+    this.scene.add(coreSprite);
+
+    this.volcanicBlasts.push({
+      carpet,
+      coreSprite,
+      owner,
+      spreadTime,
+      blastRadius,
+      age: 0,
+      maxAge: duration,
+    });
+
+    // 3. Central Volumetric Fireball Puffs (Stage 1 & 2)
+    const fireColors = [0xfff3b0, 0xffb703, 0xfb8500, 0xe85d04];
+    const fireballCount = Math.min(14, Math.round(7 * sizeFactor));
+    for (let i = 0; i < fireballCount; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const spd = (1.5 + Math.random() * 4.5) * sizeFactor;
+      const pos = basePos
+        .clone()
+        .addScaledVector(t1, (Math.random() - 0.5) * 1.6 * sizeFactor)
+        .addScaledVector(t2, (Math.random() - 0.5) * 1.6 * sizeFactor)
+        .addScaledVector(up, 0.4 + Math.random() * 0.8);
+      const vel = up
+        .clone()
+        .multiplyScalar((4.5 + Math.random() * 4.5) * sizeFactor)
+        .addScaledVector(t1, Math.cos(a) * spd)
+        .addScaledVector(t2, Math.sin(a) * spd);
+      this._spawnParticle(
+        pos,
+        vel,
+        up,
+        fireColors[i % fireColors.length],
+        (1.4 + Math.random() * 0.9) * sizeFactor,
+        0.34 + Math.random() * 0.2,
+        0
+      );
+    }
+
+    // 4. Rising Billowing Smoke Plume Column (Stage 1 & 2)
+    const smokeColors = [0xd6cfc7, 0xb8afa6, 0x8c847d, 0x6b635e];
+    const smokeCount = Math.min(22, Math.round(12 * sizeFactor));
+    for (let i = 0; i < smokeCount; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const radialSpread = (0.4 + Math.random() * 2.2) * sizeFactor;
+      const pos = basePos
+        .clone()
+        .addScaledVector(t1, Math.cos(a) * 0.9 * sizeFactor)
+        .addScaledVector(t2, Math.sin(a) * 0.9 * sizeFactor)
+        .addScaledVector(up, 1.0 + i * 0.25 * sizeFactor);
+      const vel = up
+        .clone()
+        .multiplyScalar((5.5 + Math.random() * 5.0) * sizeFactor)
+        .addScaledVector(t1, Math.cos(a) * radialSpread)
+        .addScaledVector(t2, Math.sin(a) * radialSpread);
+      this._spawnParticle(
+        pos,
+        vel,
+        up,
+        smokeColors[i % smokeColors.length],
+        (1.3 + Math.random() * 1.1) * sizeFactor,
+        0.65 + Math.random() * 0.45,
+        0
+      );
+    }
+
+    // 5. Shadow-Clipped Radial Sparks & Lava Embers (Stage 2 & 3)
+    const sparkCount = Math.min(54, Math.round(30 * sizeFactor));
+    for (let i = 0; i < sparkCount; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const rayIdx = Math.floor((ang / (Math.PI * 2)) * SHADOW_RAY_COUNT) % SHADOW_RAY_COUNT;
+      const maxReach = shadowData.reaches[rayIdx];
+      const life = Math.max(0.22, (0.36 + Math.random() * 0.32) / Math.sqrt(spreadSpeed));
+      // Cap radial speed so sparks don't fly past blocking Sea Turtles, Pillars, or Icebergs!
+      const targetTravel = Math.min(maxReach * 0.94, blastRadius * (0.45 + Math.random() * 0.52));
+      const radialSpd = targetTravel / life;
+
+      const tanDir = t1.clone().multiplyScalar(Math.cos(ang)).addScaledVector(t2, Math.sin(ang));
+      const pos = basePos.clone().addScaledVector(up, 0.35 + Math.random() * 0.5);
+      const vel = tanDir
+        .multiplyScalar(radialSpd)
+        .addScaledVector(up, 3.2 + Math.random() * 5.2);
+      this._spawnParticle(
+        pos,
+        vel,
+        up,
+        i % 3 === 0 ? 0xfff3b0 : i % 3 === 1 ? 0xff9e00 : 0xff5400,
+        (0.45 + Math.random() * 0.35) * Math.min(1.5, sizeFactor),
+        life,
+        14
+      );
+    }
+  }
+
   _spawnRing(impactPosOrDir, startR, endR, color, opacity, duration, R) {
     const board = isBoardMode();
     const mat = new THREE.MeshBasicMaterial({
@@ -1065,6 +1433,13 @@ export class CombatSystem {
     for (const fl of this.blastFlashes) {
       disposeBlastWebVisual(this.scene, fl.web);
     }
+    for (const vb of this.volcanicBlasts) {
+      disposeVolcanicBlastVisual(this.scene, vb.carpet);
+      if (vb.coreSprite) {
+        this.scene.remove(vb.coreSprite);
+        vb.coreSprite.material.dispose();
+      }
+    }
     for (const pt of this.particles) {
       this.scene.remove(pt.mesh);
       pt.mesh.material.dispose();
@@ -1077,6 +1452,7 @@ export class CombatSystem {
     this.pendingShots = [];
     this.floatingBombs = [];
     this.blastFlashes = [];
+    this.volcanicBlasts = [];
     this.particles = [];
     this.rings = [];
   }

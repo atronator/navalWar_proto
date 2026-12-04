@@ -18,20 +18,28 @@ export const ISLANDS = [
 export const DEFAULT_SHIP_STATS = {
   maxHp: 100,
   worldScale: 1.0,        // Planet radius multiplier (0.55x to 2.2x)
+  waterPatternScale: 1.0, // Voronoi ocean pattern scale multiplier (0.35x to 2.5x)
   shipSpeed: 7.2,         // Player & ally sailing speed (units/sec)
   enemySpeed: 7.2,        // Enemy AI sailing speed (units/sec)
   turnRate: 0.72,         // Deliberate rudder turning (rad/sec)
   reloadTime: 2.6,        // Default seconds between broadsides per side
-  ballSpeed: 21.0,        // Cannonball horizontal speed
+  ballSpeed: 21.0,        // Player & ally cannonball horizontal speed
+  enemyBallSpeed: 21.0,   // Enemy cannonball horizontal speed
   cannonCount: 2,         // Cannons per side (port & starboard)
   blastRadius: 4.2,       // Default ocean splash explosion radius
   cannonRange: 34.0,      // Default max horizontal travel distance
   damage: 16,             // Base direct/splash damage per cannonball
   enemyCount: 7,          // Target enemy count in wave
+  enemyBaseHp: 75,        // Enemy ship initial life (HP) on Wave 1
+  enemyHpPerWave: 15,     // Additional enemy ship HP per wave
   chargeSpeed: 1.25,      // Power bar oscillation speed (sweeps/sec)
   octopusDelay: 2.0,      // Seconds red warning circle shows before octopus tentacle erupts
-  bomberBlastRadius: 16.5,// Base wide explosion radius in Bomber Sea mode
+  turtleCount: 5,         // Colossal sea turtles roaming the Bomber Sea arena
+  turtleSpeed: 2.2,       // Base turtle swim speed (units/sec)
+  bomberBlastRadius: 7.0, // Base 1-unit explosion radius in Bomber Sea mode
   bomberFuse: 0.0,        // Optional floating bomb fuse delay after water impact (seconds)
+  bomberSpreadSpeed: 1.0, // Multiplier for volcanic flame expansion speed (0.25x - 3.0x)
+  debugBlastGrid: false,  // Show 72-ray radial spiderweb debug grid instead of volcanic explosion
   rainEnabled: true,      // Toggle localized cloud rain & water ripples
   godMode: false,         // Invincible player flagship toggle
   enableEnemyShips: true,
@@ -141,6 +149,43 @@ export const ITEM_TYPES = {
     weight: 0.35,
     maxLevel: 99,
   },
+  bomberFire: {
+    id: 'bomberFire',
+    label: 'Blast Unit +1',
+    toast: '🔥 +1 BLAST UNIT!',
+    color: '#fb923c',
+    hex: 0xfb923c,
+    symbol: '🔥',
+    weight: 1.2,
+    maxLevel: 8,
+    bomberOnly: true,
+    bomberPool: true,
+  },
+  bomberCount: {
+    id: 'bomberCount',
+    label: 'Extra Cannon',
+    toast: '💣 +1 ACTIVE CANNON!',
+    color: '#facc15',
+    hex: 0xfacc15,
+    symbol: '💣',
+    weight: 1.0,
+    maxLevel: 6,
+    bomberOnly: true,
+    bomberPool: true,
+  },
+  timeBomb: {
+    id: 'timeBomb',
+    label: 'Time Bomb',
+    toast: '⏱ TIME BOMB UNLOCKED (RIGHT-CLICK)!',
+    color: '#38bdf8',
+    hex: 0x38bdf8,
+    symbol: '⏱',
+    weight: 0.55,
+    maxLevel: 1,
+    bomberOnly: true,
+    bomberPool: true,
+  },
 };
 
-export const ITEM_LIST = Object.values(ITEM_TYPES);
+export const ITEM_LIST = Object.values(ITEM_TYPES).filter((t) => !t.bomberOnly);
+export const BOMBER_ITEM_LIST = Object.values(ITEM_TYPES).filter((t) => t.bomberPool);

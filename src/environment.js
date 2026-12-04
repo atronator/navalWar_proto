@@ -137,6 +137,7 @@ export function createEnvironment(scene, renderer) {
     uTime: { value: 0 },
     uPlanetRadius: { value: R },
     uRainEnabled: { value: BASE_SHIP_STATS.rainEnabled ? 1.0 : 0.0 },
+    uPatternScale: { value: BASE_SHIP_STATS.waterPatternScale || 1.0 },
     uCloudDirs: { value: cloudDirUniforms },
     ...createWaterPalette(),
     uIslandDirs: { value: islandDirs },
@@ -256,6 +257,7 @@ export function createEnvironment(scene, renderer) {
       const curR = getPlanetRadius();
       oceanUniforms.uTime.value = time;
       oceanUniforms.uRainEnabled.value = rainOn ? 1.0 : 0.0;
+      oceanUniforms.uPatternScale.value = BASE_SHIP_STATS.waterPatternScale || 1.0;
 
       for (const beam of animated.lighthouseBeams) {
         beam.rotation.y = time * 0.42;
@@ -1097,6 +1099,7 @@ function buildIsometricBoardEnvironment(scene) {
     uTime: { value: 0 },
     uHalfSize: { value: B },
     uRainEnabled: { value: 1.0 },
+    uPatternScale: { value: BASE_SHIP_STATS.waterPatternScale || 1.0 },
     uClouds: { value: cloudPosUniforms },
     ...createWaterPalette(),
   };
@@ -1375,6 +1378,7 @@ function buildIsometricBoardEnvironment(scene) {
     update(time, dt, rainOn) {
       boardOceanUniforms.uTime.value = time;
       boardOceanUniforms.uRainEnabled.value = rainOn ? 1.0 : 0.0;
+      boardOceanUniforms.uPatternScale.value = BASE_SHIP_STATS.waterPatternScale || 1.0;
       wfUniforms.uTime.value = time;
       beamPivot.rotation.y = time * 0.42;
 

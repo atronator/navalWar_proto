@@ -11,6 +11,7 @@ import {
   setSurfaceQuaternion,
   arbitraryTangent,
   advanceWorldPose,
+  deflectForwardFromNormal,
   rotateAroundUp,
   projectLocalToSphere,
 } from './planet.js';
@@ -104,7 +105,7 @@ export class Ship {
     this.heelAngle = 0;
     this.radius = 2.6;
 
-    // Upgrade levels (start at 1; Bomber mode starts at 1 mega-bomb per side so upgrades add multi-bombs!)
+    // Upgrade levels (Bomber mode uses 1-unit Fire Up, Extra Active Cannon, and Time Bomb)
     this.levels = {
       shipSpeed: 1,
       fireRate: 1,
@@ -112,7 +113,13 @@ export class Ship {
       cannonCount: this.bomberMode ? 1 : BASE_SHIP_STATS.cannonCount,
       blastRadius: 1,
       cannonRange: 1,
+      bomberFire: 1,
+      bomberCount: 1,
+      timeBomb: 0,
     };
+
+    this.hasTimeBomb = false;
+    this.activeBombs = 0;
 
     this.maxHp = options.maxHp || BASE_SHIP_STATS.maxHp;
     this.hp = this.maxHp;
@@ -126,6 +133,11 @@ export class Ship {
     this.portAimPower = 1.0;
     this.starboardAimPower = 1.0;
     this.hoveredSide = null;
+    this.aimState = {
+      port: false,
+      starboard: false,
+      cancel: false,
+    };
 
     this.wakeTimer = 0;
     this.wakes = [];
@@ -138,6 +150,12 @@ export class Ship {
     };
 
     this.mesh = this._buildShipMesh();
+    this.flashMaterials = [];
+    this.mesh.traverse((obj) => {
+      if (obj.isMesh && obj.material && obj.material.emissive && !this.flashMaterials.includes(obj.material)) {
+        this.flashMaterials.push(obj.material);
+      }
+    });
     this.mesh.position.copy(this.position);
     this.mesh.quaternion.copy(this.surfaceQuat);
     scene.add(this.mesh);
@@ -146,6 +164,8 @@ export class Ship {
     if (this.isPlayer) {
       this._buildAimGuides();
     }
+
+    this._buildEnergyRing();
 
     this.hpBar = null;
     if (!this.isPlayer) {
@@ -168,16 +188,22 @@ export class Ship {
   }
 
   getBallSpeed() {
-    return BASE_SHIP_STATS.ballSpeed * (1 + (this.levels.ballSpeed - 1) * 0.14);
+    const base = this.team === 'yellow' ? BASE_SHIP_STATS.enemyBallSpeed : BASE_SHIP_STATS.ballSpeed;
+    return base * (1 + (this.levels.ballSpeed - 1) * 0.14);
   }
 
   getCannonCount() {
-    return this.levels.cannonCount;
+    return this.bomberMode ? 1 : this.levels.cannonCount;
+  }
+
+  getMaxActiveBombs() {
+    return this.levels.bomberCount;
   }
 
   getBlastRadius() {
     if (this.bomberMode) {
-      return BASE_SHIP_STATS.bomberBlastRadius * (1 + (this.levels.blastRadius - 1) * 0.16);
+      const units = Math.max(1, this.levels.bomberFire + (this.levels.blastRadius - 1));
+      return BASE_SHIP_STATS.bomberBlastRadius + (units - 1) * 3.5;
     }
     return BASE_SHIP_STATS.blastRadius * (1 + (this.levels.blastRadius - 1) * 0.24);
   }
@@ -238,6 +264,24 @@ export class Ship {
     if (itemId === 'repair') {
       this.hp = Math.min(this.maxHp, this.hp + 30);
       this._updateHealthBar();
+      this._updateEnergyRing();
+      return true;
+    }
+    if (itemId === 'timeBomb') {
+      if (this.hasTimeBomb) return false;
+      this.hasTimeBomb = true;
+      this.levels.timeBomb = 1;
+      return true;
+    }
+    if (itemId === 'bomberCount') {
+      if (this.levels.bomberCount >= 6) return false;
+      this.levels.bomberCount += 1;
+      return true;
+    }
+    if (itemId === 'bomberFire') {
+      if (this.levels.bomberFire >= 8) return false;
+      this.levels.bomberFire += 1;
+      if (this.isPlayer) this._rebuildAimGuides();
       return true;
     }
     if (itemId === 'cannonCount') {
@@ -261,14 +305,16 @@ export class Ship {
     if (!this.alive) return false;
     if (this.isPlayer && BASE_SHIP_STATS.godMode) return false;
     this.hp = Math.max(0, this.hp - amount);
-    this.hitFlash = 0.2;
+    this.hitFlash = 0.28;
     this._updateHealthBar();
+    this._updateEnergyRing();
     if (this.hp <= 0) {
       this.alive = false;
       this.sinking = true;
       this.sinkTimer = 0;
       if (this.aimGuides) this.aimGuides.visible = false;
       if (this.hpBar) this.hpBar.visible = false;
+      if (this.energySprite) this.energySprite.visible = false;
       return true;
     }
     return false;
@@ -276,21 +322,30 @@ export class Ship {
 
   canFire(side) {
     if (!this.alive) return false;
+    if (this.bomberMode && this.activeBombs >= this.getMaxActiveBombs()) {
+      return false;
+    }
     return side === 'port' ? this.portCooldown <= 0 : this.starboardCooldown <= 0;
   }
 
   triggerCooldown(side) {
-    const cd = this.getReloadTime();
+    const cd = this.bomberMode && this.isPlayer ? 0.14 : this.getReloadTime();
     if (side === 'port') this.portCooldown = cd;
     else this.starboardCooldown = cd;
   }
 
   getPortReloadRatio() {
+    if (this.bomberMode && this.isPlayer) {
+      return this.activeBombs < this.getMaxActiveBombs() ? 1 : 0;
+    }
     const cd = this.getReloadTime();
     return Math.max(0, Math.min(1, 1 - this.portCooldown / cd));
   }
 
   getStarboardReloadRatio() {
+    if (this.bomberMode && this.isPlayer) {
+      return this.activeBombs < this.getMaxActiveBombs() ? 1 : 0;
+    }
     const cd = this.getReloadTime();
     return Math.max(0, Math.min(1, 1 - this.starboardCooldown / cd));
   }
@@ -315,10 +370,22 @@ export class Ship {
 
     if (this.hitFlash > 0) {
       this.hitFlash = Math.max(0, this.hitFlash - dt);
-      const t = this.hitFlash / 0.2;
-      this.hullMat.emissive.setRGB(t * 0.75, t * 0.2, t * 0.08);
+      const t = this.hitFlash / 0.28;
+      // Crisp white-red shade flash: hot white-pink peak fading into deep crimson red
+      const whiteMix = Math.max(0, (t - 0.5) / 0.5);
+      const er = 1.85 * t + 0.45 * whiteMix;
+      const eg = 0.14 * t + 1.35 * whiteMix;
+      const eb = 0.12 * t + 1.25 * whiteMix;
+      for (const mat of this.flashMaterials) {
+        mat.emissive.setRGB(er, eg, eb);
+      }
+      if (this.hitFlash === 0) {
+        this._updateEnergyRing();
+      }
     } else {
-      this.hullMat.emissive.setRGB(0, 0, 0);
+      for (const mat of this.flashMaterials) {
+        mat.emissive.setRGB(0, 0, 0);
+      }
     }
 
     // Weighty naval acceleration
@@ -334,6 +401,20 @@ export class Ship {
     advanceWorldPose(this.position, this.up, this.forward, this.speed * dt, 4.2, false);
 
     if (board) {
+      // Smoothly deflect off board borders if sailing into an edge
+      const edgeB = getBoardHalfSize() - 4.25;
+      const deflectRate = this.getTurnRate() * 1.5;
+      if (this.position.x >= edgeB && this.forward.x > 0) {
+        deflectForwardFromNormal(this.forward, this.up, _tmpTan.set(-1, 0, 0), this.turnInput, dt, deflectRate);
+      } else if (this.position.x <= -edgeB && this.forward.x < 0) {
+        deflectForwardFromNormal(this.forward, this.up, _tmpTan.set(1, 0, 0), this.turnInput, dt, deflectRate);
+      }
+      if (this.position.z >= edgeB && this.forward.z > 0) {
+        deflectForwardFromNormal(this.forward, this.up, _tmpTan.set(0, 0, -1), this.turnInput, dt, deflectRate);
+      } else if (this.position.z <= -edgeB && this.forward.z < 0) {
+        deflectForwardFromNormal(this.forward, this.up, _tmpTan.set(0, 0, 1), this.turnInput, dt, deflectRate);
+      }
+
       // Corner Harbor Bastion collision on Isometric Board
       const B = getBoardHalfSize();
       const bx = -B + 7.5;
@@ -343,12 +424,14 @@ export class Ship {
       const dz = this.position.z - bz;
       const d = Math.hypot(dx, dz);
       if (d < minD && d > 0.01) {
-        this.position.x = bx + (dx / d) * minD;
-        this.position.z = bz + (dz / d) * minD;
-        this.speed *= 0.84;
+        _tmpTan.set(dx / d, 0, dz / d);
+        this.position.x = bx + _tmpTan.x * minD;
+        this.position.z = bz + _tmpTan.z * minD;
+        deflectForwardFromNormal(this.forward, this.up, _tmpTan, this.turnInput, dt, deflectRate);
       }
     } else {
       // Island collision resolution along spherical great-circle distance
+      const deflectRate = this.getTurnRate() * 1.5;
       for (const isl of ISLANDS) {
         const minDist = isl.radius + this.radius + 1.4;
         const dist = surfaceDistance(this.up, isl.dir, R);
@@ -362,10 +445,7 @@ export class Ship {
               .addScaledVector(pushDir, Math.sin(theta))
               .normalize();
             this.position.copy(this.up).multiplyScalar(R);
-            this.forward.addScaledVector(this.up, -this.forward.dot(this.up));
-            if (this.forward.lengthSq() < 1e-4) arbitraryTangent(this.up, this.forward);
-            else this.forward.normalize();
-            this.speed *= 0.84;
+            deflectForwardFromNormal(this.forward, this.up, pushDir, this.turnInput, dt, deflectRate);
           }
         }
       }
@@ -419,22 +499,42 @@ export class Ship {
       this.bowWaveMat.opacity = spdNorm * 0.62;
     }
 
-    // Player curved broadside aiming guides: pure surfaceQuat (zero heel/pitch!)
+    // Angry Birds 3D dotted parabolic trajectory (shown ONLY while actively aiming!)
     if (this.aimGuides) {
       this.aimGuides.position.copy(this.position);
       this.aimGuides.quaternion.copy(this.surfaceQuat);
 
-      const pReady = this.portCooldown <= 0;
-      const sReady = this.starboardCooldown <= 0;
-      const pHover = this.hoveredSide === 'port';
-      const sHover = this.hoveredSide === 'starboard';
-      this.portGuideMat.opacity = pReady ? (pHover ? 0.32 : 0.16) : 0.06;
-      this.portLineMat.opacity = pReady ? (pHover ? 1.0 : 0.78) : 0.35;
-      this.starboardGuideMat.opacity = sReady ? (sHover ? 0.32 : 0.16) : 0.06;
-      this.starboardLineMat.opacity = sReady ? (sHover ? 1.0 : 0.78) : 0.35;
+      const showPort = Boolean(this.aimState.port);
+      const showStbd = Boolean(this.aimState.starboard);
+      this.aimGuides.visible = showPort || showStbd;
 
-      this._positionCurvedPreview(this.portPreviewGroup, 1, this.getAimRange(this.portAimPower), R);
-      this._positionCurvedPreview(this.starboardPreviewGroup, -1, this.getAimRange(this.starboardAimPower), R);
+      if (showPort) {
+        this._updateTrajectoryGuide(
+          this.portTrajectory,
+          1,
+          this.getAimRange(this.portAimPower),
+          R,
+          time,
+          this.canFire('port'),
+          this.aimState.cancel
+        );
+      } else if (this.portTrajectory) {
+        this.portTrajectory.group.visible = false;
+      }
+
+      if (showStbd) {
+        this._updateTrajectoryGuide(
+          this.starboardTrajectory,
+          -1,
+          this.getAimRange(this.starboardAimPower),
+          R,
+          time,
+          this.canFire('starboard'),
+          this.aimState.cancel
+        );
+      } else if (this.starboardTrajectory) {
+        this.starboardTrajectory.group.visible = false;
+      }
     }
 
     // Spawn foam wakes behind stern
@@ -443,6 +543,40 @@ export class Ship {
       this.wakeTimer = 0;
       this._spawnWake(R);
     }
+  }
+
+  _updateTrajectoryGuide(traj, dirSign, arcDist, R, time, ready, cancel) {
+    if (!traj) return;
+    traj.group.visible = true;
+
+    const colorHex = cancel ? 0xff6b6b : ready ? (this.bomberMode ? 0xfde047 : 0xffe082) : 0x94a3b8;
+    const baseOpacity = cancel ? 0.45 : ready ? 0.94 : 0.38;
+    traj.dotMat.color.setHex(colorHex);
+    traj.dotMat.opacity = baseOpacity;
+    traj.ringMat.color.setHex(colorHex);
+    traj.ringMat.opacity = cancel ? 0.35 : ready ? 0.88 : 0.32;
+    traj.fillMat.color.setHex(colorHex);
+    traj.fillMat.opacity = cancel ? 0.08 : ready ? 0.16 : 0.06;
+
+    // Exact parabolic arc matching CombatSystem._spawnCannonball
+    const startX = 1.55;
+    const h0 = 1.15;
+    const peakHeight = Math.min(19, (this.bomberMode ? 4.5 : 3.2) + arcDist * 0.16);
+    const count = traj.dots.length;
+    const flow = (time * 2.4) % 1;
+
+    for (let i = 0; i < count; i++) {
+      const u = Math.min(0.98, (i + flow) / count);
+      const horiz = startX + arcDist * u;
+      const alt = h0 * (1 - u) + 4 * peakHeight * u * (1 - u);
+      projectLocalToSphere(dirSign * horiz, 0, alt, R, traj.dots[i].position);
+      // Angry-Birds-style dot sizing: fuller along the mid-arc, crisp at ends
+      const size = 0.65 + Math.sin(u * Math.PI) * 0.55;
+      traj.dots[i].scale.setScalar(size);
+    }
+
+    // Position the landing target + blast radius ring right where the shot lands
+    this._positionCurvedPreview(traj.landingGroup, dirSign, startX + arcDist, R);
   }
 
   _positionCurvedPreview(previewGroup, dirSign, dist, R) {
@@ -753,34 +887,7 @@ export class Ship {
     this.aimGuides = new THREE.Group();
     this.aimGuides.position.copy(this.position);
     this.aimGuides.quaternion.copy(this.surfaceQuat);
-    this.portGuideMat = new THREE.MeshBasicMaterial({
-      color: 0x162b36,
-      transparent: true,
-      opacity: 0.22,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    this.portLineMat = new THREE.MeshBasicMaterial({
-      color: 0xffe082,
-      transparent: true,
-      opacity: 0.95,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    this.starboardGuideMat = new THREE.MeshBasicMaterial({
-      color: 0x162b36,
-      transparent: true,
-      opacity: 0.22,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    this.starboardLineMat = new THREE.MeshBasicMaterial({
-      color: 0xffe082,
-      transparent: true,
-      opacity: 0.95,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
+    this.aimGuides.visible = false;
     this.scene.add(this.aimGuides);
     this._rebuildAimGuides();
   }
@@ -803,68 +910,135 @@ export class Ship {
     while (this.aimGuides.children.length > 0) {
       const child = this.aimGuides.children[0];
       this.aimGuides.remove(child);
-      if (child.geometry) child.geometry.dispose();
-      if (child.children) {
-        for (const sub of child.children) {
-          if (sub.geometry) sub.geometry.dispose();
-        }
-      }
+      child.traverse((obj) => {
+        if (obj.geometry) obj.geometry.dispose();
+        if (obj.material) obj.material.dispose();
+      });
     }
 
     const R = getPlanetRadius();
-    const range = this.getCannonRange();
     const blastR = this.getBlastRadius();
-    const arcSpan = 0.42;
-    const innerR = 4.2;
+    const DOT_COUNT = 16;
 
-    const buildSideGuide = (baseAngle, fillMat, lineMat, dirSign) => {
-      // Subdivided radial sector curved smoothly across the sphere surface!
-      const sectorGeo = new THREE.RingGeometry(innerR, range, 22, 12, baseAngle - arcSpan * 0.5, arcSpan);
-      sectorGeo.rotateX(-Math.PI / 2);
-      this._curveGeometryToSphere(sectorGeo, 0.2, R);
-      this.aimGuides.add(new THREE.Mesh(sectorGeo, fillMat));
+    const buildTrajectorySide = () => {
+      const group = new THREE.Group();
+      group.visible = false;
 
-      // Crisp curved outer range arc rim
-      const outerArcGeo = new THREE.RingGeometry(range - 0.55, range + 0.15, 24, 1, baseAngle - arcSpan * 0.5, arcSpan);
-      outerArcGeo.rotateX(-Math.PI / 2);
-      this._curveGeometryToSphere(outerArcGeo, 0.23, R);
-      this.aimGuides.add(new THREE.Mesh(outerArcGeo, lineMat));
-
-      // Curved side radial lines hugging the ocean
-      for (const edgeSign of [-1, 1]) {
-        const a = baseAngle + edgeSign * arcSpan * 0.5;
-        const pts = [];
-        const segs = 14;
-        for (let k = 0; k <= segs; k++) {
-          const d = innerR + ((range - innerR) * k) / segs;
-          pts.push(projectLocalToSphere(Math.cos(a) * d, -Math.sin(a) * d, 0.23, R));
-        }
-        this.aimGuides.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), lineMat));
+      const dotMat = new THREE.MeshBasicMaterial({
+        color: 0xffe082,
+        transparent: true,
+        opacity: 0.92,
+        depthWrite: false,
+      });
+      const dotGeo = new THREE.SphereGeometry(0.36, 8, 8);
+      const dots = [];
+      for (let i = 0; i < DOT_COUNT; i++) {
+        const m = new THREE.Mesh(dotGeo, dotMat);
+        group.add(m);
+        dots.push(m);
       }
 
-      // Sliding blast-radius preview ring curved slightly to hug the sphere
-      const previewGroup = new THREE.Group();
-      const previewRingGeo = new THREE.RingGeometry(Math.max(0.5, blastR - 0.3), blastR, 24);
-      previewRingGeo.rotateX(-Math.PI / 2);
-      this._curveGeometryToSphere(previewRingGeo, 0.02, R);
-      previewGroup.add(new THREE.Mesh(previewRingGeo, lineMat));
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: 0xffe082,
+        transparent: true,
+        opacity: 0.88,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const fillMat = new THREE.MeshBasicMaterial({
+        color: 0xffe082,
+        transparent: true,
+        opacity: 0.16,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
 
-      const dotGeo = new THREE.CircleGeometry(0.45, 12);
-      dotGeo.rotateX(-Math.PI / 2);
-      previewGroup.add(new THREE.Mesh(dotGeo, lineMat));
+      const landingGroup = new THREE.Group();
+      const ringGeo = new THREE.RingGeometry(Math.max(0.5, blastR - 0.35), blastR, 32);
+      ringGeo.rotateX(-Math.PI / 2);
+      this._curveGeometryToSphere(ringGeo, 0.04, R);
+      landingGroup.add(new THREE.Mesh(ringGeo, ringMat));
 
-      this._positionCurvedPreview(
-        previewGroup,
-        dirSign,
-        this.getAimRange(dirSign > 0 ? this.portAimPower : this.starboardAimPower),
-        R
-      );
-      this.aimGuides.add(previewGroup);
-      return previewGroup;
+      const fillGeo = new THREE.CircleGeometry(blastR, 28);
+      fillGeo.rotateX(-Math.PI / 2);
+      this._curveGeometryToSphere(fillGeo, 0.02, R);
+      landingGroup.add(new THREE.Mesh(fillGeo, fillMat));
+
+      const centerDotGeo = new THREE.CircleGeometry(0.52, 12);
+      centerDotGeo.rotateX(-Math.PI / 2);
+      landingGroup.add(new THREE.Mesh(centerDotGeo, ringMat));
+
+      group.add(landingGroup);
+      this.aimGuides.add(group);
+      return { group, dots, dotMat, ringMat, fillMat, landingGroup };
     };
 
-    this.portPreviewGroup = buildSideGuide(0, this.portGuideMat, this.portLineMat, 1);
-    this.starboardPreviewGroup = buildSideGuide(Math.PI, this.starboardGuideMat, this.starboardLineMat, -1);
+    this.portTrajectory = buildTrajectorySide();
+    this.starboardTrajectory = buildTrajectorySide();
+  }
+
+  _buildEnergyRing() {
+    const canvas = document.createElement('canvas');
+    canvas.width = 160;
+    canvas.height = 160;
+    this.energyCanvas = canvas;
+    this.energyCtx = canvas.getContext('2d');
+    this.energyTex = new THREE.CanvasTexture(canvas);
+    const mat = new THREE.SpriteMaterial({
+      map: this.energyTex,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+    });
+    this.energySprite = new THREE.Sprite(mat);
+    const s = this.isPlayer ? 9.6 : 8.2;
+    this.energySprite.scale.set(s, s, 1);
+    this.energySprite.position.set(0, 1.9, 0);
+    this.energySprite.renderOrder = 10;
+    this.mesh.add(this.energySprite);
+    this._updateEnergyRing();
+  }
+
+  _updateEnergyRing() {
+    if (!this.energyCtx) return;
+    const ctx = this.energyCtx;
+    const size = this.energyCanvas.width;
+    const cx = size / 2;
+    const cy = size / 2;
+    const r = 64;
+    ctx.clearRect(0, 0, size, size);
+
+    const ratio = Math.max(0, Math.min(1, this.hp / this.maxHp));
+
+    // Subtle dark backing ring in camera space
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(8, 22, 30, 0.48)';
+    ctx.lineWidth = 8;
+    ctx.stroke();
+
+    if (ratio > 0.005) {
+      let color;
+      if (this.hitFlash > 0.14) {
+        color = '#ffe4e6';
+      } else if (this.team === 'blue') {
+        color = ratio > 0.55 ? '#5eead4' : ratio > 0.25 ? '#facc15' : '#ff4757';
+      } else {
+        color = ratio > 0.45 ? '#fbbf24' : '#ef4444';
+      }
+
+      const start = -Math.PI / 2;
+      const end = start + Math.PI * 2 * ratio;
+
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, start, end);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 6.5;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+    }
+
+    this.energyTex.needsUpdate = true;
   }
 
   _buildHealthBar() {
@@ -913,5 +1087,6 @@ export class Ship {
       this.scene.remove(this.aimGuides);
     }
     if (this.hpTex) this.hpTex.dispose();
+    if (this.energyTex) this.energyTex.dispose();
   }
 }

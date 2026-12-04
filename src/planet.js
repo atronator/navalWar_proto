@@ -213,6 +213,45 @@ export function rotateAroundUp(vec, up, angle) {
   return vec;
 }
 
+const _deflectTarget = new THREE.Vector3();
+
+/**
+ * Gradually turn a ship's `forward` heading toward the tangent of an obstacle whose outward
+ * normal (obstacle -> ship) is `awayNormal`, without snapping in a single frame or slowing down.
+ */
+export function deflectForwardFromNormal(
+  forward,
+  up,
+  awayNormal,
+  turnHint = 0,
+  dt = 0.016,
+  turnSpeed = 3.4
+) {
+  forward.addScaledVector(up, -forward.dot(up));
+  if (forward.lengthSq() < 1e-5) {
+    arbitraryTangent(up, forward);
+  } else {
+    forward.normalize();
+  }
+
+  const into = forward.dot(awayNormal);
+  if (into >= 0) return forward;
+
+  _deflectTarget.copy(forward).addScaledVector(awayNormal, -into * 1.18);
+  if (_deflectTarget.lengthSq() < 1e-4) {
+    _port.crossVectors(up, awayNormal).normalize();
+    _deflectTarget.copy(_port).multiplyScalar(turnHint < 0 ? -1 : 1);
+    _deflectTarget.addScaledVector(awayNormal, 0.25);
+  }
+  _deflectTarget.addScaledVector(up, -_deflectTarget.dot(up)).normalize();
+
+  _port.crossVectors(up, forward).normalize();
+  const angleDiff = Math.atan2(_deflectTarget.dot(_port), _deflectTarget.dot(forward));
+  const maxStep = Math.max(0.01, turnSpeed * dt);
+  const step = Math.max(-maxStep, Math.min(maxStep, angleDiff));
+  return rotateAroundUp(forward, up, step);
+}
+
 /**
  * Map a flat local XZ offset onto either the flat board `(x, lift, z)` or the curved sphere!
  */
@@ -229,6 +268,15 @@ export function projectLocalToSphere(x, z, lift, radius = getPlanetRadius(), out
   const sinT = Math.sin(theta);
   const cosT = Math.cos(theta);
   return out.set((x / d) * sinT * r, cosT * r - radius, (z / d) * sinT * r);
+}
+
+/**
+ * Compute radial explosion damage multiplier: closer to center = much higher damage (1.40x -> 0.25x).
+ */
+export function computeBlastFalloff(dist, blastRadius, entityRadius = 0) {
+  const effectiveR = Math.max(0.5, blastRadius + entityRadius * 0.6);
+  const norm = Math.max(0, Math.min(1, dist / effectiveR));
+  return 0.25 + 1.15 * Math.pow(1 - norm, 1.35);
 }
 
 /**

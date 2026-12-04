@@ -6,6 +6,7 @@ import {
   isBoardMode,
   setWorldTopology,
   surfaceDistance,
+  worldSurfaceDistance,
   arbitraryTangent,
   offsetSurfacePoint,
   randomSphereDir,
@@ -140,6 +141,7 @@ function resetChargeState() {
   chargeState.starboard.active = false;
   chargeState.starboard.value = 0.15;
   chargeState.starboard.dir = 1;
+  if (typeof mouseAim !== 'undefined') mouseAim.active = false;
 }
 
 function startCharge(side) {
@@ -387,7 +389,7 @@ function spawnSingleEnemy(waveNum = 1) {
     bomberMode: mode === 'bomber',
     pos: spawnPt,
     dir: spawnPt,
-    maxHp: 75 + (waveNum - 1) * 15,
+    maxHp: BASE_SHIP_STATS.enemyBaseHp + (waveNum - 1) * BASE_SHIP_STATS.enemyHpPerWave,
   });
   for (let u = 1; u < waveNum; u++) {
     if (u % 2 === 1) enemy.applyUpgrade('cannonCount');
@@ -454,6 +456,7 @@ function startBackgroundDemo() {
   phase = 'menu';
 
   const board = isBoardMode();
+  itemManager.setBomberArenaMode(board);
   if (board) {
     coverManager.populateBomberArena(findSafeSpawnDir, new THREE.Vector3(0, 0, 12));
   }
@@ -531,13 +534,9 @@ function startNewGame() {
     ships.push(player);
 
     coverManager.populateBomberArena(findSafeSpawnDir, player.position);
-
-    starterItems.forEach((itemId, i) => {
-      const a = (i / starterItems.length) * Math.PI * 2 + 0.35;
-      const pt = new THREE.Vector3(Math.cos(a) * 22, 0, Math.sin(a) * 22);
-      itemManager.spawnAtPoint(pt, itemId);
-    });
+    itemManager.spawnNeutralShelledItems(findSafeSpawnDir, player.position);
   } else {
+    itemManager.setBomberArenaMode(false);
     // Spherical Planet spawn near North Pole looking north (-Z)
     const startUp = new THREE.Vector3(0, 1, 0);
     const startFwd = new THREE.Vector3(0, 0, -1);
@@ -575,7 +574,7 @@ function startNewGame() {
   hud.setVisible(true);
   hud.showToast(
     mode === 'bomber'
-      ? '💣 BOMBER SEA — USE TURTLES & ICEBERGS FOR BLAST COVER!'
+      ? '💣 BOMBER SEA — CRACK SHELLS TO UNLOCK UPGRADES!'
       : 'WAVE 1 — BROADSIDE ENGAGE!',
     mode === 'bomber' ? '#facc15' : '#7dd3fc'
   );
@@ -622,6 +621,15 @@ window.addEventListener('keydown', (e) => {
     cameraZoom = activeCam.zoom;
     hud.showToast('CAMERA RESET', '#8edbd6');
   } else if (code === 'Escape') {
+    if (mouseAim.active) {
+      mouseAim.active = false;
+      if (player) {
+        player.aimState.port = false;
+        player.aimState.starboard = false;
+        player.aimState.cancel = false;
+      }
+      return;
+    }
     togglePause();
   }
 });
@@ -644,7 +652,7 @@ window.addEventListener('keyup', (e) => {
 window.addEventListener('blur', () => {
   keys.clear();
   resetChargeState();
-  mouseChargeSide = null;
+  mouseAim.active = false;
   isOrbiting = false;
   renderer.domElement.style.cursor = 'default';
 });
@@ -654,13 +662,22 @@ const _mouseNdc = new THREE.Vector2();
 const _shipPlane = new THREE.Plane();
 const _waterPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 const _planeHit = new THREE.Vector3();
+const _relVec = new THREE.Vector3();
 const _projOrigin = new THREE.Vector3();
 const _projPort = new THREE.Vector3();
 const _planetSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 64);
-let mouseChargeSide = null;
 
-function getSideForClientPoint(clientX, clientY) {
-  if (!player) return 'port';
+const mouseAim = {
+  active: false,
+  side: 'port',
+  power: 0.5,
+  cancel: false,
+  clientX: 0,
+  clientY: 0,
+};
+
+function getAimForClientPoint(clientX, clientY) {
+  if (!player) return { side: 'port', power: 0.5, cancel: false };
   const rect = renderer.domElement.getBoundingClientRect();
   _mouseNdc.set(
     ((clientX - rect.left) / rect.width) * 2 - 1,
@@ -668,27 +685,29 @@ function getSideForClientPoint(clientX, clientY) {
   );
 
   _raycaster.setFromCamera(_mouseNdc, camera);
+  let hit = false;
 
-  // In Isometric Board mode, intersect directly with the flat sea plane y = 0!
   if (isBoardMode()) {
-    if (_raycaster.ray.intersectPlane(_waterPlane, _planeHit)) {
-      const rel = _planeHit.sub(player.position);
-      return rel.dot(player.getPortDir()) >= 0 ? 'port' : 'starboard';
-    }
+    hit = Boolean(_raycaster.ray.intersectPlane(_waterPlane, _planeHit));
   } else {
-    // Exact 3D intersection on the spherical ocean surface
     _planetSphere.radius = getPlanetRadius();
-    if (_raycaster.ray.intersectSphere(_planetSphere, _planeHit)) {
-      const rel = _planeHit.sub(player.position);
-      return rel.dot(player.getPortDir()) >= 0 ? 'port' : 'starboard';
+    hit = Boolean(_raycaster.ray.intersectSphere(_planetSphere, _planeHit));
+    if (!hit) {
+      _shipPlane.setFromNormalAndCoplanarPoint(player.up, player.position);
+      hit = Boolean(_raycaster.ray.intersectPlane(_shipPlane, _planeHit));
     }
+  }
 
-    // Fallback: ship's local tangent plane
-    _shipPlane.setFromNormalAndCoplanarPoint(player.up, player.position);
-    if (_raycaster.ray.intersectPlane(_shipPlane, _planeHit)) {
-      const rel = _planeHit.sub(player.position);
-      return rel.dot(player.getPortDir()) >= 0 ? 'port' : 'starboard';
-    }
+  const maxR = player.getCannonRange();
+  const minR = Math.min(8.5, maxR * 0.25);
+
+  if (hit) {
+    _relVec.copy(_planeHit).sub(player.position);
+    const side = _relVec.dot(player.getPortDir()) >= 0 ? 'port' : 'starboard';
+    const dist = worldSurfaceDistance(player.position, _planeHit);
+    const cancel = dist < 4.0;
+    const power = Math.max(0, Math.min(1, (dist - minR) / Math.max(1, maxR - minR)));
+    return { side, power, cancel };
   }
 
   // Screen-space fallback
@@ -698,7 +717,7 @@ function getSideForClientPoint(clientX, clientY) {
   const sy = _mouseNdc.y - _projOrigin.y;
   const px = _projPort.x - _projOrigin.x;
   const py = _projPort.y - _projOrigin.y;
-  return sx * px + sy * py >= 0 ? 'port' : 'starboard';
+  return { side: sx * px + sy * py >= 0 ? 'port' : 'starboard', power: 0.8, cancel: false };
 }
 
 renderer.domElement.addEventListener('mousedown', (e) => {
@@ -714,18 +733,34 @@ renderer.domElement.addEventListener('mousedown', (e) => {
   if (phase !== 'playing' || !player || !player.alive) return;
   sound.init();
   if (e.button === 0) {
-    const side = getSideForClientPoint(e.clientX, e.clientY);
-    mouseChargeSide = side;
-    player.hoveredSide = side;
-    startCharge(side);
+    mouseAim.active = true;
+    mouseAim.clientX = e.clientX;
+    mouseAim.clientY = e.clientY;
+    const aim = getAimForClientPoint(e.clientX, e.clientY);
+    mouseAim.side = aim.side;
+    mouseAim.power = aim.power;
+    mouseAim.cancel = aim.cancel;
+    player.hoveredSide = aim.side;
+  } else if (e.button === 2 && player.bomberMode) {
+    if (player.hasTimeBomb) {
+      combat.dropTimeBomb(player);
+    } else {
+      hud.showToast('⏱ CRACK A TIME BOMB SHELL FIRST!', '#94a3b8');
+    }
   }
 });
 
 window.addEventListener('mousemove', (e) => {
   if (!isOrbiting) {
     renderer.domElement.style.cursor = e.altKey ? 'grab' : 'default';
-    if (phase === 'playing' && player && player.alive && !mouseChargeSide) {
-      player.hoveredSide = getSideForClientPoint(e.clientX, e.clientY);
+    if (phase === 'playing' && player && player.alive && mouseAim.active) {
+      mouseAim.clientX = e.clientX;
+      mouseAim.clientY = e.clientY;
+      const aim = getAimForClientPoint(e.clientX, e.clientY);
+      mouseAim.side = aim.side;
+      mouseAim.power = aim.power;
+      mouseAim.cancel = aim.cancel;
+      player.hoveredSide = aim.side;
     }
     return;
   }
@@ -743,10 +778,12 @@ window.addEventListener('mouseup', (e) => {
     isOrbiting = false;
     renderer.domElement.style.cursor = 'default';
   }
-  if (e.button === 0 && mouseChargeSide) {
-    const side = mouseChargeSide;
-    mouseChargeSide = null;
-    releaseCharge(side);
+  if (e.button === 0 && mouseAim.active) {
+    const aim = getAimForClientPoint(e.clientX, e.clientY);
+    mouseAim.active = false;
+    if (phase === 'playing' && player && player.alive && !aim.cancel && player.canFire(aim.side)) {
+      combat.fireBroadside(player, aim.side, aim.power);
+    }
   }
 });
 
@@ -841,17 +878,24 @@ debugCloseBtn.addEventListener('click', toggleDebugPanel);
 
 const debugSliderKeys = [
   'worldScale',
+  'waterPatternScale',
   'enemyCount',
+  'enemyBaseHp',
+  'enemyHpPerWave',
   'shipSpeed',
   'enemySpeed',
   'octopusDelay',
   'turnRate',
   'ballSpeed',
+  'enemyBallSpeed',
+  'turtleCount',
+  'turtleSpeed',
   'cannonRange',
   'reloadTime',
   'blastRadius',
   'bomberBlastRadius',
   'bomberFuse',
+  'bomberSpreadSpeed',
   'damage',
   'chargeSpeed',
 ];
@@ -875,9 +919,23 @@ function applyWorldScaleLive() {
   }
 }
 
+function applyTurtleCountLive() {
+  if (!coverManager.active || !isBoardMode()) return;
+  const near = player ? player.position : new THREE.Vector3(0, 0, 12);
+  coverManager.setTurtleCount(BASE_SHIP_STATS.turtleCount, findSafeSpawnDir, near);
+}
+
 function formatDebugVal(key, val) {
   if (Number.isInteger(val) && key !== 'worldScale') return String(val);
-  if (key === 'worldScale' || key === 'turnRate' || key === 'chargeSpeed') return val.toFixed(2);
+  if (
+    key === 'worldScale' ||
+    key === 'waterPatternScale' ||
+    key === 'turnRate' ||
+    key === 'chargeSpeed' ||
+    key === 'bomberSpreadSpeed'
+  ) {
+    return val.toFixed(2);
+  }
   return val.toFixed(1);
 }
 
@@ -901,6 +959,8 @@ function syncDebugInputs() {
   if (rainCheck) rainCheck.checked = Boolean(BASE_SHIP_STATS.rainEnabled);
   const godCheck = document.getElementById('dbg-godMode');
   if (godCheck) godCheck.checked = Boolean(BASE_SHIP_STATS.godMode);
+  const gridCheck = document.getElementById('dbg-debugBlastGrid');
+  if (gridCheck) gridCheck.checked = Boolean(BASE_SHIP_STATS.debugBlastGrid);
   for (const key of enemyToggleKeys) {
     const el = document.getElementById(`dbg-${key}`);
     if (el) el.checked = Boolean(BASE_SHIP_STATS[key]);
@@ -920,6 +980,22 @@ for (const key of debugSliderKeys) {
       applyWorldScaleLive();
     } else if (key === 'enemyCount' && phase === 'playing') {
       setEnemyCountLive(Math.round(val));
+    } else if ((key === 'enemyBaseHp' || key === 'enemyHpPerWave') && phase === 'playing') {
+      const targetMaxHp = Math.max(
+        1,
+        BASE_SHIP_STATS.enemyBaseHp + (wave - 1) * BASE_SHIP_STATS.enemyHpPerWave
+      );
+      for (const s of ships) {
+        if (s.alive && s.team === 'yellow') {
+          const ratio = s.maxHp > 0 ? s.hp / s.maxHp : 1;
+          s.maxHp = targetMaxHp;
+          s.hp = Math.max(1, targetMaxHp * ratio);
+          s._updateHealthBar();
+          s._updateEnergyRing?.();
+        }
+      }
+    } else if (key === 'turtleCount') {
+      applyTurtleCountLive();
     } else if (
       (key === 'cannonRange' || key === 'blastRadius' || key === 'bomberBlastRadius') &&
       player &&
@@ -936,6 +1012,10 @@ document.getElementById('dbg-rainEnabled')?.addEventListener('change', (e) => {
 
 document.getElementById('dbg-godMode')?.addEventListener('change', (e) => {
   BASE_SHIP_STATS.godMode = e.target.checked;
+});
+
+document.getElementById('dbg-debugBlastGrid')?.addEventListener('change', (e) => {
+  BASE_SHIP_STATS.debugBlastGrid = e.target.checked;
 });
 
 function applyEnemyToggleLive(key, enabled) {
@@ -985,6 +1065,7 @@ document.getElementById('dbg-save')?.addEventListener('click', () => {
 document.getElementById('dbg-heal')?.addEventListener('click', () => {
   if (player && player.alive) {
     player.hp = player.maxHp;
+    player._updateEnergyRing?.();
     hud.showToast('✚ HULL RESTORED', '#8edbd6');
   }
 });
@@ -998,6 +1079,7 @@ document.getElementById('dbg-reset')?.addEventListener('click', () => {
   }
   syncDebugInputs();
   applyWorldScaleLive();
+  applyTurtleCountLive();
   if (phase === 'playing') {
     for (const key of enemyToggleKeys) {
       applyEnemyToggleLive(key, BASE_SHIP_STATS[key]);
@@ -1041,11 +1123,24 @@ function updatePlayerControls(dt) {
       }
       if (side === 'port') player.portAimPower = c.value;
       else player.starboardAimPower = c.value;
-    } else {
-      if (side === 'port') player.portAimPower = 1.0;
-      else player.starboardAimPower = 1.0;
     }
   }
+
+  // Recompute live mouse aim every frame so trajectory tracks the cursor as the ship sails & turns!
+  if (mouseAim.active) {
+    const aim = getAimForClientPoint(mouseAim.clientX, mouseAim.clientY);
+    mouseAim.side = aim.side;
+    mouseAim.power = aim.power;
+    mouseAim.cancel = aim.cancel;
+    if (aim.side === 'port') player.portAimPower = aim.power;
+    else player.starboardAimPower = aim.power;
+  }
+
+  player.aimState.port = Boolean(chargeState.port.active || (mouseAim.active && mouseAim.side === 'port'));
+  player.aimState.starboard = Boolean(
+    chargeState.starboard.active || (mouseAim.active && mouseAim.side === 'starboard')
+  );
+  player.aimState.cancel = Boolean(mouseAim.active && mouseAim.cancel);
 }
 
 function animate(now) {
@@ -1077,7 +1172,7 @@ function animate(now) {
       ship.update(dt, elapsed, ships);
     }
 
-    coverManager.resolveShipCollisions(ships);
+    coverManager.resolveShipCollisions(ships, dt);
 
     for (let i = ships.length - 1; i >= 0; i--) {
       if (ships[i].sinking && ships[i].sinkTimer > 3.2) {
@@ -1107,10 +1202,25 @@ function animate(now) {
       }
       // Pass current screen-up compass north into minimap
       const radarNorth = camRefFwd.clone().applyAxisAngle(camUp, cameraYaw);
+      const hudCharge = {
+        port: {
+          active: chargeState.port.active || (mouseAim.active && mouseAim.side === 'port' && !mouseAim.cancel),
+          value: mouseAim.active && mouseAim.side === 'port' ? mouseAim.power : chargeState.port.value,
+        },
+        starboard: {
+          active:
+            chargeState.starboard.active ||
+            (mouseAim.active && mouseAim.side === 'starboard' && !mouseAim.cancel),
+          value:
+            mouseAim.active && mouseAim.side === 'starboard'
+              ? mouseAim.power
+              : chargeState.starboard.value,
+        },
+      };
       hud.update(player, ships, itemManager.items, {
         sunkCount,
         wave,
-        charge: chargeState,
+        charge: hudCharge,
         radarNorth,
         monsters,
         cover: coverManager,

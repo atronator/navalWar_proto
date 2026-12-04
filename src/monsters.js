@@ -13,6 +13,7 @@ import {
   advanceWorldPose,
   offsetSurfacePoint,
   rotateAroundUp,
+  computeBlastFalloff,
 } from './planet.js';
 import { toonMat, addInkEdges } from './toon.js';
 import { sound } from './audio.js';
@@ -1288,7 +1289,7 @@ export class MonsterManager {
       if (!s.alive) continue;
       const dist = worldSurfaceDistance(s.position, bf.position);
       if (dist <= bf.blastRadius + s.radius) {
-        const falloff = Math.max(0.4, 1 - (dist / (bf.blastRadius + s.radius)) * 0.6);
+        const falloff = computeBlastFalloff(dist, bf.blastRadius, s.radius);
         const sunk = s.takeDamage(bf.blastDamage * falloff);
         if (sunk) {
           combat.notifyExternalShipSink(s, fromPlayer ? ships.find((x) => x.isPlayer) : null);
@@ -1315,12 +1316,20 @@ export class MonsterManager {
 
     const t1 = arbitraryTangent(octo.up);
     const t2 = new THREE.Vector3().crossVectors(octo.up, t1).normalize();
-    const upgradePool = ['cannonCount', 'shipSpeed', 'fireRate', 'ballSpeed', 'blastRadius', 'cannonRange'];
-    const lootTypes = [
-      'waveBomb',
-      upgradePool[Math.floor(Math.random() * upgradePool.length)],
-      upgradePool[Math.floor(Math.random() * upgradePool.length)],
-    ];
+    const upgradePool = this.itemManager.bomberArenaMode
+      ? ['bomberFire', 'bomberCount', 'timeBomb']
+      : ['cannonCount', 'shipSpeed', 'fireRate', 'ballSpeed', 'blastRadius', 'cannonRange'];
+    const lootTypes = this.itemManager.bomberArenaMode
+      ? [
+          'bomberFire',
+          'bomberCount',
+          upgradePool[Math.floor(Math.random() * upgradePool.length)],
+        ]
+      : [
+          'waveBomb',
+          upgradePool[Math.floor(Math.random() * upgradePool.length)],
+          upgradePool[Math.floor(Math.random() * upgradePool.length)],
+        ];
 
     const dropPos = new THREE.Vector3();
     lootTypes.forEach((itemId, i) => {

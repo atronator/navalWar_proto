@@ -88,6 +88,11 @@
             <span class="dbg-val" id="val-worldScale">1.00</span>
           </label>
           <label class="dbg-row">
+            <span>Water Pattern</span>
+            <input type="range" id="dbg-waterPatternScale" min="0.35" max="2.5" step="0.05" value="1.0" />
+            <span class="dbg-val" id="val-waterPatternScale">1.00</span>
+          </label>
+          <label class="dbg-row">
             <span>Ship Speed</span>
             <input type="range" id="dbg-shipSpeed" min="2" max="20" step="0.2" value="7.2" />
             <span class="dbg-val" id="val-shipSpeed">7.2</span>
@@ -98,7 +103,7 @@
             <span class="dbg-val" id="val-turnRate">0.72</span>
           </label>
           <label class="dbg-row">
-            <span>Cannon Speed</span>
+            <span>Cannon Speed (You)</span>
             <input type="range" id="dbg-ballSpeed" min="8" max="45" step="0.5" value="21.0" />
             <span class="dbg-val" id="val-ballSpeed">21.0</span>
           </label>
@@ -129,13 +134,18 @@
           </label>
           <label class="dbg-row">
             <span>Bomber Blast</span>
-            <input type="range" id="dbg-bomberBlastRadius" min="8" max="34" step="0.5" value="16.5" />
-            <span class="dbg-val" id="val-bomberBlastRadius">16.5</span>
+            <input type="range" id="dbg-bomberBlastRadius" min="4" max="24" step="0.5" value="7.0" />
+            <span class="dbg-val" id="val-bomberBlastRadius">7.0</span>
           </label>
           <label class="dbg-row">
             <span>Bomb Fuse (s)</span>
             <input type="range" id="dbg-bomberFuse" min="0" max="3.0" step="0.1" value="0.0" />
             <span class="dbg-val" id="val-bomberFuse">0.0</span>
+          </label>
+          <label class="dbg-row">
+            <span>Flame Spread</span>
+            <input type="range" id="dbg-bomberSpreadSpeed" min="0.25" max="3.0" step="0.05" value="1.0" />
+            <span class="dbg-val" id="val-bomberSpreadSpeed">1.00</span>
           </label>
           <label class="dbg-check">
             <input type="checkbox" id="dbg-rainEnabled" checked />
@@ -144,6 +154,10 @@
           <label class="dbg-check">
             <input type="checkbox" id="dbg-godMode" />
             <span>Invincible Flagship</span>
+          </label>
+          <label class="dbg-check">
+            <input type="checkbox" id="dbg-debugBlastGrid" />
+            <span>Blast Debug Grid</span>
           </label>
         </div>
 
@@ -154,14 +168,40 @@
             <span class="dbg-val" id="val-enemyCount">7</span>
           </label>
           <label class="dbg-row">
+            <span>Enemy HP</span>
+            <input type="range" id="dbg-enemyBaseHp" min="15" max="250" step="5" value="75" />
+            <span class="dbg-val" id="val-enemyBaseHp">75</span>
+          </label>
+          <label class="dbg-row">
+            <span>HP / Wave</span>
+            <input type="range" id="dbg-enemyHpPerWave" min="0" max="60" step="5" value="15" />
+            <span class="dbg-val" id="val-enemyHpPerWave">15</span>
+          </label>
+          <label class="dbg-row">
             <span>Enemy Speed</span>
             <input type="range" id="dbg-enemySpeed" min="1" max="20" step="0.2" value="7.2" />
             <span class="dbg-val" id="val-enemySpeed">7.2</span>
           </label>
           <label class="dbg-row">
+            <span>Enemy Cannon</span>
+            <input type="range" id="dbg-enemyBallSpeed" min="8" max="45" step="0.5" value="21.0" />
+            <span class="dbg-val" id="val-enemyBallSpeed">21.0</span>
+          </label>
+          <label class="dbg-row">
             <span>Octo Delay (s)</span>
             <input type="range" id="dbg-octopusDelay" min="0.5" max="4.0" step="0.1" value="2.0" />
             <span class="dbg-val" id="val-octopusDelay">2.0</span>
+          </label>
+          <div class="dbg-section-title">SEA TURTLES (BOMBER SEA)</div>
+          <label class="dbg-row">
+            <span>Turtles</span>
+            <input type="range" id="dbg-turtleCount" min="0" max="12" step="1" value="5" />
+            <span class="dbg-val" id="val-turtleCount">5</span>
+          </label>
+          <label class="dbg-row">
+            <span>Turtle Speed</span>
+            <input type="range" id="dbg-turtleSpeed" min="0" max="10" step="0.1" value="2.2" />
+            <span class="dbg-val" id="val-turtleSpeed">2.2</span>
           </label>
           <div class="dbg-section-title">ENEMY TYPES</div>
           <div class="dbg-enemy-grid">
@@ -200,35 +240,50 @@
         <div class="hud-card stats-panel">
           <div class="stats-title">SHIP UPGRADES</div>
           <div class="stat-grid" id="stat-grid">
-            <div class="stat-row" data-stat="shipSpeed">
+            <div class="stat-row classic-stat" data-stat="shipSpeed">
               <span class="stat-dot" style="background:#38bdf8"></span>
               <span class="stat-name">Ship Speed</span>
               <span class="stat-lvl" id="lvl-shipSpeed">Lv.1</span>
             </div>
-            <div class="stat-row" data-stat="fireRate">
+            <div class="stat-row classic-stat" data-stat="fireRate">
               <span class="stat-dot" style="background:#facc15"></span>
               <span class="stat-name">Reload Speed</span>
               <span class="stat-lvl" id="lvl-fireRate">Lv.1</span>
             </div>
-            <div class="stat-row" data-stat="ballSpeed">
+            <div class="stat-row classic-stat" data-stat="ballSpeed">
               <span class="stat-dot" style="background:#fb923c"></span>
               <span class="stat-name">Ball Speed</span>
               <span class="stat-lvl" id="lvl-ballSpeed">Lv.1</span>
             </div>
-            <div class="stat-row" data-stat="cannonCount">
+            <div class="stat-row classic-stat" data-stat="cannonCount">
               <span class="stat-dot" style="background:#f87171"></span>
               <span class="stat-name">Cannons / Side</span>
               <span class="stat-lvl" id="lvl-cannonCount">2</span>
             </div>
-            <div class="stat-row" data-stat="blastRadius">
+            <div class="stat-row classic-stat" data-stat="blastRadius">
               <span class="stat-dot" style="background:#c084fc"></span>
               <span class="stat-name">Ocean Blast</span>
               <span class="stat-lvl" id="lvl-blastRadius">Lv.1</span>
             </div>
-            <div class="stat-row" data-stat="cannonRange">
+            <div class="stat-row classic-stat" data-stat="cannonRange">
               <span class="stat-dot" style="background:#4ade80"></span>
               <span class="stat-name">Cannon Range</span>
               <span class="stat-lvl" id="lvl-cannonRange">Lv.1</span>
+            </div>
+            <div class="stat-row bomber-stat hidden" data-stat="bomberFire">
+              <span class="stat-dot" style="background:#fb923c"></span>
+              <span class="stat-name">Blast Units</span>
+              <span class="stat-lvl" id="lvl-bomberFire">1 u</span>
+            </div>
+            <div class="stat-row bomber-stat hidden" data-stat="bomberCount">
+              <span class="stat-dot" style="background:#facc15"></span>
+              <span class="stat-name">Active Cannons</span>
+              <span class="stat-lvl" id="lvl-bomberCount">1</span>
+            </div>
+            <div class="stat-row bomber-stat hidden" data-stat="timeBomb">
+              <span class="stat-dot" style="background:#38bdf8"></span>
+              <span class="stat-name">Time Bomb</span>
+              <span class="stat-lvl" id="lvl-timeBomb">LOCKED</span>
             </div>
           </div>
         </div>

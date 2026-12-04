@@ -66,6 +66,7 @@ const WATER_PARS = /* glsl */ `
 
   uniform float uTime;
   uniform float uRainEnabled;
+  uniform float uPatternScale;
   uniform vec3 uDeepColor;
   uniform vec3 uMidColor;
   uniform vec3 uShallowColor;
@@ -199,8 +200,9 @@ const WATER_SURFACE = /* glsl */ `
   wGrad -= wN * dot(wGrad, wN);
   float wCrest = smoothstep(0.55, 1.25, wH0);
 
-  float wN1 = wNoise3(wP * 0.04 + vec3(uTime * 0.02, 0.0, -uTime * 0.016));
-  float wN2 = wNoise3(wP * 0.1 + vec3(-uTime * 0.04, uTime * 0.03, uTime * 0.05));
+  float wNoiseScale = 1.0 / max(0.2, uPatternScale);
+  float wN1 = wNoise3(wP * (0.04 * wNoiseScale) + vec3(uTime * 0.02, 0.0, -uTime * 0.016));
+  float wN2 = wNoise3(wP * (0.1 * wNoiseScale) + vec3(-uTime * 0.04, uTime * 0.03, uTime * 0.05));
 
   // ---- Distance to the nearest shoreline ----
   #ifdef WATER_SPHERE
@@ -231,17 +233,18 @@ const WATER_SURFACE = /* glsl */ `
 
   // ---- Voronoi foam web: bright crest core over a soft caustic halo ----
   float wWebTime = uTime;
+  float wPatFreq = 0.095 * wNoiseScale;
   vec2 wDrift = vec2(wWebTime * 0.032, -wWebTime * 0.022);
   #ifdef WATER_SPHERE
     float wEdge =
-      wVoronoiEdge((wP.yz + wGrad.yz * 1.4) * 0.095 + wDrift, wWebTime) * wTri.x +
-      wVoronoiEdge((wP.xz + wGrad.xz * 1.4) * 0.095 + wDrift, wWebTime) * wTri.y +
-      wVoronoiEdge((wP.xy + wGrad.xy * 1.4) * 0.095 + wDrift, wWebTime) * wTri.z;
+      wVoronoiEdge((wP.yz + wGrad.yz * 1.4) * wPatFreq + wDrift, wWebTime) * wTri.x +
+      wVoronoiEdge((wP.xz + wGrad.xz * 1.4) * wPatFreq + wDrift, wWebTime) * wTri.y +
+      wVoronoiEdge((wP.xy + wGrad.xy * 1.4) * wPatFreq + wDrift, wWebTime) * wTri.z;
   #else
     vec2 wWarp = vec2(wN1 - 0.5, wN2 - 0.5) * 4.2 + wGrad.xz * 1.4;
-    float wEdge = wVoronoiEdge((wXZ + wWarp) * 0.095 + wDrift, wWebTime);
+    float wEdge = wVoronoiEdge((wXZ + wWarp) * wPatFreq + wDrift, wWebTime);
   #endif
-  float wThick = wNoise3(wP * 0.08 + vec3(uTime * 0.08, 0.0, uTime * 0.05));
+  float wThick = wNoise3(wP * (0.08 * wNoiseScale) + vec3(uTime * 0.08, 0.0, uTime * 0.05));
   float wThresh = mix(0.018, 0.064, smoothstep(0.32, 0.82, wThick));
   float wAA = fwidth(wEdge) * 0.9;
   float wWebCore = 1.0 - smoothstep(wThresh * 0.55 - wAA, wThresh + wAA, wEdge);

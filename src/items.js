@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { ISLANDS, ITEM_LIST, ITEM_TYPES } from './config.js';
+import { BOMBER_ITEM_LIST, ISLANDS, ITEM_LIST, ITEM_TYPES } from './config.js';
 import {
   getBoardHalfSize,
   getPlanetRadius,
@@ -13,6 +13,9 @@ import { toonMat, addInkEdges } from './toon.js';
 
 const BUOY_BASE_GEO = new THREE.SphereGeometry(1.05, 10, 8);
 const BUOY_TOP_GEO = new THREE.ConeGeometry(0.78, 1.15, 8);
+const SHELL_GEO = new THREE.DodecahedronGeometry(1.78, 0);
+const SHELL_BAND_GEO = new THREE.TorusGeometry(1.42, 0.16, 6, 10);
+SHELL_BAND_GEO.rotateX(Math.PI / 2);
 const RING_GEO = new THREE.RingGeometry(1.65, 2.05, 24);
 RING_GEO.rotateX(-Math.PI / 2);
 
@@ -54,10 +57,21 @@ export class ItemManager {
     this.items = [];
     this.spawnTimer = 1.5;
     this.maxAmbientItems = 14;
+    this.bomberArenaMode = false;
+    this.maxBomberItems = 2;
+    this.bomberRespawnTimer = 4.5;
+    this.findSafeSpawnPoint = null;
+  }
+
+  setBomberArenaMode(enabled) {
+    this.bomberArenaMode = Boolean(enabled);
   }
 
   pickRandomType(allowRepair = true) {
-    const pool = allowRepair ? ITEM_LIST : ITEM_LIST.filter((t) => t.id !== 'repair');
+    const basePool = this.bomberArenaMode ? BOMBER_ITEM_LIST : ITEM_LIST;
+    const pool = allowRepair || this.bomberArenaMode
+      ? basePool
+      : basePool.filter((t) => t.id !== 'repair');
     const total = pool.reduce((sum, t) => sum + t.weight, 0);
     let r = Math.random() * total;
     for (const def of pool) {
@@ -68,11 +82,11 @@ export class ItemManager {
   }
 
   // Backward-compatible alias used by sphere callers
-  spawnAtDir(dirOrPos, typeId = null) {
-    return this.spawnAtPoint(dirOrPos, typeId);
+  spawnAtDir(dirOrPos, typeId = null, wrapped = false) {
+    return this.spawnAtPoint(dirOrPos, typeId, wrapped);
   }
 
-  spawnAtPoint(posOrDir, typeId = null) {
+  spawnAtPoint(posOrDir, typeId = null, wrapped = false) {
     const board = isBoardMode();
     const def = typeId ? ITEM_TYPES[typeId] : this.pickRandomType(true);
     const group = new THREE.Group();
@@ -107,7 +121,33 @@ export class ItemManager {
     const sprite = new THREE.Sprite(getIconSpriteMaterial(def));
     sprite.scale.set(2.4, 2.4, 1);
     sprite.position.set(0, 3.3, 0);
+    sprite.visible = !wrapped;
     group.add(sprite);
+
+    let shellGroup = null;
+    if (wrapped) {
+      shellGroup = new THREE.Group();
+      const shellMat = toonMat(0x5f6b6e, 'stone');
+      const shell = new THREE.Mesh(SHELL_GEO, shellMat);
+      shell.scale.set(1.05, 0.92, 1.05);
+      shell.position.y = 0.95;
+      shell.castShadow = true;
+      shell.receiveShadow = true;
+      addInkEdges(shell, 26);
+      shellGroup.add(shell);
+
+      // Subtle glowing seam hint peeking from the armored shell
+      const seamMat = new THREE.MeshBasicMaterial({
+        color: def.hex,
+        transparent: true,
+        opacity: 0.78,
+      });
+      const seam = new THREE.Mesh(SHELL_BAND_GEO, seamMat);
+      seam.position.y = 1.05;
+      shellGroup.add(seam);
+
+      group.add(shellGroup);
+    }
 
     let pos;
     let dir;
@@ -128,18 +168,87 @@ export class ItemManager {
     }
 
     this.scene.add(group);
-    this.items.push({
+    const item = {
       def,
       mesh: group,
       ring,
+      sprite,
+      shellGroup,
+      wrapped: Boolean(wrapped),
+      shellRadius: wrapped ? 1.95 : 0,
       pos,
       dir,
       age: 0,
       phase: Math.random() * Math.PI * 2,
-    });
+    };
+    this.items.push(item);
+    return item;
+  }
+
+  /**
+   * Crack open a protected shell when hit by a cannon/bomb explosion,
+   * revealing the blast-proof upgrade buoy inside.
+   */
+  crackShell(it) {
+    if (!it || !it.wrapped) return false;
+    it.wrapped = false;
+    it.shellRadius = 0;
+    it.age = 0;
+    if (it.shellGroup) {
+      it.mesh.remove(it.shellGroup);
+      it.shellGroup = null;
+    }
+    if (it.sprite) {
+      it.sprite.visible = true;
+    }
+    sound.playHit();
+    return true;
+  }
+
+  _pickBomberItemId(ships = []) {
+    const player = ships.find((s) => s.isPlayer);
+    const hasTimeBomb = Boolean(player && player.hasTimeBomb);
+    const timeBombOnBoard = this.items.some((it) => it.def.id === 'timeBomb');
+    if (!hasTimeBomb && !timeBombOnBoard && Math.random() < 0.45) {
+      return 'timeBomb';
+    }
+    return Math.random() < 0.55 ? 'bomberFire' : 'bomberCount';
+  }
+
+  _spawnOneNeutralShell(playerPos, itemId) {
+    if (!this.findSafeSpawnPoint) return null;
+    let pt = null;
+    for (let attempt = 0; attempt < 25; attempt++) {
+      const candidate = this.findSafeSpawnPoint(playerPos, 15, 50);
+      const tooCloseToItem = this.items.some(
+        (existing) => worldSurfaceDistance(existing.pos, candidate) < 12.0
+      );
+      if (!tooCloseToItem) {
+        pt = candidate;
+        break;
+      }
+    }
+    if (!pt) pt = this.findSafeSpawnPoint(playerPos, 15, 50);
+    return this.spawnAtPoint(pt, itemId, true);
+  }
+
+  /**
+   * Populate Bomber Sea with 2 neutral shelled items on the board (no free initial open items!).
+   */
+  spawnNeutralShelledItems(findSafeSpawnPoint, playerPos) {
+    this.bomberArenaMode = true;
+    this.findSafeSpawnPoint = findSafeSpawnPoint;
+    this.bomberRespawnTimer = 4.5;
+
+    const initialPool = ['bomberFire', Math.random() < 0.5 ? 'bomberCount' : 'timeBomb'];
+    for (const itemId of initialPool) {
+      this._spawnOneNeutralShell(playerPos, itemId);
+    }
   }
 
   spawnAmbient() {
+    if (this.bomberArenaMode) return;
+
     if (isBoardMode()) {
       const B = getBoardHalfSize() - 7;
       for (let attempt = 0; attempt < 25; attempt++) {
@@ -174,11 +283,21 @@ export class ItemManager {
     const R = getPlanetRadius();
     const board = isBoardMode();
 
-    this.spawnTimer -= dt;
-    if (this.spawnTimer <= 0) {
-      this.spawnTimer = 4.5;
-      if (this.items.length < this.maxAmbientItems) {
-        this.spawnAmbient();
+    if (!this.bomberArenaMode) {
+      this.spawnTimer -= dt;
+      if (this.spawnTimer <= 0) {
+        this.spawnTimer = 4.5;
+        if (this.items.length < this.maxAmbientItems) {
+          this.spawnAmbient();
+        }
+      }
+    } else if (this.items.length < this.maxBomberItems && this.findSafeSpawnPoint) {
+      this.bomberRespawnTimer -= dt;
+      if (this.bomberRespawnTimer <= 0) {
+        this.bomberRespawnTimer = 4.0 + Math.random() * 2.0;
+        const player = ships.find((s) => s.isPlayer);
+        const itemId = this._pickBomberItemId(ships);
+        this._spawnOneNeutralShell(player ? player.position : null, itemId);
       }
     }
 
@@ -186,7 +305,7 @@ export class ItemManager {
       const it = this.items[i];
       it.age += dt;
 
-      const bob = Math.sin(time * 2.6 + it.phase) * 0.24;
+      const bob = it.wrapped ? Math.sin(time * 1.4 + it.phase) * 0.06 : Math.sin(time * 2.6 + it.phase) * 0.24;
       if (board) {
         it.mesh.position.set(it.pos.x, bob, it.pos.z);
       } else {
@@ -199,20 +318,26 @@ export class ItemManager {
       it.ring.scale.setScalar(pulse);
 
       let collected = false;
-      for (const ship of ships) {
-        if (!ship.alive) continue;
-        if (worldSurfaceDistance(ship.position, it.pos) <= ship.radius + 2.3) {
-          const applied = ship.applyUpgrade(it.def.id);
-          if (ship.isPlayer) {
-            sound.playPickup();
-            this.onPlayerPickup?.(it.def, applied);
+      if (!it.wrapped) {
+        for (const ship of ships) {
+          if (!ship.alive) continue;
+          if (worldSurfaceDistance(ship.position, it.pos) <= ship.radius + 2.3) {
+            const applied = ship.applyUpgrade(it.def.id);
+            if (ship.isPlayer) {
+              sound.playPickup();
+              this.onPlayerPickup?.(it.def, applied);
+            }
+            collected = true;
+            break;
           }
-          collected = true;
-          break;
         }
       }
 
-      if (collected || it.age > 85) {
+      const expired = !it.wrapped && !this.bomberArenaMode && it.age > 85;
+      if (collected || expired) {
+        if (collected && this.bomberArenaMode && this.items.length >= this.maxBomberItems) {
+          this.bomberRespawnTimer = 4.0 + Math.random() * 2.0;
+        }
         this.scene.remove(it.mesh);
         it.ring.material.dispose();
         this.items.splice(i, 1);
@@ -227,5 +352,8 @@ export class ItemManager {
     }
     this.items = [];
     this.spawnTimer = 1.5;
+    this.bomberArenaMode = false;
+    this.bomberRespawnTimer = 4.5;
+    this.findSafeSpawnPoint = null;
   }
 }

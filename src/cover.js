@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { ISLANDS } from './config.js';
+import { BASE_SHIP_STATS, ISLANDS } from './config.js';
 import {
   getBoardHalfSize,
   getPlanetRadius,
@@ -9,6 +9,7 @@ import {
   setSurfaceQuaternion,
   arbitraryTangent,
   advanceWorldPose,
+  deflectForwardFromNormal,
   rotateAroundUp,
 } from './planet.js';
 import { toonMat, addInkEdges } from './toon.js';
@@ -52,7 +53,8 @@ class ColossalSeaTurtle {
     this.up = up;
     this.forward = forward;
     this.driftTurn = (Math.random() - 0.5) * 0.04;
-    this.speed = 2.2 + Math.random() * 0.4;
+    // Per-turtle variation on top of the live-tunable BASE_SHIP_STATS.turtleSpeed
+    this.speedJitter = Math.random() * 0.4;
     this.radius = 4.6;
     this.phase = Math.random() * Math.PI * 2;
     this.surfaceQuat = new THREE.Quaternion();
@@ -259,7 +261,9 @@ class ColossalSeaTurtle {
     }
 
     rotateAroundUp(this.forward, this.up, turn * dt);
-    advanceWorldPose(this.position, this.up, this.forward, this.speed * dt, 7.5, true);
+    const baseSpeed = BASE_SHIP_STATS.turtleSpeed;
+    const speed = baseSpeed > 0 ? baseSpeed + this.speedJitter : 0;
+    advanceWorldPose(this.position, this.up, this.forward, speed * dt, 7.5, true);
 
     for (const f of this.flippers) {
       const stroke = Math.sin(time * 1.8 + this.phase + (f.front ? 0 : 1.4));
@@ -546,11 +550,7 @@ export class CoverManager {
         this.pillars.push(new SeaStackPillar(this.scene, pc));
       }
 
-      // 5 Colossal Stone-Shelled Sea Turtles swimming slowly across the board!
-      for (let i = 0; i < 5; i++) {
-        const pt = findSafeSpawnPoint(playerPos, 15, 48);
-        this.turtles.push(new ColossalSeaTurtle(this.scene, pt, i % 2 === 0));
-      }
+      this.setTurtleCount(BASE_SHIP_STATS.turtleCount, findSafeSpawnPoint, playerPos);
 
       // 7 Drifting & Fixed Icebergs (1-blast destructible soft cover!)
       for (let i = 0; i < 7; i++) {
@@ -570,6 +570,18 @@ export class CoverManager {
     }
   }
 
+  // Grows or shrinks the turtle herd; half of the newcomers carry destructible shell-stones
+  setTurtleCount(target, findSafeSpawnPoint, playerPos) {
+    const count = Math.max(0, Math.round(target));
+    while (this.turtles.length > count) {
+      this.turtles.pop().dispose();
+    }
+    while (this.turtles.length < count) {
+      const pt = findSafeSpawnPoint(playerPos, 15, 48);
+      this.turtles.push(new ColossalSeaTurtle(this.scene, pt, this.turtles.length % 2 === 0));
+    }
+  }
+
   syncToPlanetRadius() {
     const curB = getBoardHalfSize();
     const ratio = this.lastBoardHalf > 1 ? curB / this.lastBoardHalf : 1;
@@ -579,7 +591,7 @@ export class CoverManager {
     for (const p of this.pillars) p.syncWorldScale(ratio);
   }
 
-  resolveShipCollisions(ships) {
+  resolveShipCollisions(ships, dt = 0.016) {
     if (!this.active) return;
 
     const pushOut = (ship, obsPos, obsRadius) => {
@@ -601,9 +613,23 @@ export class CoverManager {
               .addScaledVector(away, Math.sin(theta))
               .normalize();
             ship.position.copy(ship.up).multiplyScalar(R);
-            ship.forward.addScaledVector(ship.up, -ship.forward.dot(ship.up)).normalize();
           }
-          ship.speed *= 0.85;
+          deflectForwardFromNormal(
+            ship.forward,
+            ship.up,
+            away,
+            ship.turnInput,
+            dt,
+            ship.getTurnRate() * 1.5
+          );
+          setSurfaceQuaternion(ship.up, ship.forward, ship.surfaceQuat);
+          ship.mesh.position.x = ship.position.x;
+          ship.mesh.position.z = ship.position.z;
+          ship.mesh.quaternion.copy(ship.surfaceQuat);
+          if (ship.aimGuides) {
+            ship.aimGuides.position.copy(ship.position);
+            ship.aimGuides.quaternion.copy(ship.surfaceQuat);
+          }
         }
       }
     };
@@ -615,6 +641,11 @@ export class CoverManager {
         if (ice.alive) pushOut(ship, ice.position, ice.radius);
       }
       for (const p of this.pillars) pushOut(ship, p.position, p.radius);
+      if (this.itemManager) {
+        for (const it of this.itemManager.items) {
+          if (it.wrapped) pushOut(ship, it.pos, it.shellRadius);
+        }
+      }
     }
   }
 
@@ -679,6 +710,14 @@ export class CoverManager {
 
       for (const p of this.pillars) {
         addBlocker(p.position, p.radius, null);
+      }
+
+      if (this.itemManager) {
+        for (const it of this.itemManager.items) {
+          if (it.wrapped) {
+            addBlocker(it.pos, it.shellRadius, () => this.itemManager.crackShell(it));
+          }
+        }
       }
     }
 
@@ -767,7 +806,7 @@ export class CoverManager {
     return { hit: false, blockedByCover: true, dist };
   }
 
-  updateBlastWebGeometries(centerPos, shadowData, fanGeo, webLineGeo, lift = 0.25) {
+  updateBlastWebGeometries(centerPos, shadowData, fanGeo, webLineGeo, lift = 0.25, showGrid = true) {
     const board = isBoardMode();
     const R = getPlanetRadius();
     const rSurf = R + lift;
@@ -796,6 +835,8 @@ export class CoverManager {
     };
 
     const fanArr = fanGeo.attributes.position.array;
+    const uvAttr = fanGeo.attributes.uv || null;
+    const uvArr = uvAttr ? uvAttr.array : null;
     const centerPt = surfacePoint(0, 0, new THREE.Vector3());
     const pA = new THREE.Vector3();
     const pB = new THREE.Vector3();
@@ -817,8 +858,21 @@ export class CoverManager {
       fanArr[base + 6] = pB.x;
       fanArr[base + 7] = pB.y;
       fanArr[base + 8] = pB.z;
+
+      if (uvArr) {
+        const uvBase = i * 6;
+        uvArr[uvBase] = 0;
+        uvArr[uvBase + 1] = 0;
+        uvArr[uvBase + 2] = Math.cos(a0) * reaches[i];
+        uvArr[uvBase + 3] = Math.sin(a0) * reaches[i];
+        uvArr[uvBase + 4] = Math.cos(a1) * reaches[next];
+        uvArr[uvBase + 5] = Math.sin(a1) * reaches[next];
+      }
     }
     fanGeo.attributes.position.needsUpdate = true;
+    if (uvAttr) uvAttr.needsUpdate = true;
+
+    if (!webLineGeo) return;
 
     const lineArr = webLineGeo.attributes.position.array;
     let cursor = 0;
@@ -830,7 +884,10 @@ export class CoverManager {
         const next = (i + 1) % SHADOW_RAY_COUNT;
         const r0 = rf === 1.0 ? reaches[i] : Math.min(targetR, reaches[i]);
         const r1 = rf === 1.0 ? reaches[next] : Math.min(targetR, reaches[next]);
-        if (rf < 1.0 && (reaches[i] < targetR * 0.92 || reaches[next] < targetR * 0.92)) {
+        if (
+          (!showGrid && rf < 1.0) ||
+          (rf < 1.0 && (reaches[i] < targetR * 0.92 || reaches[next] < targetR * 0.92))
+        ) {
           lineArr[cursor++] = 0;
           lineArr[cursor++] = 0;
           lineArr[cursor++] = 0;
@@ -854,6 +911,15 @@ export class CoverManager {
 
     const spokeStep = SHADOW_RAY_COUNT / 18;
     for (let s = 0; s < 18; s++) {
+      if (!showGrid) {
+        lineArr[cursor++] = 0;
+        lineArr[cursor++] = 0;
+        lineArr[cursor++] = 0;
+        lineArr[cursor++] = 0;
+        lineArr[cursor++] = 0;
+        lineArr[cursor++] = 0;
+        continue;
+      }
       const idx = Math.floor(s * spokeStep) % SHADOW_RAY_COUNT;
       const a = (idx / SHADOW_RAY_COUNT) * Math.PI * 2;
       surfacePoint(a, reaches[idx], pA);

@@ -33,7 +33,12 @@ export class HudController {
       cannonCount: document.getElementById('lvl-cannonCount'),
       blastRadius: document.getElementById('lvl-blastRadius'),
       cannonRange: document.getElementById('lvl-cannonRange'),
+      bomberFire: document.getElementById('lvl-bomberFire'),
+      bomberCount: document.getElementById('lvl-bomberCount'),
+      timeBomb: document.getElementById('lvl-timeBomb'),
     };
+    this.classicStatRows = Array.from(document.querySelectorAll('.classic-stat'));
+    this.bomberStatRows = Array.from(document.querySelectorAll('.bomber-stat'));
 
     this.toastContainer = document.getElementById('toast-container');
     this.minimapCanvas = document.getElementById('minimap');
@@ -106,12 +111,22 @@ export class HudController {
       this.stbdPowerPct.textContent = sCharging ? `${Math.round(charge.starboard.value * 100)}%` : '—';
     }
 
-    this.lvlEls.shipSpeed.textContent = `Lv.${player.levels.shipSpeed}`;
-    this.lvlEls.fireRate.textContent = `Lv.${player.levels.fireRate}`;
-    this.lvlEls.ballSpeed.textContent = `Lv.${player.levels.ballSpeed}`;
-    this.lvlEls.cannonCount.textContent = `${player.levels.cannonCount}`;
-    this.lvlEls.blastRadius.textContent = `Lv.${player.levels.blastRadius}`;
-    this.lvlEls.cannonRange.textContent = `Lv.${player.levels.cannonRange}`;
+    const isBomber = Boolean(player.bomberMode);
+    for (const r of this.classicStatRows) r.classList.toggle('hidden', isBomber);
+    for (const r of this.bomberStatRows) r.classList.toggle('hidden', !isBomber);
+
+    if (isBomber) {
+      this.lvlEls.bomberFire.textContent = `${player.levels.bomberFire} u`;
+      this.lvlEls.bomberCount.textContent = `${player.levels.bomberCount}`;
+      this.lvlEls.timeBomb.textContent = player.hasTimeBomb ? 'R-CLICK' : 'LOCKED';
+    } else {
+      this.lvlEls.shipSpeed.textContent = `Lv.${player.levels.shipSpeed}`;
+      this.lvlEls.fireRate.textContent = `Lv.${player.levels.fireRate}`;
+      this.lvlEls.ballSpeed.textContent = `Lv.${player.levels.ballSpeed}`;
+      this.lvlEls.cannonCount.textContent = `${player.levels.cannonCount}`;
+      this.lvlEls.blastRadius.textContent = `Lv.${player.levels.blastRadius}`;
+      this.lvlEls.cannonRange.textContent = `Lv.${player.levels.cannonRange}`;
+    }
 
     if (isBoardMode()) {
       this._drawBoardMinimap(player, ships, items, state.radarNorth, state.monsters, state.cover);
@@ -216,13 +231,18 @@ export class HudController {
       }
     }
 
-    // Floating buoys
+    // Shelled & unwrapped items
     for (const it of items) {
       const p = projectXZ(it.pos.x, it.pos.z);
       ctx.beginPath();
-      ctx.arc(p.x, p.y, 2.2, 0, Math.PI * 2);
-      ctx.fillStyle = it.def.color;
+      ctx.arc(p.x, p.y, it.wrapped ? 2.5 : 2.2, 0, Math.PI * 2);
+      ctx.fillStyle = it.wrapped ? '#7b8487' : it.def.color;
       ctx.fill();
+      if (it.wrapped) {
+        ctx.strokeStyle = '#d4e2df';
+        ctx.lineWidth = 0.8;
+        ctx.stroke();
+      }
     }
 
     // Sea monsters
