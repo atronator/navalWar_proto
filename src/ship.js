@@ -19,14 +19,21 @@ import { toonMat, glowMat, addInkEdges } from './toon.js';
 import { getSoftGlowTexture } from './environment.js';
 
 // Shared geometries/materials for wake foam, contact shadow & cannon barrels
-const CANNON_BARREL_GEO = new THREE.CylinderGeometry(0.11, 0.14, 0.95, 7);
+const CANNON_BARREL_GEO = new THREE.CylinderGeometry(0.22, 0.3, 1.55, 8);
 CANNON_BARREL_GEO.rotateZ(Math.PI / 2);
-const CANNON_MAT = toonMat(0x2f3a3d, { surface: 'metal' });
-const GUNPORT_GEO = new THREE.BoxGeometry(0.08, 0.34, 0.36);
-const GUNPORT_MAT = new THREE.MeshBasicMaterial({ color: 0x1e2629 });
+const CANNON_MUZZLE_GEO = new THREE.CylinderGeometry(0.27, 0.25, 0.22, 8);
+CANNON_MUZZLE_GEO.rotateZ(Math.PI / 2);
+const CANNON_MAT = toonMat(0x283336, { surface: 'metal' });
+const CANNON_BRASS_MAT = toonMat(0xe8b948, { surface: 'metal' });
+const GUNPORT_GEO = new THREE.BoxGeometry(0.22, 0.54, 0.6);
+const GUNPORT_MAT = new THREE.MeshBasicMaterial({ color: 0x1a2224 });
 
 const WAKE_GEO = new THREE.RingGeometry(0.55, 0.92, 16);
 WAKE_GEO.rotateX(-Math.PI / 2);
+const SPLASH_PLUME_GEO = new THREE.DodecahedronGeometry(0.95, 0);
+const SPLASH_DROP_GEO = new THREE.DodecahedronGeometry(0.24, 0);
+const SPLASH_BASE_GEO = new THREE.RingGeometry(0.45, 1.35, 14);
+SPLASH_BASE_GEO.rotateX(-Math.PI / 2);
 
 const RIGGING_MAT = new THREE.LineBasicMaterial({
   color: 0x3b2c20,
@@ -141,6 +148,13 @@ export class Ship {
 
     this.wakeTimer = 0;
     this.wakes = [];
+    this.splashTimer = 0;
+    this.turnAccumDeg = 0;
+    this.turnAccumDir = 0;
+    this.splashBurstElapsed = 0;
+    this.splashCooldownTimer = 0;
+    this.splashShields = [];
+    this.splashDrops = [];
 
     this.ai = {
       orbitDir: Math.random() < 0.5 ? 1 : -1,
@@ -354,6 +368,7 @@ export class Ship {
     const R = getPlanetRadius();
     const board = isBoardMode();
     this._updateWakes(dt, R);
+    this._updateDriftSplashes(dt, R);
 
     if (this.sinking) {
       this.sinkTimer += dt;
@@ -474,11 +489,56 @@ export class Ship {
 
     setSurfaceQuaternion(this.up, this.forward, this.surfaceQuat);
 
+    // Track continuous sharp-turn angle at high speed + timed burst & cooldown
+    if (this.splashCooldownTimer > 0) {
+      this.splashCooldownTimer = Math.max(0, this.splashCooldownTimer - dt);
+    }
+
+    const minSplashSpeed = BASE_SHIP_STATS.splashMinSpeed || 5.2;
+    const minSplashAngle = BASE_SHIP_STATS.splashMinAngle ?? 35;
+    const maxBurst = Math.max(0.2, BASE_SHIP_STATS.splashMaxBurst || 0.85);
+    const splashCd = Math.max(0, BASE_SHIP_STATS.splashCooldown ?? 1.4);
+    const turnSign = Math.abs(this.turnInput) > 0.5 ? Math.sign(this.turnInput) : 0;
+
+    if (this.splashCooldownTimer <= 0 && turnSign !== 0 && this.speed >= minSplashSpeed) {
+      if (turnSign !== this.turnAccumDir) {
+        this.turnAccumDir = turnSign;
+        this.turnAccumDeg = 0;
+      }
+      this.turnAccumDeg += Math.abs(dHeading) * (180 / Math.PI);
+    } else {
+      if (this.splashBurstElapsed > 0) {
+        this.splashCooldownTimer = splashCd;
+        this.splashBurstElapsed = 0;
+      }
+      this.turnAccumDeg = Math.max(0, this.turnAccumDeg - dt * 140);
+      if (this.turnAccumDeg <= 0.1) this.turnAccumDir = 0;
+    }
+
     // Visual bobbing & turning heel applied ONLY to hull mesh
+    const isDriftSplashing =
+      this.splashCooldownTimer <= 0 &&
+      turnSign !== 0 &&
+      this.speed >= minSplashSpeed &&
+      this.turnAccumDeg >= minSplashAngle &&
+      this.splashBurstElapsed < maxBurst;
+
+    if (isDriftSplashing) {
+      this.splashBurstElapsed += dt;
+      // Hockey-stop carve naturally scrubs a bit of speed
+      this.speed = Math.max(0, this.speed - dt * 1.8);
+      if (this.splashBurstElapsed >= maxBurst) {
+        this.splashCooldownTimer = splashCd;
+        this.splashBurstElapsed = 0;
+        this.turnAccumDeg = 0;
+        this.turnAccumDir = 0;
+      }
+    }
     const bob = Math.sin(time * 2.1 + this.id * 1.7) * 0.16;
     const pitch = Math.cos(time * 1.7 + this.id * 2.3) * 0.035;
-    const targetHeel = -this.turnInput * 0.14 * (this.speed / Math.max(1, this.getMaxSpeed()));
-    this.heelAngle += (targetHeel - this.heelAngle) * Math.min(1, dt * 4.5);
+    const heelMult = isDriftSplashing ? 0.24 : 0.14;
+    const targetHeel = -this.turnInput * heelMult * (this.speed / Math.max(1, this.getMaxSpeed()));
+    this.heelAngle += (targetHeel - this.heelAngle) * Math.min(1, dt * 5.2);
 
     this.mesh.position.copy(this.position).addScaledVector(this.up, bob);
     _tiltEuler.set(pitch, 0, this.heelAngle);
@@ -535,6 +595,18 @@ export class Ship {
       } else if (this.starboardTrajectory) {
         this.starboardTrajectory.group.visible = false;
       }
+    }
+
+    // Hockey-stop drift splash wall on the OUTSIDE (opposite) flank of a sharp high-speed turn!
+    if (isDriftSplashing) {
+      this.splashTimer += dt;
+      if (this.splashTimer >= 0.09) {
+        this.splashTimer = 0;
+        const outsideDir = this.turnInput > 0 ? this.getStarboardDir() : this.getPortDir();
+        this._spawnDriftSplash(outsideDir, R);
+      }
+    } else {
+      this.splashTimer = 0.09; // Ready immediately on next sharp turn
     }
 
     // Spawn foam wakes behind stern
@@ -594,6 +666,179 @@ export class Ship {
       0
     );
     previewGroup.rotation.set(0, 0, -dirSign * theta);
+  }
+
+  _spawnDriftSplash(outsideDir, R) {
+    const board = isBoardMode();
+    const up = this.up.clone();
+    const fwd = this.forward.clone();
+    const flankOffset = 3.15;
+    const alongOffset = (Math.random() - 0.5) * 2.2;
+
+    let pos;
+    let shieldUp;
+    if (board) {
+      pos = new THREE.Vector3(
+        this.position.x + outsideDir.x * flankOffset + fwd.x * alongOffset,
+        0,
+        this.position.z + outsideDir.z * flankOffset + fwd.z * alongOffset
+      );
+      shieldUp = UP_Y.clone();
+    } else {
+      shieldUp = up
+        .clone()
+        .addScaledVector(outsideDir, flankOffset / R)
+        .addScaledVector(fwd, alongOffset / R)
+        .normalize();
+      pos = shieldUp.clone().multiplyScalar(R);
+    }
+
+    const shieldRadius = Math.max(1.2, BASE_SHIP_STATS.splashRadius || 3.4);
+    const maxAge = Math.max(0.25, BASE_SHIP_STATS.splashDuration || 0.9);
+    const scaleFactor = shieldRadius / 3.4;
+
+    // 1. Billowing foamy water spray curtain (blocks bomb flames!)
+    const group = new THREE.Group();
+    const mats = [];
+
+    const foamMat = new THREE.MeshBasicMaterial({
+      color: 0xf4fdff,
+      transparent: true,
+      opacity: 0.9,
+      depthWrite: false,
+    });
+    const cyanMat = new THREE.MeshBasicMaterial({
+      color: 0xa8e8f9,
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false,
+    });
+    const baseMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.72,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    mats.push(foamMat, cyanMat, baseMat);
+
+    // 3 overlapping rising spray plumes angled outward like a hockey-stop wall
+    for (let k = 0; k < 3; k++) {
+      const m = new THREE.Mesh(SPLASH_PLUME_GEO, k === 1 ? cyanMat : foamMat);
+      const spreadZ = (k - 1) * 0.95 * scaleFactor;
+      const h = (1.1 + (k === 1 ? 0.55 : 0.25)) * scaleFactor;
+      m.position.set(0.3 * k * scaleFactor, h, spreadZ);
+      m.scale.set(0.85 * scaleFactor, (1.35 + (k === 1 ? 0.45 : 0)) * scaleFactor, 1.05 * scaleFactor);
+      m.rotation.set(k * 0.6, k * 1.1, -0.35);
+      group.add(m);
+    }
+
+    const baseRing = new THREE.Mesh(SPLASH_BASE_GEO, baseMat);
+    baseRing.position.y = 0.2;
+    baseRing.scale.setScalar(1.15 * scaleFactor);
+    group.add(baseRing);
+
+    group.position.copy(pos);
+    setSurfaceQuaternion(shieldUp, fwd, _tmpQuat);
+    group.quaternion.copy(_tmpQuat);
+    this.scene.add(group);
+
+    this.splashShields.push({
+      group,
+      position: pos,
+      up: shieldUp,
+      vel: outsideDir.clone().multiplyScalar(2.6 * scaleFactor),
+      radius: shieldRadius,
+      age: 0,
+      maxAge,
+      mats,
+    });
+
+    // 2. High-arcing hockey-stop spray droplets bursting outward!
+    const dropCount = 6;
+    for (let i = 0; i < dropCount; i++) {
+      const dMat = new THREE.MeshBasicMaterial({
+        color: i % 2 === 0 ? 0xffffff : 0xbef2ff,
+        transparent: true,
+        opacity: 0.92,
+        depthWrite: false,
+      });
+      const drop = new THREE.Mesh(SPLASH_DROP_GEO, dMat);
+      const startPos = pos
+        .clone()
+        .addScaledVector(shieldUp, 0.6 + Math.random() * 1.1)
+        .addScaledVector(fwd, (Math.random() - 0.5) * 2.4);
+      drop.position.copy(startPos);
+      drop.scale.setScalar((0.7 + Math.random() * 0.9) * scaleFactor);
+      this.scene.add(drop);
+
+      const outSpd = (5.0 + Math.random() * 6.5) * scaleFactor;
+      const upSpd = (5.2 + Math.random() * 5.0) * scaleFactor;
+      const fwdSpd = (Math.random() - 0.5) * 3.5;
+      const vel = outsideDir
+        .clone()
+        .multiplyScalar(outSpd)
+        .addScaledVector(shieldUp, upSpd)
+        .addScaledVector(fwd, fwdSpd);
+
+      this.splashDrops.push({
+        mesh: drop,
+        vel,
+        up: shieldUp.clone(),
+        age: 0,
+        maxAge: 0.36 + Math.random() * 0.28,
+      });
+    }
+  }
+
+  _updateDriftSplashes(dt, R) {
+    const board = isBoardMode();
+
+    for (let i = this.splashShields.length - 1; i >= 0; i--) {
+      const s = this.splashShields[i];
+      s.age += dt;
+      if (s.age >= s.maxAge) {
+        this.scene.remove(s.group);
+        for (const m of s.mats) m.dispose();
+        this.splashShields.splice(i, 1);
+      } else {
+        const t = s.age / s.maxAge;
+        // Fast rise into a tall spray curtain, then settle & dissipate
+        const rise = t < 0.24 ? 0.35 + (t / 0.24) * 0.85 : 1.2 - ((t - 0.24) / 0.76) * 0.45;
+        const spread = 0.85 + t * 0.55;
+        s.group.scale.set(spread, Math.max(0.1, rise), spread);
+
+        if (board) {
+          s.position.x += s.vel.x * dt * (1 - t);
+          s.position.z += s.vel.z * dt * (1 - t);
+          s.group.position.set(s.position.x, 0, s.position.z);
+        } else {
+          s.up.addScaledVector(s.vel, (dt * (1 - t)) / R).normalize();
+          s.position.copy(s.up).multiplyScalar(R);
+          s.group.position.copy(s.position);
+        }
+
+        const fade = t < 0.55 ? 1 : 1 - (t - 0.55) / 0.45;
+        s.mats[0].opacity = 0.9 * fade;
+        s.mats[1].opacity = 0.78 * fade;
+        s.mats[2].opacity = 0.72 * fade;
+      }
+    }
+
+    for (let i = this.splashDrops.length - 1; i >= 0; i--) {
+      const d = this.splashDrops[i];
+      d.age += dt;
+      if (d.age >= d.maxAge) {
+        this.scene.remove(d.mesh);
+        d.mesh.material.dispose();
+        this.splashDrops.splice(i, 1);
+      } else {
+        d.vel.addScaledVector(d.up, -18 * dt);
+        d.mesh.position.addScaledVector(d.vel, dt);
+        const t = d.age / d.maxAge;
+        d.mesh.material.opacity = (1 - t) * 0.92;
+      }
+    }
   }
 
   _spawnWake(R) {
@@ -865,21 +1110,36 @@ export class Ship {
     }
     const count = this.getCannonCount();
     const span = Math.min(4.2, 1.4 + count * 0.45);
+    const cannonScale = BASE_SHIP_STATS.cannonScale || 1.0;
+    const buildCannonSide = (sideSign, z) => {
+      const gunport = new THREE.Mesh(GUNPORT_GEO, GUNPORT_MAT);
+      gunport.position.set(sideSign * 1.18, 0.98, z);
+      gunport.scale.setScalar(cannonScale);
+      this.cannonGroup.add(gunport);
+
+      const mount = new THREE.Group();
+      mount.position.set(sideSign * 1.16, 1.02, z);
+      mount.rotation.z = sideSign * 0.16; // Slight heroic upward tilt
+      mount.scale.setScalar(cannonScale);
+
+      const barrel = new THREE.Mesh(CANNON_BARREL_GEO, CANNON_MAT);
+      barrel.position.set(sideSign * 0.52, 0, 0);
+      barrel.castShadow = true;
+      addInkEdges(barrel, 35);
+      mount.add(barrel);
+
+      const muzzle = new THREE.Mesh(CANNON_MUZZLE_GEO, CANNON_BRASS_MAT);
+      muzzle.position.set(sideSign * 1.24, 0, 0);
+      addInkEdges(muzzle, 35);
+      mount.add(muzzle);
+
+      this.cannonGroup.add(mount);
+    };
+
     for (let i = 0; i < count; i++) {
       const z = count === 1 ? 0 : -span * 0.5 + (i / (count - 1)) * span;
-      const portGunport = new THREE.Mesh(GUNPORT_GEO, GUNPORT_MAT);
-      portGunport.position.set(1.19, 0.88, z);
-      this.cannonGroup.add(portGunport);
-      const portBarrel = new THREE.Mesh(CANNON_BARREL_GEO, CANNON_MAT);
-      portBarrel.position.set(1.36, 0.9, z);
-      this.cannonGroup.add(portBarrel);
-
-      const stbdGunport = new THREE.Mesh(GUNPORT_GEO, GUNPORT_MAT);
-      stbdGunport.position.set(-1.19, 0.88, z);
-      this.cannonGroup.add(stbdGunport);
-      const stbdBarrel = new THREE.Mesh(CANNON_BARREL_GEO, CANNON_MAT);
-      stbdBarrel.position.set(-1.36, 0.9, z);
-      this.cannonGroup.add(stbdBarrel);
+      buildCannonSide(1, z);
+      buildCannonSide(-1, z);
     }
   }
 
@@ -1082,6 +1342,16 @@ export class Ship {
       w.mesh.material.dispose();
     }
     this.wakes = [];
+    for (const s of this.splashShields) {
+      this.scene.remove(s.group);
+      for (const m of s.mats) m.dispose();
+    }
+    this.splashShields = [];
+    for (const d of this.splashDrops) {
+      this.scene.remove(d.mesh);
+      d.mesh.material.dispose();
+    }
+    this.splashDrops = [];
     this.scene.remove(this.mesh);
     if (this.aimGuides) {
       this.scene.remove(this.aimGuides);

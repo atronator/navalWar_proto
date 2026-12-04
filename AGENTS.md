@@ -1,7 +1,7 @@
 # Agent instructions
 
 Before editing this game, check for `CODEBASE_MAP.md` at the repo root.
-
+- If something is not sure, check with user first.
 - If it exists, read it first and use it as the lookup for where systems live and which file to change.
 - Confirm the relevant part against the code before editing. The map can be stale.
 - If a change adds, removes, or moves a module, or changes how a system is wired, update `CODEBASE_MAP.md` in the same change.

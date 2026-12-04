@@ -224,6 +224,7 @@ const combat = new CombatSystem(
 );
 
 const coverManager = new CoverManager(scene, itemManager);
+coverManager.setShipsGetter(() => ships);
 combat.setCoverManager(coverManager);
 
 // ---- Dual-Topology Safe Spawning Helper (Isometric Board & Spherical Planet) ----
@@ -886,10 +887,18 @@ const debugSliderKeys = [
   'enemySpeed',
   'octopusDelay',
   'turnRate',
+  'splashMinSpeed',
+  'splashMinAngle',
+  'splashDuration',
+  'splashMaxBurst',
+  'splashCooldown',
+  'splashRadius',
+  'cannonScale',
   'ballSpeed',
   'enemyBallSpeed',
   'turtleCount',
   'turtleSpeed',
+  'icebergCount',
   'cannonRange',
   'reloadTime',
   'blastRadius',
@@ -900,12 +909,13 @@ const debugSliderKeys = [
   'chargeSpeed',
 ];
 
-// Debug panel tab switching (Player & World vs Enemies)
+// Debug panel tab switching (World vs Ship vs Enemies)
 document.querySelectorAll('.dbg-tab').forEach((tabBtn) => {
   tabBtn.addEventListener('click', () => {
     const target = tabBtn.dataset.tab;
     document.querySelectorAll('.dbg-tab').forEach((b) => b.classList.toggle('active', b === tabBtn));
     document.getElementById('dbg-tab-general')?.classList.toggle('hidden', target !== 'general');
+    document.getElementById('dbg-tab-ship')?.classList.toggle('hidden', target !== 'ship');
     document.getElementById('dbg-tab-enemies')?.classList.toggle('hidden', target !== 'enemies');
   });
 });
@@ -925,14 +935,23 @@ function applyTurtleCountLive() {
   coverManager.setTurtleCount(BASE_SHIP_STATS.turtleCount, findSafeSpawnDir, near);
 }
 
+function applyIcebergCountLive() {
+  if (!coverManager.active || !isBoardMode()) return;
+  const near = player ? player.position : new THREE.Vector3(0, 0, 12);
+  coverManager.setIcebergCount(BASE_SHIP_STATS.icebergCount, findSafeSpawnDir, near);
+}
+
 function formatDebugVal(key, val) {
   if (Number.isInteger(val) && key !== 'worldScale') return String(val);
   if (
     key === 'worldScale' ||
     key === 'waterPatternScale' ||
     key === 'turnRate' ||
+    key === 'cannonScale' ||
     key === 'chargeSpeed' ||
-    key === 'bomberSpreadSpeed'
+    key === 'bomberSpreadSpeed' ||
+    key === 'splashDuration' ||
+    key === 'splashMaxBurst'
   ) {
     return val.toFixed(2);
   }
@@ -996,6 +1015,12 @@ for (const key of debugSliderKeys) {
       }
     } else if (key === 'turtleCount') {
       applyTurtleCountLive();
+    } else if (key === 'icebergCount') {
+      applyIcebergCountLive();
+    } else if (key === 'cannonScale') {
+      for (const s of ships) {
+        if (s.alive) s._rebuildCannons();
+      }
     } else if (
       (key === 'cannonRange' || key === 'blastRadius' || key === 'bomberBlastRadius') &&
       player &&
@@ -1080,6 +1105,10 @@ document.getElementById('dbg-reset')?.addEventListener('click', () => {
   syncDebugInputs();
   applyWorldScaleLive();
   applyTurtleCountLive();
+  applyIcebergCountLive();
+  for (const s of ships) {
+    if (s.alive) s._rebuildCannons();
+  }
   if (phase === 'playing') {
     for (const key of enemyToggleKeys) {
       applyEnemyToggleLive(key, BASE_SHIP_STATS[key]);

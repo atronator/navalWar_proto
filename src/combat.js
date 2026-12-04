@@ -13,11 +13,11 @@ import {
 import { SHADOW_RAY_COUNT } from './cover.js';
 import { toonMat, addInkEdges } from './toon.js';
 
-const BALL_GEO = new THREE.SphereGeometry(0.4, 8, 8);
-const BOMBER_BALL_GEO = new THREE.SphereGeometry(0.62, 10, 10);
+const BALL_GEO = new THREE.SphereGeometry(0.58, 10, 10);
+const BOMBER_BALL_GEO = new THREE.SphereGeometry(0.88, 12, 12);
 const BALL_MAT = new THREE.MeshBasicMaterial({ color: 0xf7cf76 });
 const BOMBER_BALL_MAT = new THREE.MeshBasicMaterial({ color: 0xfef08a });
-const GLOW_GEO = new THREE.SphereGeometry(0.66, 8, 8);
+const GLOW_GEO = new THREE.SphereGeometry(1.05, 10, 10);
 const GLOW_MAT = new THREE.MeshBasicMaterial({
   color: 0xd96846,
   transparent: true,
@@ -432,8 +432,9 @@ export class CombatSystem {
         depthWrite: false,
       })
     );
-    ballHalo.scale.set(isBomber ? 3.2 : 2.4, isBomber ? 3.2 : 2.4, 1);
+    ballHalo.scale.set(isBomber ? 3.8 : 2.9, isBomber ? 3.8 : 2.9, 1);
     group.add(ballHalo);
+    group.scale.setScalar(BASE_SHIP_STATS.cannonScale || 1.0);
     group.position.copy(originPos);
     this.scene.add(group);
 

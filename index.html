@@ -78,7 +78,8 @@
           <button id="btn-debug-close" class="debug-close" title="Close">✕</button>
         </div>
         <div class="dbg-tabs">
-          <button class="dbg-tab active" data-tab="general">PLAYER &amp; WORLD</button>
+          <button class="dbg-tab active" data-tab="general">WORLD</button>
+          <button class="dbg-tab" data-tab="ship">SHIP</button>
           <button class="dbg-tab" data-tab="enemies">ENEMIES</button>
         </div>
         <div class="debug-body" id="dbg-tab-general">
@@ -91,16 +92,6 @@
             <span>Water Pattern</span>
             <input type="range" id="dbg-waterPatternScale" min="0.35" max="2.5" step="0.05" value="1.0" />
             <span class="dbg-val" id="val-waterPatternScale">1.00</span>
-          </label>
-          <label class="dbg-row">
-            <span>Ship Speed</span>
-            <input type="range" id="dbg-shipSpeed" min="2" max="20" step="0.2" value="7.2" />
-            <span class="dbg-val" id="val-shipSpeed">7.2</span>
-          </label>
-          <label class="dbg-row">
-            <span>Turn Rate</span>
-            <input type="range" id="dbg-turnRate" min="0.2" max="2.0" step="0.05" value="0.72" />
-            <span class="dbg-val" id="val-turnRate">0.72</span>
           </label>
           <label class="dbg-row">
             <span>Cannon Speed (You)</span>
@@ -161,6 +152,55 @@
           </label>
         </div>
 
+        <div class="debug-body hidden" id="dbg-tab-ship">
+          <label class="dbg-row">
+            <span>Ship Speed</span>
+            <input type="range" id="dbg-shipSpeed" min="2" max="20" step="0.2" value="7.2" />
+            <span class="dbg-val" id="val-shipSpeed">7.2</span>
+          </label>
+          <label class="dbg-row">
+            <span>Turn Rate</span>
+            <input type="range" id="dbg-turnRate" min="0.2" max="2.0" step="0.05" value="0.72" />
+            <span class="dbg-val" id="val-turnRate">0.72</span>
+          </label>
+          <label class="dbg-row">
+            <span>Cannon Size</span>
+            <input type="range" id="dbg-cannonScale" min="0.5" max="2.5" step="0.05" value="1.0" />
+            <span class="dbg-val" id="val-cannonScale">1.00</span>
+          </label>
+          <div class="dbg-section-title">DRIFT SPLASH SHIELD</div>
+          <label class="dbg-row">
+            <span>Min Speed</span>
+            <input type="range" id="dbg-splashMinSpeed" min="1.0" max="15.0" step="0.2" value="5.2" />
+            <span class="dbg-val" id="val-splashMinSpeed">5.2</span>
+          </label>
+          <label class="dbg-row">
+            <span>Min Turn (°)</span>
+            <input type="range" id="dbg-splashMinAngle" min="5" max="120" step="5" value="35" />
+            <span class="dbg-val" id="val-splashMinAngle">35</span>
+          </label>
+          <label class="dbg-row">
+            <span>Splash Life (s)</span>
+            <input type="range" id="dbg-splashDuration" min="0.2" max="2.0" step="0.05" value="0.55" />
+            <span class="dbg-val" id="val-splashDuration">0.55</span>
+          </label>
+          <label class="dbg-row">
+            <span>Max Burst (s)</span>
+            <input type="range" id="dbg-splashMaxBurst" min="0.25" max="2.5" step="0.05" value="0.85" />
+            <span class="dbg-val" id="val-splashMaxBurst">0.85</span>
+          </label>
+          <label class="dbg-row">
+            <span>Cooldown (s)</span>
+            <input type="range" id="dbg-splashCooldown" min="0.0" max="4.0" step="0.1" value="1.4" />
+            <span class="dbg-val" id="val-splashCooldown">1.4</span>
+          </label>
+          <label class="dbg-row">
+            <span>Shield Size</span>
+            <input type="range" id="dbg-splashRadius" min="1.5" max="6.0" step="0.2" value="2.8" />
+            <span class="dbg-val" id="val-splashRadius">2.8</span>
+          </label>
+        </div>
+
         <div class="debug-body hidden" id="dbg-tab-enemies">
           <label class="dbg-row">
             <span>Enemy Ships</span>
@@ -202,6 +242,11 @@
             <span>Turtle Speed</span>
             <input type="range" id="dbg-turtleSpeed" min="0" max="10" step="0.1" value="2.2" />
             <span class="dbg-val" id="val-turtleSpeed">2.2</span>
+          </label>
+          <label class="dbg-row">
+            <span>Icebergs</span>
+            <input type="range" id="dbg-icebergCount" min="0" max="15" step="1" value="7" />
+            <span class="dbg-val" id="val-icebergCount">7</span>
           </label>
           <div class="dbg-section-title">ENEMY TYPES</div>
           <div class="dbg-enemy-grid">

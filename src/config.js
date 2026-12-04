@@ -22,9 +22,16 @@ export const DEFAULT_SHIP_STATS = {
   shipSpeed: 7.2,         // Player & ally sailing speed (units/sec)
   enemySpeed: 7.2,        // Enemy AI sailing speed (units/sec)
   turnRate: 0.72,         // Deliberate rudder turning (rad/sec)
+  splashMinSpeed: 5.2,    // Min ship speed to kick up a hockey-stop drift splash shield
+  splashMinAngle: 35,     // Min continuous turning angle (degrees) before drift splash triggers
+  splashDuration: 0.55,   // How long each drift splash curtain lingers to block flames (s)
+  splashMaxBurst: 0.85,   // Max continuous duration of a single splash burst (s)
+  splashCooldown: 1.4,    // Cooldown after a burst before another splash can trigger (s)
+  splashRadius: 2.8,      // Flame-blocking radius of each drift splash wall segment
   reloadTime: 2.6,        // Default seconds between broadsides per side
   ballSpeed: 21.0,        // Player & ally cannonball horizontal speed
   enemyBallSpeed: 21.0,   // Enemy cannonball horizontal speed
+  cannonScale: 1.0,       // Visual scale multiplier for ship cannons & cannonballs (0.5x - 2.5x)
   cannonCount: 2,         // Cannons per side (port & starboard)
   blastRadius: 4.2,       // Default ocean splash explosion radius
   cannonRange: 34.0,      // Default max horizontal travel distance
@@ -36,6 +43,7 @@ export const DEFAULT_SHIP_STATS = {
   octopusDelay: 2.0,      // Seconds red warning circle shows before octopus tentacle erupts
   turtleCount: 5,         // Colossal sea turtles roaming the Bomber Sea arena
   turtleSpeed: 2.2,       // Base turtle swim speed (units/sec)
+  icebergCount: 7,        // Drifting & fixed icebergs in the Bomber Sea arena
   bomberBlastRadius: 7.0, // Base 1-unit explosion radius in Bomber Sea mode
   bomberFuse: 0.0,        // Optional floating bomb fuse delay after water impact (seconds)
   bomberSpreadSpeed: 1.0, // Multiplier for volcanic flame expansion speed (0.25x - 3.0x)

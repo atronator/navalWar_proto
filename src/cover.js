@@ -529,6 +529,11 @@ export class CoverManager {
     this.icebergs = [];
     this.pillars = [];
     this.respawnTimer = 8.0;
+    this.getShips = null;
+  }
+
+  setShipsGetter(fn) {
+    this.getShips = fn;
   }
 
   populateBomberArena(findSafeSpawnPoint, playerPos) {
@@ -551,12 +556,7 @@ export class CoverManager {
       }
 
       this.setTurtleCount(BASE_SHIP_STATS.turtleCount, findSafeSpawnPoint, playerPos);
-
-      // 7 Drifting & Fixed Icebergs (1-blast destructible soft cover!)
-      for (let i = 0; i < 7; i++) {
-        const pt = findSafeSpawnPoint(playerPos, 13, 48);
-        this.icebergs.push(new IcebergObstacle(this.scene, pt, i % 2 === 0));
-      }
+      this.setIcebergCount(BASE_SHIP_STATS.icebergCount, findSafeSpawnPoint, playerPos);
       return;
     }
 
@@ -579,6 +579,18 @@ export class CoverManager {
     while (this.turtles.length < count) {
       const pt = findSafeSpawnPoint(playerPos, 15, 48);
       this.turtles.push(new ColossalSeaTurtle(this.scene, pt, this.turtles.length % 2 === 0));
+    }
+  }
+
+  // Grows or shrinks the iceberg count live
+  setIcebergCount(target, findSafeSpawnPoint, playerPos) {
+    const count = Math.max(0, Math.round(target));
+    while (this.icebergs.length > count) {
+      this.icebergs.pop().dispose();
+    }
+    while (this.icebergs.length < count) {
+      const pt = findSafeSpawnPoint(playerPos, 13, 48);
+      this.icebergs.push(new IcebergObstacle(this.scene, pt, this.icebergs.length % 2 === 0));
     }
   }
 
@@ -716,6 +728,19 @@ export class CoverManager {
         for (const it of this.itemManager.items) {
           if (it.wrapped) {
             addBlocker(it.pos, it.shellRadius, () => this.itemManager.crackShell(it));
+          }
+        }
+      }
+
+      // Hockey-stop drift splash shields block volcanic bomb flames from that direction!
+      if (this.getShips) {
+        const ships = this.getShips();
+        for (const ship of ships) {
+          if (!ship.splashShields || ship.splashShields.length === 0) continue;
+          for (const sp of ship.splashShields) {
+            if (sp.age < sp.maxAge * 0.92) {
+              addBlocker(sp.position, sp.radius, null);
+            }
           }
         }
       }
@@ -957,7 +982,8 @@ export class CoverManager {
     this.respawnTimer -= dt;
     if (this.respawnTimer <= 0) {
       this.respawnTimer = 10.0;
-      if (this.icebergs.length < 6 && findSafeSpawnPoint && playerPos) {
+      const targetIce = Math.max(0, Math.round(BASE_SHIP_STATS.icebergCount ?? 7));
+      if (this.icebergs.length < targetIce && findSafeSpawnPoint && playerPos) {
         const pt = findSafeSpawnPoint(playerPos, 24, 48);
         this.icebergs.push(new IcebergObstacle(this.scene, pt, Math.random() < 0.55));
       }
