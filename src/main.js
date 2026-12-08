@@ -1,5 +1,12 @@
 import * as THREE from 'three';
-import { BASE_SHIP_STATS, DEBUG_STORAGE_KEY, DEFAULT_SHIP_STATS, ISLANDS } from './config.js';
+import {
+  BASE_SHIP_STATS,
+  ISLANDS,
+  MODE_LABELS,
+  loadModeDebugStats,
+  saveModeDebugStats,
+  resetModeDebugStats,
+} from './config.js';
 import {
   getBoardHalfSize,
   getPlanetRadius,
@@ -19,6 +26,7 @@ import { CombatSystem } from './combat.js';
 import { ItemManager } from './items.js';
 import { MonsterManager } from './monsters.js';
 import { CoverManager } from './cover.js';
+import { DeliveryManager } from './delivery.js';
 import { updateShipAI } from './ai.js';
 import { HudController } from './hud.js';
 import { sound } from './audio.js';
@@ -101,7 +109,7 @@ const environment = createEnvironment(scene, renderer);const hud = new HudContro
 let ships = [];
 let nextShipId = 1;
 let player = null;
-let mode = 'skirmish'; // 'skirmish' | 'solo' | 'bomber'
+let mode = 'skirmish'; // 'skirmish' | 'solo' | 'bomber' | 'uber'
 let phase = 'menu'; // 'menu' | 'playing' | 'paused' | 'gameover'
 let wave = 1;
 let sunkCount = 0;
@@ -113,9 +121,13 @@ function getActiveDefaultCam() {
 }
 
 function applyModeTopology() {
+  loadModeDebugStats(mode);
+  syncDebugInputs();
+
   const board = mode === 'bomber';
   setWorldTopology(board ? 'board' : 'sphere');
   environment.setTopology(board ? 'board' : 'sphere');
+  environment.updateWorldScale();
   camera.fov = board ? 26 : 32;
   camera.updateProjectionMatrix();
 
@@ -167,17 +179,25 @@ const itemManager = new ItemManager(scene, (def, applied) => {
   hud.showToast(applied ? `${def.symbol} ${def.toast}` : `${def.symbol} ${def.label} MAX`, def.color);
   if (def.id === 'waveBomb' && player && player.alive) {
     combat.triggerWaveBomb(player, ships, monsters);
-  } else if (def.id !== 'repair') {
+  } else if (def.id === 'repair') {
+    hud.pulseMetric('hp');
+  } else {
     hud.pulseStat(def.id);
+    if (def.id === 'shipSpeed') hud.pulseMetric('boost');
   }
 });
 
 const monsters = new MonsterManager(
   scene,
   itemManager,
-  (monsterType, fromPlayer) => {
+  (monsterType, fromPlayer, pos) => {
     if (phase === 'playing' && fromPlayer) {
       sunkCount += 1;
+      if (mode === 'uber' && pos) {
+        const bonusSec =
+          monsterType === 'octopus' ? 15 : monsterType === 'largeBombFish' ? 8 : 4;
+        deliveryManager.spawnTimePickup(pos, bonusSec);
+      }
     }
   },
   (msg, color) => hud.showToast(msg, color)
@@ -190,7 +210,8 @@ const combat = new CombatSystem(
       const t1 = arbitraryTangent(sunkShip.up);
       const t2 = new THREE.Vector3().crossVectors(sunkShip.up, t1).normalize();
       const dropPos = new THREE.Vector3();
-      const drops = Math.random() < 0.45 ? 2 : 1;
+      const dropChance = BASE_SHIP_STATS.enemyDropChance ?? 1.0;
+      const drops = Math.random() < dropChance ? (Math.random() < 0.45 ? 2 : 1) : 0;
       for (let i = 0; i < drops; i++) {
         offsetSurfacePoint(
           sunkShip.position,
@@ -201,11 +222,18 @@ const combat = new CombatSystem(
           (Math.random() - 0.5) * 4,
           dropPos
         );
-        itemManager.spawnAtPoint(dropPos);
+        itemManager.spawnAtPoint(dropPos, null, false, phase === 'playing');
       }
       if (phase === 'playing') {
         sunkCount += 1;
-        if (killer && killer.isPlayer) {
+        if (mode === 'uber') {
+          const byPlayer = Boolean(killer && killer.isPlayer);
+          deliveryManager.onEnemySunk(sunkShip, byPlayer);
+          if (byPlayer) {
+            const shipTimeBonus = 10 + Math.min(8, (wave - 1) * 2);
+            deliveryManager.spawnTimePickup(sunkShip.position, shipTimeBonus);
+          }
+        } else if (killer && killer.isPlayer) {
           hud.showToast('⚓ ENEMY SHIP SUNK!', '#fde047');
         }
       }
@@ -227,11 +255,50 @@ const coverManager = new CoverManager(scene, itemManager);
 coverManager.setShipsGetter(() => ships);
 combat.setCoverManager(coverManager);
 
+function triggerUberHardWave() {
+  if (phase !== 'playing' || mode !== 'uber' || !player || !player.alive) return;
+  wave += 1;
+  if (BASE_SHIP_STATS.enableEnemyShips) {
+    const targetCount = Math.max(0, Math.round(BASE_SHIP_STATS.enemyCount));
+    const aliveEnemies = ships.filter((s) => s.alive && s.team === 'yellow').length;
+    const toSpawn = Math.max(0, targetCount - aliveEnemies);
+    for (let i = 0; i < toSpawn; i++) {
+      spawnSingleEnemy(wave);
+    }
+  }
+  const near = player.position;
+  if (BASE_SHIP_STATS.enableSmallBombFish) {
+    const smallCount = 2 + Math.min(4, wave);
+    for (let i = 0; i < smallCount; i++) {
+      monsters.spawnBombFish(findSafeSpawnDir(near, 24, 62), false);
+    }
+  }
+  if (BASE_SHIP_STATS.enableLargeBombFish) {
+    const largeCount = 1 + Math.min(3, Math.floor(wave / 2));
+    for (let i = 0; i < largeCount; i++) {
+      monsters.spawnBombFish(findSafeSpawnDir(near, 28, 66), true);
+    }
+  }
+  hud.showToast(`⚠ HARD WAVE ${wave} — ENEMY FLEET & BOMB FISHES!`, '#fb7185');
+}
+
+const deliveryManager = new DeliveryManager(
+  scene,
+  (msg, color) => hud.showToast(msg, color),
+  triggerUberHardWave,
+  () => {
+    if (phase === 'playing') triggerGameOver('timeup');
+  },
+  (metric) => hud.pulseMetric(metric)
+);
+combat.setDeliveryManager(deliveryManager);
+
 // ---- Dual-Topology Safe Spawning Helper (Isometric Board & Spherical Planet) ----
 function findSafeSpawnDir(nearRef = null, minDist = 26, maxDist = 95) {
   if (isBoardMode()) {
     const B = getBoardHalfSize();
     const bound = B - 6.5;
+    const cliffMin = -B + 9.5;
     const bastionX = -B + 7.5;
     const bastionZ = -B + 7.5;
 
@@ -245,13 +312,13 @@ function findSafeSpawnDir(nearRef = null, minDist = 26, maxDist = 95) {
         const a = Math.random() * Math.PI * 2;
         cx = nearRef.x + Math.cos(a) * dist;
         cz = nearRef.z + Math.sin(a) * dist;
-        if (Math.abs(cx) > bound || Math.abs(cz) > bound) {
-          cx = (Math.random() * 2 - 1) * bound;
-          cz = (Math.random() * 2 - 1) * bound;
+        if (cx < cliffMin || cx > bound || cz < cliffMin || cz > bound) {
+          cx = cliffMin + Math.random() * (bound - cliffMin);
+          cz = cliffMin + Math.random() * (bound - cliffMin);
         }
       } else {
-        cx = (Math.random() * 2 - 1) * bound;
-        cz = (Math.random() * 2 - 1) * bound;
+        cx = cliffMin + Math.random() * (bound - cliffMin);
+        cz = cliffMin + Math.random() * (bound - cliffMin);
       }
 
       // Avoid top-corner harbor fortress bastion
@@ -373,6 +440,7 @@ function clearEntities() {
   itemManager.clear();
   monsters.clear();
   coverManager.clear();
+  deliveryManager.clear();
 }
 
 function spawnSingleEnemy(waveNum = 1) {
@@ -457,8 +525,9 @@ function startBackgroundDemo() {
   phase = 'menu';
 
   const board = isBoardMode();
-  itemManager.setBomberArenaMode(board);
-  if (board) {
+  const isBomber = mode === 'bomber';
+  itemManager.setBomberArenaMode(isBomber);
+  if (isBomber) {
     coverManager.populateBomberArena(findSafeSpawnDir, new THREE.Vector3(0, 0, 12));
   }
 
@@ -471,7 +540,7 @@ function startBackgroundDemo() {
         id: nextShipId++,
         team: 'blue',
         isPlayer: false,
-        bomberMode: board,
+        bomberMode: isBomber,
         pos: pt,
         dir: pt,
       })
@@ -484,7 +553,7 @@ function startBackgroundDemo() {
         id: nextShipId++,
         team: 'yellow',
         isPlayer: false,
-        bomberMode: board,
+        bomberMode: isBomber,
         pos: pt,
         dir: pt,
       })
@@ -516,6 +585,10 @@ function startNewGame() {
   ];
 
   if (board) {
+    const isBomber = mode === 'bomber';
+    const isUber = mode === 'uber';
+    itemManager.setBomberArenaMode(isBomber);
+
     // Spawn Player Flagship in the lower-center of the isometric diamond facing up-board (-X, -Z)!
     const startPos = new THREE.Vector3(8, 0, 16);
     const startFwd = new THREE.Vector3(-0.7071, 0, -0.7071);
@@ -527,15 +600,17 @@ function startNewGame() {
       id: nextShipId++,
       team: 'blue',
       isPlayer: true,
-      bomberMode: true,
+      bomberMode: isBomber,
       pos: startPos,
       forward: startFwd,
       maxHp: 120,
     });
     ships.push(player);
 
-    coverManager.populateBomberArena(findSafeSpawnDir, player.position);
-    itemManager.spawnNeutralShelledItems(findSafeSpawnDir, player.position);
+    if (isBomber) {
+      coverManager.populateBomberArena(findSafeSpawnDir, player.position);
+      itemManager.spawnNeutralShelledItems(findSafeSpawnDir, player.position);
+    }
   } else {
     itemManager.setBomberArenaMode(false);
     // Spherical Planet spawn near North Pole looking north (-Z)
@@ -555,17 +630,21 @@ function startNewGame() {
     });
     ships.push(player);
 
-    const R = getPlanetRadius();
-    starterItems.forEach((itemId, i) => {
-      const a = (i / starterItems.length) * Math.PI * 2;
-      const theta = 26 / R;
-      const dir = new THREE.Vector3(
-        Math.cos(a) * Math.sin(theta),
-        Math.cos(theta),
-        Math.sin(a) * Math.sin(theta)
-      ).normalize();
-      itemManager.spawnAtPoint(dir, itemId);
-    });
+    if (mode === 'uber') {
+      deliveryManager.start(findSafeSpawnDir, player.position);
+    } else {
+      const R = getPlanetRadius();
+      starterItems.forEach((itemId, i) => {
+        const a = (i / starterItems.length) * Math.PI * 2;
+        const theta = 26 / R;
+        const dir = new THREE.Vector3(
+          Math.cos(a) * Math.sin(theta),
+          Math.cos(theta),
+          Math.sin(a) * Math.sin(theta)
+        ).normalize();
+        itemManager.spawnAtPoint(dir, itemId);
+      });
+    }
   }
 
   spawnWave(wave);
@@ -576,16 +655,43 @@ function startNewGame() {
   hud.showToast(
     mode === 'bomber'
       ? '💣 BOMBER SEA — CRACK SHELLS TO UNLOCK UPGRADES!'
-      : 'WAVE 1 — BROADSIDE ENGAGE!',
-    mode === 'bomber' ? '#facc15' : '#7dd3fc'
+      : mode === 'uber'
+        ? '📦 UBER DELIVERY — COLLECT CARGO & DELIVER TO HARBOR FOR COMBO POINTS!'
+        : 'WAVE 1 — BROADSIDE ENGAGE!',
+    mode === 'bomber' ? '#facc15' : mode === 'uber' ? '#34d399' : '#7dd3fc'
   );
 }
 
-function triggerGameOver() {
+function triggerGameOver(reason = 'sunk') {
   phase = 'gameover';
-  document.getElementById('final-sunk').textContent = String(sunkCount);
-  document.getElementById('final-wave').textContent = String(wave);
-  document.getElementById('final-items').textContent = String(itemsLooted);
+  const badge = document.getElementById('gameover-badge');
+  const title = document.getElementById('gameover-title');
+  if (reason === 'timeup') {
+    if (badge) badge.textContent = 'TIME EXPIRED';
+    if (title) title.textContent = 'SHIPMENT OVERDUE';
+  } else {
+    if (badge) badge.textContent = 'SHIP SUNK';
+    if (title) title.textContent = 'SENT TO DAVY JONES';
+  }
+  const lbl1 = document.getElementById('final-label-1');
+  const lbl2 = document.getElementById('final-label-2');
+  const lbl3 = document.getElementById('final-label-3');
+  if (mode === 'uber') {
+    deliveryManager.flushPendingScore();
+    if (lbl1) lbl1.textContent = 'Delivery Score';
+    if (lbl2) lbl2.textContent = 'Cargo Delivered';
+    if (lbl3) lbl3.textContent = 'Best Combo';
+    document.getElementById('final-sunk').textContent = String(deliveryManager.score);
+    document.getElementById('final-wave').textContent = String(deliveryManager.deliveredTotal);
+    document.getElementById('final-items').textContent = `${deliveryManager.bestCombo}x`;
+  } else {
+    if (lbl1) lbl1.textContent = 'Ships Sunk';
+    if (lbl2) lbl2.textContent = 'Wave Reached';
+    if (lbl3) lbl3.textContent = 'Crates Looted';
+    document.getElementById('final-sunk').textContent = String(sunkCount);
+    document.getElementById('final-wave').textContent = String(wave);
+    document.getElementById('final-items').textContent = String(itemsLooted);
+  }
   document.getElementById('gameover-overlay').classList.remove('hidden');
 }
 
@@ -611,10 +717,6 @@ window.addEventListener('keydown', (e) => {
     if (!e.repeat) startCharge('starboard');
   } else if (code === 'Space') {
     e.preventDefault();
-    if (!e.repeat) {
-      startCharge('port');
-      startCharge('starboard');
-    }
   } else if (code === 'KeyR') {
     const activeCam = getActiveDefaultCam();
     cameraYaw = activeCam.yaw;
@@ -641,9 +743,6 @@ window.addEventListener('keyup', (e) => {
     releaseCharge('port');
   } else if (e.code === 'KeyE') {
     releaseCharge('starboard');
-  } else if (e.code === 'Space') {
-    releaseCharge('port');
-    releaseCharge('starboard');
   } else if (e.key === 'Alt') {
     isOrbiting = false;
     renderer.domElement.style.cursor = 'default';
@@ -665,6 +764,7 @@ const _waterPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 const _planeHit = new THREE.Vector3();
 const _relVec = new THREE.Vector3();
 const _projOrigin = new THREE.Vector3();
+const _projFwd = new THREE.Vector3();
 const _projPort = new THREE.Vector3();
 const _planetSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 64);
 
@@ -702,23 +802,52 @@ function getAimForClientPoint(clientX, clientY) {
   const maxR = player.getCannonRange();
   const minR = Math.min(8.5, maxR * 0.25);
 
-  if (hit) {
-    _relVec.copy(_planeHit).sub(player.position);
-    const side = _relVec.dot(player.getPortDir()) >= 0 ? 'port' : 'starboard';
-    const dist = worldSurfaceDistance(player.position, _planeHit);
-    const cancel = dist < 4.0;
-    const power = Math.max(0, Math.min(1, (dist - minR) / Math.max(1, maxR - minR)));
-    return { side, power, cancel };
+  // Click on (or right next to) our own ship -> cancel the shot
+  if (hit && worldSurfaceDistance(player.position, _planeHit) < 4.0) {
+    return { side: mouseAim.side || 'port', power: 0, cancel: true };
   }
 
-  // Screen-space fallback
+  // Port (left) vs Starboard (right): decided on screen against the ship's visible bow line,
+  // which is exactly how the player judges "left/right of my ship".
   _projOrigin.copy(player.position).project(camera);
-  _projPort.copy(player.position).addScaledVector(player.getPortDir(), 5).project(camera);
-  const sx = _mouseNdc.x - _projOrigin.x;
-  const sy = _mouseNdc.y - _projOrigin.y;
+  _projFwd.copy(player.position).addScaledVector(player.forward, 4).project(camera);
+  _projPort.copy(player.position).addScaledVector(player.getPortDir(), 4).project(camera);
+  const fx = _projFwd.x - _projOrigin.x;
+  const fy = _projFwd.y - _projOrigin.y;
   const px = _projPort.x - _projOrigin.x;
   const py = _projPort.y - _projOrigin.y;
-  return { side: sx * px + sy * py >= 0 ? 'port' : 'starboard', power: 0.8, cancel: false };
+  const sx = _mouseNdc.x - _projOrigin.x;
+  const sy = _mouseNdc.y - _projOrigin.y;
+  const portCross = fx * py - fy * px;
+  const mouseCross = fx * sy - fy * sx;
+  const side =
+    Math.abs(portCross) > 1e-6
+      ? mouseCross * portCross >= 0
+        ? 'port'
+        : 'starboard'
+      : sx * px + sy * py >= 0
+        ? 'port'
+        : 'starboard';
+
+  if (!hit) return { side, power: 1.0, cancel: false };
+
+  // Range = distance to the point on the broadside line CLOSEST to the click (perpendicular foot),
+  // NOT the straight-line distance to the click. Using the raw click distance meant a click far
+  // ahead/behind the bow fired that whole distance sideways, which on the small planet often sent
+  // the shot over the horizon onto the hidden far side of the sphere.
+  const portDir = player.getPortDir();
+  let landDist;
+  if (isBoardMode()) {
+    _relVec.subVectors(_planeHit, player.position);
+    landDist = Math.abs(_relVec.dot(portDir));
+  } else {
+    const R = getPlanetRadius();
+    _relVec.copy(_planeHit).normalize();
+    landDist = Math.atan2(Math.abs(_relVec.dot(portDir)), _relVec.dot(player.up)) * R;
+  }
+  // Landing ring sits at 1.55 (broadside offset) + aimRange(power)
+  const power = Math.max(0, Math.min(1, (landDist - 1.55 - minR) / Math.max(1, maxR - minR)));
+  return { side, power, cancel: false };
 }
 
 renderer.domElement.addEventListener('mousedown', (e) => {
@@ -887,12 +1016,12 @@ const debugSliderKeys = [
   'enemySpeed',
   'octopusDelay',
   'turnRate',
-  'splashMinSpeed',
   'splashMinAngle',
   'splashDuration',
   'splashMaxBurst',
   'splashCooldown',
   'splashRadius',
+  'splashStunDuration',
   'cannonScale',
   'ballSpeed',
   'enemyBallSpeed',
@@ -901,15 +1030,31 @@ const debugSliderKeys = [
   'icebergCount',
   'cannonRange',
   'reloadTime',
+  'enemyReloadTime',
   'blastRadius',
   'bomberBlastRadius',
   'bomberFuse',
   'bomberSpreadSpeed',
   'damage',
   'chargeSpeed',
+  'uberCargoCount',
+  'uberCargoSpacing',
+  'uberCargoDrag',
+  'uberWaveInterval',
+  'uberBoostDuration',
+  'uberBoostMult',
+  'uberVipBonus',
+  'uberVipTimeSec',
+  'uberTimeBufferMult',
+  'uberTimeBufferFlat',
+  'itemSpawnInterval',
+  'maxAmbientItems',
+  'enemyDropChance',
+  'weightRepair',
+  'weightWaveBomb',
 ];
 
-// Debug panel tab switching (World vs Ship vs Enemies)
+// Debug panel tab switching (World vs Ship vs Enemies vs Items)
 document.querySelectorAll('.dbg-tab').forEach((tabBtn) => {
   tabBtn.addEventListener('click', () => {
     const target = tabBtn.dataset.tab;
@@ -917,13 +1062,18 @@ document.querySelectorAll('.dbg-tab').forEach((tabBtn) => {
     document.getElementById('dbg-tab-general')?.classList.toggle('hidden', target !== 'general');
     document.getElementById('dbg-tab-ship')?.classList.toggle('hidden', target !== 'ship');
     document.getElementById('dbg-tab-enemies')?.classList.toggle('hidden', target !== 'enemies');
+    document.getElementById('dbg-tab-items')?.classList.toggle('hidden', target !== 'items');
   });
 });
 
 function applyWorldScaleLive() {
+  const prevB = player ? player.lastBoardHalf : getBoardHalfSize();
   environment.updateWorldScale();
+  const nextB = getBoardHalfSize();
+  const ratio = prevB > 1 ? nextB / prevB : 1;
   coverManager.syncToPlanetRadius();
   monsters.syncToPlanetRadius();
+  deliveryManager.syncWorldScale(ratio);
   for (const s of ships) {
     s.syncToPlanetRadius();
   }
@@ -951,9 +1101,17 @@ function formatDebugVal(key, val) {
     key === 'chargeSpeed' ||
     key === 'bomberSpreadSpeed' ||
     key === 'splashDuration' ||
-    key === 'splashMaxBurst'
+    key === 'splashMaxBurst' ||
+    key === 'splashStunDuration' ||
+    key === 'uberBoostMult' ||
+    key === 'uberTimeBufferMult' ||
+    key === 'weightRepair' ||
+    key === 'weightWaveBomb'
   ) {
     return val.toFixed(2);
+  }
+  if (key === 'uberCargoDrag' || key === 'uberVipBonus' || key === 'enemyDropChance') {
+    return `${Math.round(val * 100)}%`;
   }
   return val.toFixed(1);
 }
@@ -966,7 +1124,31 @@ const enemyToggleKeys = [
   'enableOctopus',
 ];
 
+const itemToggleMap = {
+  enableItemShipSpeed: 'shipSpeed',
+  enableItemFireRate: 'fireRate',
+  enableItemBallSpeed: 'ballSpeed',
+  enableItemCannonCount: 'cannonCount',
+  enableItemBlastRadius: 'blastRadius',
+  enableItemCannonRange: 'cannonRange',
+  enableItemRepair: 'repair',
+  enableItemWaveBomb: 'waveBomb',
+  enableItemBomberFire: 'bomberFire',
+  enableItemBomberCount: 'bomberCount',
+  enableItemTimeBomb: 'timeBomb',
+};
+const itemToggleKeys = Object.keys(itemToggleMap);
+
 function syncDebugInputs() {
+  const badge = document.getElementById('debug-mode-badge');
+  if (badge) {
+    badge.textContent = `DEBUG · ${MODE_LABELS[mode] || mode.toUpperCase()}`;
+  }
+  document.querySelectorAll('#debug-panel [data-modes]').forEach((el) => {
+    const allowed = el.dataset.modes.split(/\s+/);
+    el.classList.toggle('hidden', !allowed.includes(mode));
+  });
+
   for (const key of debugSliderKeys) {
     const input = document.getElementById(`dbg-${key}`);
     const valEl = document.getElementById(`val-${key}`);
@@ -983,6 +1165,10 @@ function syncDebugInputs() {
   for (const key of enemyToggleKeys) {
     const el = document.getElementById(`dbg-${key}`);
     if (el) el.checked = Boolean(BASE_SHIP_STATS[key]);
+  }
+  for (const key of itemToggleKeys) {
+    const el = document.getElementById(`dbg-${key}`);
+    if (el) el.checked = BASE_SHIP_STATS[key] !== false;
   }
 }
 
@@ -1078,10 +1264,20 @@ for (const key of enemyToggleKeys) {
   });
 }
 
+for (const key of itemToggleKeys) {
+  document.getElementById(`dbg-${key}`)?.addEventListener('change', (e) => {
+    BASE_SHIP_STATS[key] = e.target.checked;
+    if (!e.target.checked && phase === 'playing') {
+      itemManager.removeByItemId(itemToggleMap[key]);
+    }
+  });
+}
+
 document.getElementById('dbg-save')?.addEventListener('click', () => {
   try {
-    localStorage.setItem(DEBUG_STORAGE_KEY, JSON.stringify(BASE_SHIP_STATS));
-    hud.showToast('💾 SETTINGS SAVED', '#f5efe0');
+    saveModeDebugStats(mode);
+    const label = MODE_LABELS[mode] || mode.toUpperCase();
+    hud.showToast(`💾 ${label} SAVED`, '#f5efe0');
   } catch {
     hud.showToast('SAVE FAILED', '#e07660');
   }
@@ -1096,12 +1292,7 @@ document.getElementById('dbg-heal')?.addEventListener('click', () => {
 });
 
 document.getElementById('dbg-reset')?.addEventListener('click', () => {
-  Object.assign(BASE_SHIP_STATS, DEFAULT_SHIP_STATS);
-  try {
-    localStorage.removeItem(DEBUG_STORAGE_KEY);
-  } catch {
-    // ignore storage errors
-  }
+  resetModeDebugStats(mode);
   syncDebugInputs();
   applyWorldScaleLive();
   applyTurtleCountLive();
@@ -1114,7 +1305,8 @@ document.getElementById('dbg-reset')?.addEventListener('click', () => {
       applyEnemyToggleLive(key, BASE_SHIP_STATS[key]);
     }
   }
-  hud.showToast('⚙ DEFAULTS RESTORED', '#f5efe0');
+  const label = MODE_LABELS[mode] || mode.toUpperCase();
+  hud.showToast(`⚙ ${label} DEFAULTS`, '#f5efe0');
 });
 
 syncDebugInputs();
@@ -1126,17 +1318,19 @@ let elapsed = 0;
 function updatePlayerControls(dt) {
   if (!player || !player.alive) return;
 
-  if (keys.has('KeyW') || keys.has('ArrowUp')) {
-    player.throttle = Math.min(1.0, player.throttle + dt * 0.85);
-  }
   if (keys.has('KeyS') || keys.has('ArrowDown')) {
     player.throttle = Math.max(0.0, player.throttle - dt * 0.85);
+  } else if (keys.has('KeyW') || keys.has('ArrowUp')) {
+    player.throttle = Math.min(1.0, player.throttle + dt * 0.85);
+  } else {
+    player.throttle = Math.min(1.0, player.throttle + dt * 0.45);
   }
 
   let turn = 0;
   if (keys.has('KeyA') || keys.has('ArrowLeft')) turn += 1;
   if (keys.has('KeyD') || keys.has('ArrowRight')) turn -= 1;
   player.turnInput = turn;
+  player.boostInput = keys.has('Space');
 
   const chargeSpeed = BASE_SHIP_STATS.chargeSpeed;
   for (const side of ['port', 'starboard']) {
@@ -1213,20 +1407,23 @@ function animate(now) {
     combat.update(dt, ships, monsters);
     monsters.update(dt, elapsed, player, ships, combat, findSafeSpawnDir, phase === 'playing');
     itemManager.update(dt, elapsed, ships);
+    deliveryManager.update(dt, elapsed, player, ships, findSafeSpawnDir, phase === 'playing');
 
     if (phase === 'playing') {
-      const anyWaveEnemyEnabled =
-        BASE_SHIP_STATS.enableEnemyShips || BASE_SHIP_STATS.enableOctopus;
-      const enemiesLeft =
-        ships.filter((s) => s.alive && s.team === 'yellow').length +
-        monsters.octopuses.filter((o) => o.alive).length;
-      if (anyWaveEnemyEnabled && enemiesLeft === 0) {
-        waveBannerTimer += dt;
-        if (waveBannerTimer > 1.8) {
-          waveBannerTimer = 0;
-          wave += 1;
-          spawnWave(wave);
-          hud.showToast(`WAVE ${wave} — REINFORCEMENTS INBOUND!`, '#facc15');
+      if (mode !== 'uber') {
+        const anyWaveEnemyEnabled =
+          BASE_SHIP_STATS.enableEnemyShips || BASE_SHIP_STATS.enableOctopus;
+        const enemiesLeft =
+          ships.filter((s) => s.alive && s.team === 'yellow').length +
+          monsters.octopuses.filter((o) => o.alive).length;
+        if (anyWaveEnemyEnabled && enemiesLeft === 0) {
+          waveBannerTimer += dt;
+          if (waveBannerTimer > 1.8) {
+            waveBannerTimer = 0;
+            wave += 1;
+            spawnWave(wave);
+            hud.showToast(`WAVE ${wave} — REINFORCEMENTS INBOUND!`, '#facc15');
+          }
         }
       }
       // Pass current screen-up compass north into minimap
@@ -1247,12 +1444,14 @@ function animate(now) {
         },
       };
       hud.update(player, ships, itemManager.items, {
+        mode,
         sunkCount,
         wave,
         charge: hudCharge,
         radarNorth,
         monsters,
         cover: coverManager,
+        delivery: deliveryManager,
       });
     } else if (phase === 'menu') {
       const yellows = ships.filter((s) => s.alive && s.team === 'yellow').length;
@@ -1266,7 +1465,7 @@ function animate(now) {
             id: nextShipId++,
             team: yellows < wantYellows ? 'yellow' : 'blue',
             isPlayer: false,
-            bomberMode: board,
+            bomberMode: mode === 'bomber',
             pos: pt,
             dir: pt,
           })

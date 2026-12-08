@@ -17,6 +17,7 @@ import {
 } from './planet.js';
 import { toonMat, glowMat, addInkEdges } from './toon.js';
 import { getSoftGlowTexture } from './environment.js';
+import { sound } from './audio.js';
 
 // Shared geometries/materials for wake foam, contact shadow & cannon barrels
 const CANNON_BARREL_GEO = new THREE.CylinderGeometry(0.22, 0.3, 1.55, 8);
@@ -110,7 +111,7 @@ export class Ship {
     this.throttle = this.isPlayer ? 0.5 : 0.75;
     this.turnInput = 0;
     this.heelAngle = 0;
-    this.radius = 2.6;
+    this.radius = this.team === 'yellow' ? 2.86 : 2.6;
 
     // Upgrade levels (Bomber mode uses 1-unit Fire Up, Extra Active Cannon, and Time Bomb)
     this.levels = {
@@ -127,6 +128,10 @@ export class Ship {
 
     this.hasTimeBomb = false;
     this.activeBombs = 0;
+    this.boostGauge = this.isPlayer ? 0.5 : 0; // 0.0 - 1.0 (starts at 50% for player)
+    this.boostInput = false;
+    this.isBoosting = false;
+    this.cargoSpeedMult = 1.0;
 
     this.maxHp = options.maxHp || BASE_SHIP_STATS.maxHp;
     this.hp = this.maxHp;
@@ -134,6 +139,7 @@ export class Ship {
     this.sinking = false;
     this.sinkTimer = 0;
     this.hitFlash = 0;
+    this.stunTimer = 0;
 
     this.portCooldown = 0;
     this.starboardCooldown = 0;
@@ -180,6 +186,7 @@ export class Ship {
     }
 
     this._buildEnergyRing();
+    this._buildStunVisual();
 
     this.hpBar = null;
     if (!this.isPlayer) {
@@ -190,7 +197,14 @@ export class Ship {
   // ---- Derived Stat Getters ----
   getMaxSpeed() {
     const base = this.team === 'yellow' ? BASE_SHIP_STATS.enemySpeed : BASE_SHIP_STATS.shipSpeed;
-    return base * (1 + (this.levels.shipSpeed - 1) * 0.14);
+    const boost = this.isBoosting ? Math.max(1.1, BASE_SHIP_STATS.uberBoostMult || 1.55) : 1.0;
+    return base * (1 + (this.levels.shipSpeed - 1) * 0.14) * this.cargoSpeedMult * boost;
+  }
+
+  addBoostGauge(amount = 0.5) {
+    const prev = this.boostGauge;
+    this.boostGauge = Math.min(1.0, Math.max(0, this.boostGauge + amount));
+    return this.boostGauge > prev + 0.001;
   }
 
   getTurnRate() {
@@ -198,7 +212,11 @@ export class Ship {
   }
 
   getReloadTime() {
-    return Math.max(0.75, BASE_SHIP_STATS.reloadTime * Math.pow(0.87, this.levels.fireRate - 1));
+    const base =
+      this.team === 'yellow'
+        ? BASE_SHIP_STATS.enemyReloadTime || BASE_SHIP_STATS.reloadTime
+        : BASE_SHIP_STATS.reloadTime;
+    return Math.max(0.75, base * Math.pow(0.87, this.levels.fireRate - 1));
   }
 
   getBallSpeed() {
@@ -305,6 +323,9 @@ export class Ship {
       return true;
     }
     if (this.levels[itemId] !== undefined) {
+      if (itemId === 'shipSpeed' && this.isPlayer) {
+        this.addBoostGauge(0.5);
+      }
       if (this.levels[itemId] >= 8) return false;
       this.levels[itemId] += 1;
       if ((itemId === 'cannonRange' || itemId === 'blastRadius') && this.isPlayer) {
@@ -335,11 +356,20 @@ export class Ship {
   }
 
   canFire(side) {
-    if (!this.alive) return false;
+    if (!this.alive || this.stunTimer > 0) return false;
     if (this.bomberMode && this.activeBombs >= this.getMaxActiveBombs()) {
       return false;
     }
     return side === 'port' ? this.portCooldown <= 0 : this.starboardCooldown <= 0;
+  }
+
+  applyStun(duration = BASE_SHIP_STATS.splashStunDuration || 2.5) {
+    if (!this.alive || duration <= 0) return;
+    this.stunTimer = Math.max(this.stunTimer, duration);
+    this.speed *= 0.3;
+    this.turnInput = 0;
+    this.hitFlash = Math.max(this.hitFlash, 0.22);
+    if (this.stunVisual) this.stunVisual.visible = true;
   }
 
   triggerCooldown(side) {
@@ -368,7 +398,7 @@ export class Ship {
     const R = getPlanetRadius();
     const board = isBoardMode();
     this._updateWakes(dt, R);
-    this._updateDriftSplashes(dt, R);
+    this._updateDriftSplashes(dt, R, allShips);
 
     if (this.sinking) {
       this.sinkTimer += dt;
@@ -382,6 +412,26 @@ export class Ship {
 
     if (this.portCooldown > 0) this.portCooldown = Math.max(0, this.portCooldown - dt);
     if (this.starboardCooldown > 0) this.starboardCooldown = Math.max(0, this.starboardCooldown - dt);
+    if (this.stunTimer > 0) {
+      this.stunTimer = Math.max(0, this.stunTimer - dt);
+      if (this.stunVisual) {
+        this.stunVisual.visible = this.stunTimer > 0;
+        this.stunVisual.rotation.y = time * 5.2;
+        this.stunVisual.position.y = 6.2 + Math.sin(time * 6.5) * 0.22;
+      }
+    } else if (this.stunVisual && this.stunVisual.visible) {
+      this.stunVisual.visible = false;
+    }
+    if (this.boostInput && this.boostGauge > 0) {
+      this.isBoosting = true;
+      const tankSeconds = Math.max(1.0, BASE_SHIP_STATS.uberBoostDuration || 6.0);
+      this.boostGauge = Math.max(0, this.boostGauge - dt / tankSeconds);
+      if (this.boostGauge <= 0) this.isBoosting = false;
+      if (this.bowWaveMat) this.bowWaveMat.color.setHex(0x38f8ff);
+    } else {
+      this.isBoosting = false;
+      if (this.bowWaveMat) this.bowWaveMat.color.setHex(0xf4fcff);
+    }
 
     if (this.hitFlash > 0) {
       this.hitFlash = Math.max(0, this.hitFlash - dt);
@@ -403,35 +453,39 @@ export class Ship {
       }
     }
 
-    // Weighty naval acceleration
-    const targetSpeed = this.getMaxSpeed() * this.throttle;
-    this.speed += (targetSpeed - this.speed) * Math.min(1, dt * 2.6);
+    // Weighty naval acceleration (snappier burst while boosting; halted when stunned)
+    const stunned = this.stunTimer > 0;
+    const effThrottle = stunned ? 0 : this.isBoosting ? Math.max(this.throttle, 0.7) : this.throttle;
+    const targetSpeed = this.getMaxSpeed() * effThrottle;
+    const accelRate = stunned ? 4.5 : this.isBoosting ? 5.2 : 2.6;
+    this.speed += (targetSpeed - this.speed) * Math.min(1, dt * accelRate);
 
-    // Rudder turning around local `up`
+    // Rudder turning around local `up` (disabled while stunned)
     const speedFactor = 0.45 + 0.55 * (this.speed / Math.max(1, this.getMaxSpeed()));
-    const dHeading = this.turnInput * this.getTurnRate() * speedFactor * dt;
+    const dHeading = stunned ? 0 : this.turnInput * this.getTurnRate() * speedFactor * dt;
     rotateAroundUp(this.forward, this.up, dHeading);
 
     // Advance across board or sphere
     advanceWorldPose(this.position, this.up, this.forward, this.speed * dt, 4.2, false);
 
     if (board) {
-      // Smoothly deflect off board borders if sailing into an edge
-      const edgeB = getBoardHalfSize() - 4.25;
+      // Smoothly deflect off board borders & back rocky cliff walls (-X, -Z)
+      const B = getBoardHalfSize();
+      const frontMax = B - 4.25;
+      const cliffMin = -B + 7.65;
       const deflectRate = this.getTurnRate() * 1.5;
-      if (this.position.x >= edgeB && this.forward.x > 0) {
+      if (this.position.x >= frontMax && this.forward.x > 0) {
         deflectForwardFromNormal(this.forward, this.up, _tmpTan.set(-1, 0, 0), this.turnInput, dt, deflectRate);
-      } else if (this.position.x <= -edgeB && this.forward.x < 0) {
+      } else if (this.position.x <= cliffMin && this.forward.x < 0) {
         deflectForwardFromNormal(this.forward, this.up, _tmpTan.set(1, 0, 0), this.turnInput, dt, deflectRate);
       }
-      if (this.position.z >= edgeB && this.forward.z > 0) {
+      if (this.position.z >= frontMax && this.forward.z > 0) {
         deflectForwardFromNormal(this.forward, this.up, _tmpTan.set(0, 0, -1), this.turnInput, dt, deflectRate);
-      } else if (this.position.z <= -edgeB && this.forward.z < 0) {
+      } else if (this.position.z <= cliffMin && this.forward.z < 0) {
         deflectForwardFromNormal(this.forward, this.up, _tmpTan.set(0, 0, 1), this.turnInput, dt, deflectRate);
       }
 
       // Corner Harbor Bastion collision on Isometric Board
-      const B = getBoardHalfSize();
       const bx = -B + 7.5;
       const bz = -B + 7.5;
       const minD = 14.0 + this.radius;
@@ -489,18 +543,17 @@ export class Ship {
 
     setSurfaceQuaternion(this.up, this.forward, this.surfaceQuat);
 
-    // Track continuous sharp-turn angle at high speed + timed burst & cooldown
+    // Track continuous sharp-turn angle while boosting + timed burst & cooldown
     if (this.splashCooldownTimer > 0) {
       this.splashCooldownTimer = Math.max(0, this.splashCooldownTimer - dt);
     }
 
-    const minSplashSpeed = BASE_SHIP_STATS.splashMinSpeed || 5.2;
     const minSplashAngle = BASE_SHIP_STATS.splashMinAngle ?? 35;
     const maxBurst = Math.max(0.2, BASE_SHIP_STATS.splashMaxBurst || 0.85);
     const splashCd = Math.max(0, BASE_SHIP_STATS.splashCooldown ?? 1.4);
     const turnSign = Math.abs(this.turnInput) > 0.5 ? Math.sign(this.turnInput) : 0;
 
-    if (this.splashCooldownTimer <= 0 && turnSign !== 0 && this.speed >= minSplashSpeed) {
+    if (this.splashCooldownTimer <= 0 && turnSign !== 0 && this.isBoosting) {
       if (turnSign !== this.turnAccumDir) {
         this.turnAccumDir = turnSign;
         this.turnAccumDeg = 0;
@@ -519,7 +572,7 @@ export class Ship {
     const isDriftSplashing =
       this.splashCooldownTimer <= 0 &&
       turnSign !== 0 &&
-      this.speed >= minSplashSpeed &&
+      this.isBoosting &&
       this.turnAccumDeg >= minSplashAngle &&
       this.splashBurstElapsed < maxBurst;
 
@@ -537,8 +590,10 @@ export class Ship {
     const bob = Math.sin(time * 2.1 + this.id * 1.7) * 0.16;
     const pitch = Math.cos(time * 1.7 + this.id * 2.3) * 0.035;
     const heelMult = isDriftSplashing ? 0.24 : 0.14;
-    const targetHeel = -this.turnInput * heelMult * (this.speed / Math.max(1, this.getMaxSpeed()));
-    this.heelAngle += (targetHeel - this.heelAngle) * Math.min(1, dt * 5.2);
+    const targetHeel = stunned
+      ? Math.sin(time * 13.0 + this.id) * 0.18
+      : -this.turnInput * heelMult * (this.speed / Math.max(1, this.getMaxSpeed()));
+    this.heelAngle += (targetHeel - this.heelAngle) * Math.min(1, dt * (stunned ? 10 : 5.2));
 
     this.mesh.position.copy(this.position).addScaledVector(this.up, bob);
     _tiltEuler.set(pitch, 0, this.heelAngle);
@@ -564,9 +619,18 @@ export class Ship {
       this.aimGuides.position.copy(this.position);
       this.aimGuides.quaternion.copy(this.surfaceQuat);
 
-      const showPort = Boolean(this.aimState.port);
-      const showStbd = Boolean(this.aimState.starboard);
-      this.aimGuides.visible = showPort || showStbd;
+      const showPort = Boolean(this.aimState.port) && !this.aimState.cancel;
+      const showStbd = Boolean(this.aimState.starboard) && !this.aimState.cancel;
+      const showCancel = Boolean(this.aimState.cancel && (this.aimState.port || this.aimState.starboard));
+      this.aimGuides.visible = showPort || showStbd || showCancel;
+
+      if (this.cancelGuide) {
+        this.cancelGuide.visible = showCancel;
+        if (showCancel) {
+          const pulse = 1.0 + Math.sin(time * 8.0) * 0.06;
+          this.cancelGuide.scale.set(pulse, 1, pulse);
+        }
+      }
 
       if (showPort) {
         this._updateTrajectoryGuide(
@@ -791,7 +855,7 @@ export class Ship {
     }
   }
 
-  _updateDriftSplashes(dt, R) {
+  _updateDriftSplashes(dt, R, allShips = []) {
     const board = isBoardMode();
 
     for (let i = this.splashShields.length - 1; i >= 0; i--) {
@@ -816,6 +880,33 @@ export class Ship {
           s.up.addScaledVector(s.vel, (dt * (1 - t)) / R).normalize();
           s.position.copy(s.up).multiplyScalar(R);
           s.group.position.copy(s.position);
+        }
+
+        // Stun & push back opposing ships hit by the splash wave!
+        if (t < 0.85 && allShips && allShips.length > 0) {
+          const stunDur = Math.max(0.25, BASE_SHIP_STATS.splashStunDuration || 2.5);
+          for (const other of allShips) {
+            if (!other.alive || other.team === this.team) continue;
+            const d = worldSurfaceDistance(s.position, other.position);
+            if (d <= s.radius + other.radius + 0.65) {
+              const wasStunned = other.stunTimer > 0.2;
+              other.applyStun(stunDur);
+              const away = worldTangentDirection(s.position, other.up, other.position, _tmpTan);
+              if (away) {
+                const push = dt * 6.5;
+                if (board) {
+                  other.position.x += away.x * push;
+                  other.position.z += away.z * push;
+                } else {
+                  other.up.addScaledVector(away, push / R).normalize();
+                  other.position.copy(other.up).multiplyScalar(R);
+                }
+              }
+              if (!wasStunned && this.isPlayer) {
+                sound.playSplash(0.95);
+              }
+            }
+          }
         }
 
         const fade = t < 0.55 ? 1 : 1 - (t - 0.55) / 0.45;
@@ -1235,6 +1326,101 @@ export class Ship {
 
     this.portTrajectory = buildTrajectorySide();
     this.starboardTrajectory = buildTrajectorySide();
+
+    // Visible red Cancel Ring + "✕ CANCEL" badge when dragging cursor back onto your flagship
+    const cancelGroup = new THREE.Group();
+    cancelGroup.visible = false;
+    const cancelRingGeo = new THREE.RingGeometry(3.45, 4.0, 36);
+    cancelRingGeo.rotateX(-Math.PI / 2);
+    this._curveGeometryToSphere(cancelRingGeo, 0.08, R);
+    cancelGroup.add(
+      new THREE.Mesh(
+        cancelRingGeo,
+        new THREE.MeshBasicMaterial({
+          color: 0xff5a5f,
+          transparent: true,
+          opacity: 0.92,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        })
+      )
+    );
+    const cancelFillGeo = new THREE.CircleGeometry(3.45, 32);
+    cancelFillGeo.rotateX(-Math.PI / 2);
+    this._curveGeometryToSphere(cancelFillGeo, 0.05, R);
+    cancelGroup.add(
+      new THREE.Mesh(
+        cancelFillGeo,
+        new THREE.MeshBasicMaterial({
+          color: 0xff5a5f,
+          transparent: true,
+          opacity: 0.16,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        })
+      )
+    );
+    const cc = document.createElement('canvas');
+    cc.width = 220;
+    cc.height = 72;
+    const cctx = cc.getContext('2d');
+    cctx.fillStyle = 'rgba(69, 10, 10, 0.88)';
+    cctx.strokeStyle = '#ff6b6b';
+    cctx.lineWidth = 4;
+    cctx.beginPath();
+    cctx.roundRect(8, 8, cc.width - 16, cc.height - 16, 16);
+    cctx.fill();
+    cctx.stroke();
+    cctx.font = 'bold 30px Consolas, monospace';
+    cctx.textAlign = 'center';
+    cctx.textBaseline = 'middle';
+    cctx.fillStyle = '#fecaca';
+    cctx.fillText('✕ CANCEL', cc.width / 2, cc.height / 2 + 1);
+    const cancelTex = new THREE.CanvasTexture(cc);
+    const cancelSprite = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: cancelTex,
+        transparent: true,
+        depthTest: false,
+        toneMapped: false,
+      })
+    );
+    cancelSprite.position.set(0, 6.2, 0);
+    cancelSprite.scale.set(6.8, 2.25, 1);
+    cancelGroup.add(cancelSprite);
+    this.aimGuides.add(cancelGroup);
+    this.cancelGuide = cancelGroup;
+  }
+
+  _buildStunVisual() {
+    const g = new THREE.Group();
+    g.position.set(0, 6.2, 0);
+    g.visible = false;
+
+    const ringGeo = new THREE.TorusGeometry(1.55, 0.08, 6, 24);
+    ringGeo.rotateX(Math.PI / 2);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0x38f8ff,
+      transparent: true,
+      opacity: 0.85,
+      toneMapped: false,
+    });
+    g.add(new THREE.Mesh(ringGeo, ringMat));
+
+    const starGeo = new THREE.OctahedronGeometry(0.38, 0);
+    const starMat = new THREE.MeshBasicMaterial({
+      color: 0xfef08a,
+      toneMapped: false,
+    });
+    for (let i = 0; i < 3; i++) {
+      const a = (i / 3) * Math.PI * 2;
+      const star = new THREE.Mesh(starGeo, starMat);
+      star.position.set(Math.cos(a) * 1.55, 0.1, Math.sin(a) * 1.55);
+      g.add(star);
+    }
+
+    this.mesh.add(g);
+    this.stunVisual = g;
   }
 
   _buildEnergyRing() {

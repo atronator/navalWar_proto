@@ -22,13 +22,14 @@ export const DEFAULT_SHIP_STATS = {
   shipSpeed: 7.2,         // Player & ally sailing speed (units/sec)
   enemySpeed: 7.2,        // Enemy AI sailing speed (units/sec)
   turnRate: 0.72,         // Deliberate rudder turning (rad/sec)
-  splashMinSpeed: 5.2,    // Min ship speed to kick up a hockey-stop drift splash shield
-  splashMinAngle: 35,     // Min continuous turning angle (degrees) before drift splash triggers
+  splashMinAngle: 35,     // Min continuous turning angle (degrees) while boosting before drift splash triggers
   splashDuration: 0.55,   // How long each drift splash curtain lingers to block flames (s)
   splashMaxBurst: 0.85,   // Max continuous duration of a single splash burst (s)
   splashCooldown: 1.4,    // Cooldown after a burst before another splash can trigger (s)
   splashRadius: 2.8,      // Flame-blocking radius of each drift splash wall segment
-  reloadTime: 2.6,        // Default seconds between broadsides per side
+  splashStunDuration: 2.5,// Seconds an enemy ship is stunned when hit by a drift splash wave
+  reloadTime: 2.6,        // Default seconds between broadsides per side (player)
+  enemyReloadTime: 2.6,   // Default seconds between broadsides per side (enemy)
   ballSpeed: 21.0,        // Player & ally cannonball horizontal speed
   enemyBallSpeed: 21.0,   // Enemy cannonball horizontal speed
   cannonScale: 1.0,       // Visual scale multiplier for ship cannons & cannonballs (0.5x - 2.5x)
@@ -55,26 +56,100 @@ export const DEFAULT_SHIP_STATS = {
   enableLargeBombFish: true,
   enableFishSchools: true,
   enableOctopus: true,
+  uberCargoCount: 8,      // Max free-floating cargo crates in Uber Delivery
+  uberCargoSpacing: 4.6,  // Follow distance between towed cargo trailers
+  uberCargoDrag: 0.035,   // Speed penalty per towed crate (0 - 0.12)
+  uberWaveInterval: 45,   // Seconds between hard enemy waves in Uber Delivery
+  uberBoostDuration: 6.0, // Duration of Speed Boost pickup (seconds)
+  uberBoostMult: 1.55,    // Speed multiplier while Speed Boost is active
+  uberVipBonus: 0.30,     // Bonus multiplier per delivered VIP Cargo crate (+30%)
+  uberVipTimeSec: 10,     // Extra time (s) granted per required VIP package
+  uberTimeBufferMult: 1.25,// Multiplier on estimated route travel time
+  uberTimeBufferFlat: 12, // Flat safety buffer (s) added to each shipment timer
+  itemSpawnInterval: 4.5, // Seconds between item buoy spawns
+  maxAmbientItems: 14,    // Max ambient item buoys on the ocean at once
+  enemyDropChance: 1.0,   // Probability (0-1) a sunk enemy ship drops an item
+  weightRepair: 0.45,     // Spawn weight for Hull Timber (repair)
+  weightWaveBomb: 0.35,   // Spawn weight for Wave Bomb
+  enableItemShipSpeed: true,
+  enableItemFireRate: true,
+  enableItemBallSpeed: true,
+  enableItemCannonCount: true,
+  enableItemBlastRadius: true,
+  enableItemCannonRange: true,
+  enableItemRepair: true,
+  enableItemWaveBomb: true,
+  enableItemBomberFire: true,
+  enableItemBomberCount: true,
+  enableItemTimeBomb: true,
 };
 
 export const DEBUG_STORAGE_KEY = 'broadside_debug_tuning_v2';
 
+export const MODE_LABELS = {
+  skirmish: 'FLEET SKIRMISH',
+  solo: 'SOLO CAPTAIN',
+  bomber: 'BOMBER SEA',
+  uber: 'UBER DELIVERY',
+};
+
+// Optional per-mode default overrides (add new modes here!)
+export const MODE_DEFAULT_OVERRIDES = {
+  skirmish: {},
+  solo: {},
+  bomber: {},
+  uber: {
+    enemyCount: 3,
+    enableOctopus: false,
+  },
+};
+
 export const BASE_SHIP_STATS = { ...DEFAULT_SHIP_STATS };
 
-// Hydrate saved debug tuning settings from localStorage if present
-try {
-  const raw = typeof localStorage !== 'undefined' && localStorage.getItem(DEBUG_STORAGE_KEY);
-  if (raw) {
-    const saved = JSON.parse(raw);
-    for (const key of Object.keys(DEFAULT_SHIP_STATS)) {
-      if (typeof saved[key] === typeof DEFAULT_SHIP_STATS[key]) {
-        BASE_SHIP_STATS[key] = saved[key];
+export function getModeDefaults(mode = 'skirmish') {
+  return { ...DEFAULT_SHIP_STATS, ...(MODE_DEFAULT_OVERRIDES[mode] || {}) };
+}
+
+export function getDebugStorageKey(mode = 'skirmish') {
+  return `${DEBUG_STORAGE_KEY}_${mode}`;
+}
+
+export function loadModeDebugStats(mode = 'skirmish') {
+  const defaults = getModeDefaults(mode);
+  Object.assign(BASE_SHIP_STATS, defaults);
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const raw =
+      localStorage.getItem(getDebugStorageKey(mode)) ??
+      localStorage.getItem(DEBUG_STORAGE_KEY);
+    if (raw) {
+      const saved = JSON.parse(raw);
+      for (const key of Object.keys(defaults)) {
+        if (typeof saved[key] === typeof defaults[key]) {
+          BASE_SHIP_STATS[key] = saved[key];
+        }
       }
     }
+  } catch {
+    // ignore storage errors
   }
-} catch {
-  // ignore storage errors
 }
+
+export function saveModeDebugStats(mode = 'skirmish') {
+  localStorage.setItem(getDebugStorageKey(mode), JSON.stringify(BASE_SHIP_STATS));
+}
+
+export function resetModeDebugStats(mode = 'skirmish') {
+  Object.assign(BASE_SHIP_STATS, getModeDefaults(mode));
+  try {
+    localStorage.removeItem(getDebugStorageKey(mode));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+// Initial hydration for default mode
+loadModeDebugStats('skirmish');
 
 export const ITEM_TYPES = {
   shipSpeed: {

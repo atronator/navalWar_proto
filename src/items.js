@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BOMBER_ITEM_LIST, ISLANDS, ITEM_LIST, ITEM_TYPES } from './config.js';
+import { BASE_SHIP_STATS, BOMBER_ITEM_LIST, ISLANDS, ITEM_LIST, ITEM_TYPES } from './config.js';
 import {
   getBoardHalfSize,
   getPlanetRadius,
@@ -18,6 +18,25 @@ const SHELL_BAND_GEO = new THREE.TorusGeometry(1.42, 0.16, 6, 10);
 SHELL_BAND_GEO.rotateX(Math.PI / 2);
 const RING_GEO = new THREE.RingGeometry(1.65, 2.05, 24);
 RING_GEO.rotateX(-Math.PI / 2);
+
+const ITEM_TOGGLE_KEY = {
+  shipSpeed: 'enableItemShipSpeed',
+  fireRate: 'enableItemFireRate',
+  ballSpeed: 'enableItemBallSpeed',
+  cannonCount: 'enableItemCannonCount',
+  blastRadius: 'enableItemBlastRadius',
+  cannonRange: 'enableItemCannonRange',
+  repair: 'enableItemRepair',
+  waveBomb: 'enableItemWaveBomb',
+  bomberFire: 'enableItemBomberFire',
+  bomberCount: 'enableItemBomberCount',
+  timeBomb: 'enableItemTimeBomb',
+};
+
+function isItemEnabled(itemId) {
+  const key = ITEM_TOGGLE_KEY[itemId];
+  return !key || BASE_SHIP_STATS[key] !== false;
+}
 
 const UP_Y = new THREE.Vector3(0, 1, 0);
 const spriteCache = new Map();
@@ -69,26 +88,45 @@ export class ItemManager {
 
   pickRandomType(allowRepair = true) {
     const basePool = this.bomberArenaMode ? BOMBER_ITEM_LIST : ITEM_LIST;
-    const pool = allowRepair || this.bomberArenaMode
-      ? basePool
-      : basePool.filter((t) => t.id !== 'repair');
-    const total = pool.reduce((sum, t) => sum + t.weight, 0);
+    const pool = basePool.filter(
+      (t) => isItemEnabled(t.id) && (allowRepair || this.bomberArenaMode || t.id !== 'repair')
+    );
+    if (pool.length === 0) return null;
+    const getWeight = (t) => {
+      if (t.id === 'repair') return Math.max(0, BASE_SHIP_STATS.weightRepair ?? t.weight);
+      if (t.id === 'waveBomb') return Math.max(0, BASE_SHIP_STATS.weightWaveBomb ?? t.weight);
+      return t.weight;
+    };
+    const total = pool.reduce((sum, t) => sum + getWeight(t), 0);
+    if (total <= 0) return pool[0];
     let r = Math.random() * total;
     for (const def of pool) {
-      r -= def.weight;
+      r -= getWeight(def);
       if (r <= 0) return def;
     }
     return pool[0];
   }
 
-  // Backward-compatible alias used by sphere callers
-  spawnAtDir(dirOrPos, typeId = null, wrapped = false) {
-    return this.spawnAtPoint(dirOrPos, typeId, wrapped);
+  removeByItemId(itemId) {
+    for (let i = this.items.length - 1; i >= 0; i--) {
+      const it = this.items[i];
+      if (it.def.id === itemId) {
+        this.scene.remove(it.mesh);
+        it.ring.material.dispose();
+        this.items.splice(i, 1);
+      }
+    }
   }
 
-  spawnAtPoint(posOrDir, typeId = null, wrapped = false) {
+  // Backward-compatible alias used by sphere callers
+  spawnAtDir(dirOrPos, typeId = null, wrapped = false, flyToPlayer = false) {
+    return this.spawnAtPoint(dirOrPos, typeId, wrapped, flyToPlayer);
+  }
+
+  spawnAtPoint(posOrDir, typeId = null, wrapped = false, flyToPlayer = false) {
     const board = isBoardMode();
     const def = typeId ? ITEM_TYPES[typeId] : this.pickRandomType(true);
+    if (!def) return null;
     const group = new THREE.Group();
 
     const creamMat = toonMat(0xf5efe0);
@@ -167,6 +205,7 @@ export class ItemManager {
       group.quaternion.setFromUnitVectors(UP_Y, dir);
     }
 
+    group.scale.setScalar(1.5);
     this.scene.add(group);
     const item = {
       def,
@@ -178,6 +217,12 @@ export class ItemManager {
       shellRadius: wrapped ? 1.95 : 0,
       pos,
       dir,
+      startPos: pos.clone(),
+      startDir: dir.clone(),
+      flyToPlayer: Boolean(flyToPlayer && !wrapped),
+      flyDelay: 0.45,
+      flyAge: 0,
+      flyDuration: 0.69,
       age: 0,
       phase: Math.random() * Math.PI * 2,
     };
@@ -209,14 +254,20 @@ export class ItemManager {
     const player = ships.find((s) => s.isPlayer);
     const hasTimeBomb = Boolean(player && player.hasTimeBomb);
     const timeBombOnBoard = this.items.some((it) => it.def.id === 'timeBomb');
-    if (!hasTimeBomb && !timeBombOnBoard && Math.random() < 0.45) {
+    if (isItemEnabled('timeBomb') && !hasTimeBomb && !timeBombOnBoard && Math.random() < 0.45) {
       return 'timeBomb';
     }
-    return Math.random() < 0.55 ? 'bomberFire' : 'bomberCount';
+    const canFire = isItemEnabled('bomberFire');
+    const canCount = isItemEnabled('bomberCount');
+    if (canFire && canCount) return Math.random() < 0.55 ? 'bomberFire' : 'bomberCount';
+    if (canFire) return 'bomberFire';
+    if (canCount) return 'bomberCount';
+    if (isItemEnabled('timeBomb')) return 'timeBomb';
+    return null;
   }
 
   _spawnOneNeutralShell(playerPos, itemId) {
-    if (!this.findSafeSpawnPoint) return null;
+    if (!this.findSafeSpawnPoint || !itemId) return null;
     let pt = null;
     for (let attempt = 0; attempt < 25; attempt++) {
       const candidate = this.findSafeSpawnPoint(playerPos, 15, 50);
@@ -283,18 +334,20 @@ export class ItemManager {
     const R = getPlanetRadius();
     const board = isBoardMode();
 
+    const interval = Math.max(0.5, BASE_SHIP_STATS.itemSpawnInterval || 4.5);
+    const maxAmbient = Math.max(0, Math.round(BASE_SHIP_STATS.maxAmbientItems ?? this.maxAmbientItems));
     if (!this.bomberArenaMode) {
       this.spawnTimer -= dt;
       if (this.spawnTimer <= 0) {
-        this.spawnTimer = 4.5;
-        if (this.items.length < this.maxAmbientItems) {
+        this.spawnTimer = interval;
+        if (this.items.length < maxAmbient) {
           this.spawnAmbient();
         }
       }
     } else if (this.items.length < this.maxBomberItems && this.findSafeSpawnPoint) {
       this.bomberRespawnTimer -= dt;
       if (this.bomberRespawnTimer <= 0) {
-        this.bomberRespawnTimer = 4.0 + Math.random() * 2.0;
+        this.bomberRespawnTimer = interval;
         const player = ships.find((s) => s.isPlayer);
         const itemId = this._pickBomberItemId(ships);
         this._spawnOneNeutralShell(player ? player.position : null, itemId);
@@ -304,6 +357,51 @@ export class ItemManager {
     for (let i = this.items.length - 1; i >= 0; i--) {
       const it = this.items[i];
       it.age += dt;
+
+      if (it.flyToPlayer) {
+        const player = ships.find((s) => s.isPlayer && s.alive);
+        if (player) {
+          if (it.flyDelay > 0) {
+            it.flyDelay -= dt;
+            const bob = Math.sin(time * 2.6 + it.phase) * 0.24;
+            if (board) {
+              it.mesh.position.set(it.pos.x, bob, it.pos.z);
+            } else {
+              it.mesh.position.copy(it.dir).multiplyScalar(R + bob);
+            }
+            it.mesh.children[0].rotation.y = time * 1.4 + it.phase;
+            continue;
+          }
+          it.flyAge += dt;
+          const t = Math.min(1, it.flyAge / it.flyDuration);
+          const ease = 1 - Math.pow(1 - t, 2.2);
+          const arcH = Math.sin(t * Math.PI) * 4.5;
+          if (board) {
+            it.pos.x = it.startPos.x + (player.position.x - it.startPos.x) * ease;
+            it.pos.z = it.startPos.z + (player.position.z - it.startPos.z) * ease;
+            it.mesh.position.set(it.pos.x, arcH, it.pos.z);
+          } else {
+            it.dir.copy(it.startDir).lerp(player.up, ease).normalize();
+            it.pos.copy(it.dir).multiplyScalar(R);
+            it.mesh.position.copy(it.dir).multiplyScalar(R + arcH);
+            it.mesh.quaternion.setFromUnitVectors(UP_Y, it.dir);
+          }
+          it.mesh.children[0].rotation.y = time * 3.6 + it.phase;
+          it.mesh.scale.setScalar(1.5 * (1.0 - t * 0.3));
+
+          if (t >= 1) {
+            const applied = player.applyUpgrade(it.def.id);
+            sound.playPickup();
+            this.onPlayerPickup?.(it.def, applied);
+            this.scene.remove(it.mesh);
+            it.ring.material.dispose();
+            this.items.splice(i, 1);
+          }
+          continue;
+        } else {
+          it.flyToPlayer = false;
+        }
+      }
 
       const bob = it.wrapped ? Math.sin(time * 1.4 + it.phase) * 0.06 : Math.sin(time * 2.6 + it.phase) * 0.24;
       if (board) {
@@ -321,7 +419,7 @@ export class ItemManager {
       if (!it.wrapped) {
         for (const ship of ships) {
           if (!ship.alive) continue;
-          if (worldSurfaceDistance(ship.position, it.pos) <= ship.radius + 2.3) {
+          if (worldSurfaceDistance(ship.position, it.pos) <= ship.radius + 2.65) {
             const applied = ship.applyUpgrade(it.def.id);
             if (ship.isPlayer) {
               sound.playPickup();

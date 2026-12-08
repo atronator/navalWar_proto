@@ -17,6 +17,19 @@ export class HudController {
     this.scoreEnemies = document.getElementById('score-enemies');
     this.scoreWave = document.getElementById('score-wave');
 
+    this.scoreboardClassic = document.getElementById('scoreboard-classic');
+    this.scoreboardUber = document.getElementById('scoreboard-uber');
+    this.scorePoints = document.getElementById('score-points');
+    this.scoreCargo = document.getElementById('score-cargo');
+    this.scoreOrderTime = document.getElementById('score-ordertime');
+    this.scoreNextWave = document.getElementById('score-nextwave');
+    this.scoreUberWave = document.getElementById('score-uber-wave');
+    this.boostPill = document.getElementById('boost-pill');
+    this.boostRow = document.getElementById('boost-row');
+    this.boostFill = document.getElementById('boost-fill');
+    this.boostPct = document.getElementById('boost-pct');
+    this.timeUrgentVignette = document.getElementById('time-urgent-vignette');
+
     this.portIndicator = document.getElementById('port-indicator');
     this.stbdIndicator = document.getElementById('starboard-indicator');
     this.portFill = document.getElementById('port-reload-fill');
@@ -67,6 +80,22 @@ export class HudController {
     row.classList.add('pulse');
   }
 
+  pulseMetric(metric) {
+    const map = {
+      hp: this.hpText,
+      boost: this.boostRow,
+      time: this.scoreOrderTime,
+      cargo: this.scoreCargo,
+      points: this.scorePoints,
+      sunk: this.scoreSunk,
+    };
+    const el = map[metric];
+    if (!el) return;
+    el.classList.remove('hud-pulse');
+    void el.offsetWidth;
+    el.classList.add('hud-pulse');
+  }
+
   update(player, ships, items, state) {
     if (!player) return;
 
@@ -83,12 +112,61 @@ export class HudController {
       pip.classList.toggle('active', idx < activePips);
     });
 
-    const enemiesAlive =
-      ships.filter((s) => s.alive && s.team === 'yellow').length +
-      (state.monsters ? state.monsters.getAliveCount() : 0);
-    this.scoreSunk.textContent = String(state.sunkCount);
-    this.scoreEnemies.textContent = String(enemiesAlive);
-    this.scoreWave.textContent = String(state.wave);
+    const isUber = state.mode === 'uber' && state.delivery && state.delivery.active;
+    if (this.scoreboardClassic) this.scoreboardClassic.classList.toggle('hidden', isUber);
+    if (this.scoreboardUber) this.scoreboardUber.classList.toggle('hidden', !isUber);
+
+    if (isUber) {
+      const dm = state.delivery;
+      const n = dm.train.length;
+      const q = dm.requiredQuota;
+      const vip = dm.getTowedVipCount();
+      const vipReq = dm.requiredVipQuota || 0;
+      const vipTag = vipReq > 0 ? ` ★${vip}/${vipReq}` : vip > 0 ? ` ★${vip}` : '';
+      const ready = dm.isOrderReady(n, vip);
+      if (this.scorePoints) this.scorePoints.textContent = String(dm.score);
+      if (this.scoreCargo) {
+        this.scoreCargo.textContent = ready
+          ? `${n}/${q}${vipTag} (+${dm.calculatePayout(n, vip)})`
+          : `${n}/${q}${vipTag}`;
+      }
+      const urgent = dm.isReturnTimeUrgent(player);
+      if (this.scoreOrderTime) {
+        const secs = Math.max(0, Math.ceil(dm.orderTimeLeft ?? 0));
+        this.scoreOrderTime.textContent = `${secs}s`;
+        this.scoreOrderTime.classList.toggle('warn', !urgent && secs <= 15);
+        this.scoreOrderTime.classList.toggle('crit', urgent);
+      }
+      if (this.timeUrgentVignette) {
+        this.timeUrgentVignette.classList.toggle('hidden', !urgent);
+      }
+      if (this.scoreNextWave) {
+        this.scoreNextWave.textContent = `${Math.max(0, Math.ceil(dm.waveTimer))}s`;
+      }
+      if (this.scoreUberWave) this.scoreUberWave.textContent = String(state.wave);
+    } else {
+      const enemiesAlive =
+        ships.filter((s) => s.alive && s.team === 'yellow').length +
+        (state.monsters ? state.monsters.getAliveCount() : 0);
+      this.scoreSunk.textContent = String(state.sunkCount);
+      this.scoreEnemies.textContent = String(enemiesAlive);
+      this.scoreWave.textContent = String(state.wave);
+      if (this.timeUrgentVignette) {
+        this.timeUrgentVignette.classList.add('hidden');
+      }
+    }
+
+    const boostPct = Math.round((player.boostGauge ?? 0) * 100);
+    if (this.boostFill) this.boostFill.style.width = `${boostPct}%`;
+    if (this.boostPct) this.boostPct.textContent = `${boostPct}%`;
+    if (this.boostRow) this.boostRow.classList.toggle('boosting', Boolean(player.isBoosting));
+    if (this.boostPill) {
+      const boosted = Boolean(player.isBoosting);
+      this.boostPill.classList.toggle('hidden', !boosted);
+      if (boosted) {
+        this.boostPill.textContent = '⚡ BOOST';
+      }
+    }
 
     const pRatio = player.getPortReloadRatio();
     const sRatio = player.getStarboardReloadRatio();
@@ -129,14 +207,30 @@ export class HudController {
     }
 
     if (isBoardMode()) {
-      this._drawBoardMinimap(player, ships, items, state.radarNorth, state.monsters, state.cover);
+      this._drawBoardMinimap(
+        player,
+        ships,
+        items,
+        state.radarNorth,
+        state.monsters,
+        state.cover,
+        state.delivery
+      );
     } else {
-      this._drawSphereMinimap(player, ships, items, state.radarNorth, state.monsters, state.cover);
+      this._drawSphereMinimap(
+        player,
+        ships,
+        items,
+        state.radarNorth,
+        state.monsters,
+        state.cover,
+        state.delivery
+      );
     }
   }
 
-  // Isometric Diamond Arena Minimap for Bomber Sea!
-  _drawBoardMinimap(player, ships, items, radarNorth, monsters, cover) {
+  // Isometric Diamond Arena Minimap for Bomber Sea & Uber Delivery!
+  _drawBoardMinimap(player, ships, items, radarNorth, monsters, cover, delivery = null) {
     const ctx = this.minimapCtx;
     const w = this.minimapCanvas.width;
     const h = this.minimapCanvas.height;
@@ -231,6 +325,91 @@ export class HudController {
       }
     }
 
+    // Uber Delivery: Harbor Drop-Off Zone, Free Cargo, Towed Train & Speed Boosts
+    if (delivery && delivery.active) {
+      const hp = projectXZ(delivery.harborPos.x, delivery.harborPos.z);
+      const ready = delivery.isOrderReady();
+      ctx.beginPath();
+      ctx.arc(hp.x, hp.y, Math.max(5.5, delivery.harborRadius * scale), 0, Math.PI * 2);
+      ctx.fillStyle = ready ? 'rgba(34, 197, 94, 0.48)' : 'rgba(249, 115, 22, 0.34)';
+      ctx.fill();
+      ctx.strokeStyle = ready ? '#4ade80' : '#fb923c';
+      ctx.lineWidth = ready ? 2.0 : 1.6;
+      ctx.stroke();
+
+      // Free floating cargo crates (amber squares; crimson-gold for VIP)
+      for (const c of delivery.freeCrates) {
+        const p = projectXZ(c.position.x, c.position.z);
+        if (c.isVip) {
+          ctx.fillStyle = '#f43f5e';
+          ctx.fillRect(p.x - 2.7, p.y - 2.7, 5.4, 5.4);
+          ctx.strokeStyle = '#fde047';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(p.x - 2.7, p.y - 2.7, 5.4, 5.4);
+        } else {
+          ctx.fillStyle = '#facc15';
+          ctx.fillRect(p.x - 2.3, p.y - 2.3, 4.6, 4.6);
+        }
+      }
+
+      // Speed boost pickups (cyan diamonds)
+      ctx.fillStyle = '#38f8ff';
+      for (const b of delivery.boostPickups) {
+        const p = projectXZ(b.position.x, b.position.z);
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y - 3.2);
+        ctx.lineTo(p.x + 3.2, p.y);
+        ctx.lineTo(p.x, p.y + 3.2);
+        ctx.lineTo(p.x - 3.2, p.y);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      // Time extension pickups (lime circles)
+      if (delivery.timePickups) {
+        ctx.fillStyle = '#a3e635';
+        for (const tp of delivery.timePickups) {
+          const p = projectXZ(tp.position.x, tp.position.z);
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, 2.7, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      // Towed cargo train (emerald-gold linked dots)
+      if (delivery.train.length > 0 && player) {
+        ctx.strokeStyle = '#fde68a';
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        const pp = projectXZ(player.position.x, player.position.z);
+        ctx.moveTo(pp.x, pp.y);
+        for (const c of delivery.train) {
+          const p = projectXZ(c.position.x, c.position.z);
+          ctx.lineTo(p.x, p.y);
+        }
+        ctx.stroke();
+
+        for (const c of delivery.train) {
+          const p = projectXZ(c.position.x, c.position.z);
+          ctx.fillStyle = c.isVip ? '#fbbf24' : '#34d399';
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, c.isVip ? 2.8 : 2.4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      // Enemy-towed VIP crates
+      if (delivery.enemyTows && delivery.enemyTows.size > 0) {
+        ctx.fillStyle = '#f43f5e';
+        for (const tow of delivery.enemyTows.values()) {
+          const p = projectXZ(tow.crate.position.x, tow.crate.position.z);
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, 2.0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+
     // Shelled & unwrapped items
     for (const it of items) {
       const p = projectXZ(it.pos.x, it.pos.z);
@@ -311,7 +490,7 @@ export class HudController {
   }
 
   // Spherical globe radar centered on player's position (near hemisphere inside, far side pinned on horizon rim)
-  _drawSphereMinimap(player, ships, items, radarNorth, monsters, cover) {
+  _drawSphereMinimap(player, ships, items, radarNorth, monsters, cover, delivery = null) {
     const ctx = this.minimapCtx;
     const w = this.minimapCanvas.width;
     const h = this.minimapCanvas.height;
@@ -403,6 +582,98 @@ export class HudController {
         ctx.arc(p.x, p.y, 3.0, 0, Math.PI * 2);
         ctx.fillStyle = '#94a3b8';
         ctx.fill();
+      }
+    }
+
+    // Uber Delivery: Harbor Drop-Off Zone, Free Cargo, Towed Train, Speed Boosts & Enemy VIP Crates
+    if (delivery && delivery.active) {
+      const hp = projectDir(delivery.harborUp);
+      const ready = delivery.isOrderReady();
+      const hrPx = Math.max(5.5, (delivery.harborRadius / (planetR * Math.PI * 0.55)) * mapR);
+      ctx.save();
+      ctx.globalAlpha = hp.farSide ? 0.65 : 1.0;
+      ctx.beginPath();
+      ctx.arc(hp.x, hp.y, hrPx, 0, Math.PI * 2);
+      ctx.fillStyle = ready ? 'rgba(34, 197, 94, 0.48)' : 'rgba(249, 115, 22, 0.34)';
+      ctx.fill();
+      ctx.strokeStyle = ready ? '#4ade80' : '#fb923c';
+      ctx.lineWidth = ready ? 2.0 : 1.6;
+      ctx.stroke();
+      ctx.restore();
+
+      for (const c of delivery.freeCrates) {
+        const p = projectDir(c.up);
+        ctx.save();
+        ctx.globalAlpha = p.farSide ? 0.42 : 1.0;
+        if (c.isVip) {
+          ctx.fillStyle = '#f43f5e';
+          ctx.fillRect(p.x - 2.7, p.y - 2.7, 5.4, 5.4);
+          ctx.strokeStyle = '#fde047';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(p.x - 2.7, p.y - 2.7, 5.4, 5.4);
+        } else {
+          ctx.fillStyle = '#facc15';
+          ctx.fillRect(p.x - 2.3, p.y - 2.3, 4.6, 4.6);
+        }
+        ctx.restore();
+      }
+
+      ctx.fillStyle = '#38f8ff';
+      for (const b of delivery.boostPickups) {
+        const p = projectDir(b.up);
+        if (p.farSide) continue;
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y - 3.2);
+        ctx.lineTo(p.x + 3.2, p.y);
+        ctx.lineTo(p.x, p.y + 3.2);
+        ctx.lineTo(p.x - 3.2, p.y);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      if (delivery.timePickups) {
+        ctx.fillStyle = '#a3e635';
+        for (const tp of delivery.timePickups) {
+          const p = projectDir(tp.up);
+          if (p.farSide) continue;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, 2.7, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      if (delivery.train.length > 0 && player) {
+        ctx.strokeStyle = '#fde68a';
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        const pp = projectDir(player.up);
+        ctx.moveTo(pp.x, pp.y);
+        for (const c of delivery.train) {
+          const p = projectDir(c.up);
+          ctx.lineTo(p.x, p.y);
+        }
+        ctx.stroke();
+
+        for (const c of delivery.train) {
+          const p = projectDir(c.up);
+          ctx.fillStyle = c.isVip ? '#fbbf24' : '#34d399';
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, c.isVip ? 2.8 : 2.4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      if (delivery.enemyTows && delivery.enemyTows.size > 0) {
+        for (const tow of delivery.enemyTows.values()) {
+          const p = projectDir(tow.crate.up);
+          ctx.save();
+          ctx.globalAlpha = p.farSide ? 0.45 : 1.0;
+          ctx.fillStyle = '#f43f5e';
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, 2.0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
       }
     }
 

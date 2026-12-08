@@ -23,9 +23,10 @@ npm start          # node server.mjs, http://127.0.0.1:5173
 5. `combat.update` — projectiles, splashes, blast shadows
 6. `monsters.update` — bomb fish, fish schools, octopuses
 7. `itemManager.update` — bobbing buoys and pickups
-8. wave check: when no enemy ships or octopuses remain, the next wave spawns
-9. `hud.update`
-10. camera framing, then `post.render` (HDR scene target, bloom, depth of field, grade)
+8. `deliveryManager.update` — cargo crates, trailer chain, harbor delivery zone, speed boosts, hard wave timer (Uber Delivery only)
+9. wave check: when no enemy ships or octopuses remain, the next wave spawns (timed hard waves in Uber Delivery)
+10. `hud.update`
+11. camera framing, then `post.render` (HDR scene target, bloom, depth of field, grade)
 
 ```mermaid
 flowchart LR
@@ -36,6 +37,7 @@ flowchart LR
   main --> monsters[monsters.js]
   main --> items[items.js]
   main --> cover[cover.js]
+  main --> delivery[delivery.js]
   main --> hud[hud.js]
   env --> water[water.js]
   env --> toon[toon.js]
@@ -49,13 +51,14 @@ flowchart LR
 
 ## Modes and state
 
-`mode` is `'skirmish' | 'solo' | 'bomber'`. `phase` is `'menu' | 'playing' | 'paused' | 'gameover'`.
+`mode` is `'skirmish' | 'solo' | 'bomber' | 'uber'`. `phase` is `'menu' | 'playing' | 'paused' | 'gameover'`.
 
 | Mode | Topology | What spawns |
 | --- | --- | --- |
 | Fleet Skirmish | sphere | Player, enemy ships, 2 blue allies, monsters, pickups |
 | Solo Captain | sphere | Player, enemy ships, monsters, pickups |
 | Bomber Sea | flat board | Player flagship, wide self-hit blasts, turtles, icebergs, brazier pillars |
+| Uber Delivery | sphere | Player flagship, fixed harbor delivery zone beside lighthouse island with escalating orders (`{3, 5, 7, 9}`), towable cargo & enemy-towed VIP Cargo, booster fuel pickups, enemy ships & bomb fishes, timed hard waves |
 
 The menu background is a live demo (`startBackgroundDemo`): AI ships sail with no player. Changing the mode button while on the menu rebuilds that demo.
 
@@ -81,6 +84,7 @@ The menu background is a live demo (`startBackgroundDemo`): AI ships sail with n
 | `src/ai.js` | `updateShipAI`: steering, targeting, firing for non-player ships |
 | `src/combat.js` | `CombatSystem`: broadsides, cannonballs, bomber kegs, splash, wave bomb, VFX |
 | `src/cover.js` | `CoverManager`: turtles, icebergs, pillars, blast-shadow rays, ship push-out |
+| `src/delivery.js` | `DeliveryManager`: fixed harbor orders (`{3, 5, 7, 9}`), floating/towed cargo trailer chain, extra/VIP multiplier scoring, enemy-towed VIP Cargo drops, bomb-hit cargo loss, speed boost pickups, hard wave timer |
 | `src/monsters.js` | `MonsterManager`: bomb fish, fish schools, octopuses |
 | `src/items.js` | `ItemManager`: buoys, weighted loot table, pickup |
 | `src/hud.js` | `HudController`: DOM HUD, toasts, minimap canvas |
@@ -119,7 +123,7 @@ Water is one `MeshStandardMaterial` (`src/water.js`) with two defines: sphere (t
 
 The debug panel is `#debug-panel` in `index.html`. Slider keys are listed in `debugSliderKeys` in `main.js` and must exist on `DEFAULT_SHIP_STATS` with matching `dbg-<key>` / `val-<key>` elements. Checkboxes are wired separately (`rainEnabled`, `godMode`, the `enable*` enemy toggles).
 
-Save writes `BASE_SHIP_STATS` to `localStorage` under `broadside_debug_tuning_v2`. Unknown or wrong-typed keys in old saves are ignored. Reset restores `DEFAULT_SHIP_STATS`.
+Save writes `BASE_SHIP_STATS` to `localStorage` under `broadside_debug_tuning_v2_<mode>` (per game mode). Unknown or wrong-typed keys in old saves are ignored. Reset restores `getModeDefaults(mode)`.
 
 Camera defaults persist separately: `broadside_default_camera_v2` (sphere) and `broadside_board_camera_v1` (board).
 

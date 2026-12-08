@@ -487,15 +487,39 @@ body::after {
 
 @keyframes statPulse {
   0% {
-    transform: translateX(0);
+    transform: translateX(0) scale(1);
     color: #fff;
   }
   30% {
-    transform: translateX(6px);
+    transform: translateX(6px) scale(1.16);
     color: #f5d07a;
   }
   100% {
-    transform: translateX(0);
+    transform: translateX(0) scale(1);
+  }
+}
+
+.hud-pulse {
+  display: inline-block;
+  animation: hudScalePulse 0.42s ease-out;
+}
+
+.boost-row.hud-pulse {
+  display: flex;
+}
+
+@keyframes hudScalePulse {
+  0% {
+    transform: scale(1);
+    filter: brightness(1);
+  }
+  35% {
+    transform: scale(1.32);
+    filter: brightness(1.45);
+  }
+  100% {
+    transform: scale(1);
+    filter: brightness(1);
   }
 }
 
@@ -766,6 +790,106 @@ body::after {
 .mode-btn.bomber-card.active {
   border-color: #facc15;
   background: rgba(234, 179, 8, 0.22);
+}
+
+.mode-btn.uber-card.active {
+  border-color: #34d399;
+  background: rgba(16, 185, 129, 0.22);
+}
+
+.score-val.green {
+  color: #34d399;
+}
+
+.score-val.warn {
+  color: #fb923c;
+}
+
+.score-val.crit {
+  color: #ff4d4f;
+  font-size: 34px;
+  line-height: 1;
+  text-shadow: 0 0 16px rgba(248, 113, 113, 1), 0 0 32px rgba(239, 68, 68, 0.85);
+  animation: pulseCrit 0.85s ease-in-out infinite alternate;
+}
+
+@keyframes pulseCrit {
+  from {
+    opacity: 1;
+    transform: scale(1.18);
+  }
+  to {
+    opacity: 0.55;
+    transform: scale(1.0);
+  }
+}
+
+.time-urgent-vignette {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 9;
+  background: rgba(239, 68, 68, 0.14);
+  box-shadow: inset 0 0 130px rgba(239, 68, 68, 0.72), inset 0 0 42px rgba(248, 113, 113, 0.65);
+  animation: pulseVignette 0.85s ease-in-out infinite alternate;
+}
+
+@keyframes pulseVignette {
+  from {
+    opacity: 0.95;
+  }
+  to {
+    opacity: 0.12;
+  }
+}
+
+.boost-pill {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(6, 182, 212, 0.28);
+  border: 1px solid #38f8ff;
+  color: #38f8ff;
+  font-family: 'Consolas', 'Courier New', monospace;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+
+.boost-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 7px;
+  font-size: 11px;
+  color: #b7cbc7;
+}
+
+.boost-row .label {
+  font-family: 'Consolas', 'Courier New', monospace;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: #38f8ff;
+}
+
+.keycap.tiny {
+  font-size: 9px;
+  padding: 1px 5px;
+}
+
+.boost-track {
+  flex: 1;
+  height: 7px;
+}
+
+.boost-fill {
+  background: linear-gradient(90deg, #0284c7, #38f8ff);
+  transition: width 0.06s linear;
+}
+
+.boost-row.boosting .boost-fill {
+  background: linear-gradient(90deg, #22d3ee, #e0f2fe);
+  box-shadow: 0 0 10px #38f8ff;
 }
 
 .mode-btn {

@@ -105,6 +105,36 @@ function drawHealthBar(bar, ratio, color = '#f87171') {
   tex.needsUpdate = true;
 }
 
+function createCreatureStunRing(y = 2.6, radius = 1.15) {
+  const g = new THREE.Group();
+  g.position.set(0, y, 0);
+  g.visible = false;
+
+  const ringGeo = new THREE.TorusGeometry(radius, 0.07, 6, 20);
+  ringGeo.rotateX(Math.PI / 2);
+  g.add(
+    new THREE.Mesh(
+      ringGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0x38f8ff,
+        transparent: true,
+        opacity: 0.85,
+        toneMapped: false,
+      })
+    )
+  );
+
+  const starGeo = new THREE.OctahedronGeometry(0.28, 0);
+  const starMat = new THREE.MeshBasicMaterial({ color: 0xfef08a, toneMapped: false });
+  for (let i = 0; i < 3; i++) {
+    const a = (i / 3) * Math.PI * 2;
+    const star = new THREE.Mesh(starGeo, starMat);
+    star.position.set(Math.cos(a) * radius, 0.08, Math.sin(a) * radius);
+    g.add(star);
+  }
+  return g;
+}
+
 /**
  * 1 & 2. Small & Large Monster Bomb Fish
  * Swims toward player's boat; explodes on death or contact, damaging EVERYTHING nearby (including enemies!).
@@ -138,9 +168,12 @@ class BombFish {
     this.turnRate = isLarge ? 1.15 : 1.75;
     this.alive = true;
     this.hitFlash = 0;
+    this.stunTimer = 0;
     this.phase = Math.random() * Math.PI * 2;
 
     this.mesh = this._buildMesh();
+    this.stunVisual = createCreatureStunRing(this.isLarge ? 2.6 : 2.3, 1.15);
+    this.mesh.add(this.stunVisual);
     this._syncTransform(0);
     scene.add(this.mesh);
   }
@@ -275,6 +308,13 @@ class BombFish {
     return false;
   }
 
+  applyStun(duration = 2.5) {
+    if (!this.alive || duration <= 0) return;
+    this.stunTimer = Math.max(this.stunTimer, duration);
+    this.hitFlash = Math.max(this.hitFlash, 0.16);
+    if (this.stunVisual) this.stunVisual.visible = true;
+  }
+
   update(dt, time, player, ships, onExplode) {
     if (!this.alive) return;
     const board = isBoardMode();
@@ -286,6 +326,19 @@ class BombFish {
     } else {
       const pulse = 0.5 + 0.5 * Math.sin(time * (this.isLarge ? 5.5 : 7.5) + this.phase);
       this.bodyMat.emissive.setRGB(pulse * 0.25, pulse * 0.04, 0);
+    }
+
+    if (this.stunTimer > 0) {
+      this.stunTimer = Math.max(0, this.stunTimer - dt);
+      if (this.stunVisual) {
+        this.stunVisual.visible = this.stunTimer > 0;
+        this.stunVisual.rotation.y = time * 5.5;
+      }
+      this._syncTransform(time);
+      this.mesh.rotateZ(Math.sin(time * 15 + this.phase) * 0.24);
+      return;
+    } else if (this.stunVisual && this.stunVisual.visible) {
+      this.stunVisual.visible = false;
     }
 
     // Steer toward player boat (or nearest blue ship)
@@ -402,6 +455,7 @@ class FishSchool {
     this.age = 0;
     this.windupTime = 0.75;
     this.maxAge = 8.5;
+    this.stunTimer = 0;
 
     this.fish = [];
     this._buildFormation();
@@ -497,11 +551,26 @@ class FishSchool {
     }
   }
 
+  applyStun(duration = 2.5) {
+    if (!this.alive || duration <= 0) return;
+    this.stunTimer = Math.max(this.stunTimer, duration);
+  }
+
   update(dt, time, ships, combat) {
     if (!this.alive) return;
     const board = isBoardMode();
     const R = getPlanetRadius();
     const B = getBoardHalfSize();
+
+    if (this.stunTimer > 0) {
+      this.stunTimer = Math.max(0, this.stunTimer - dt);
+      for (const f of this.fish) {
+        if (!f.alive) continue;
+        f.mesh.rotateZ(Math.sin(time * 16 + f.phase) * 0.08);
+      }
+      return;
+    }
+
     this.age += dt;
 
     if (this.age >= this.maxAge) {
@@ -637,6 +706,7 @@ class Octopus {
     this.baseSpeed = 3.8;
     this.alive = true;
     this.hitFlash = 0;
+    this.stunTimer = 0;
     this.phase = Math.random() * Math.PI * 2;
 
     // Tentacle slam attack state
@@ -715,6 +785,9 @@ class Octopus {
     this.hpBar.sprite.position.set(0, 6.4, 0);
     g.add(this.hpBar.sprite);
     drawHealthBar(this.hpBar, 1, '#c084fc');
+
+    this.stunVisual = createCreatureStunRing(5.3, 1.85);
+    g.add(this.stunVisual);
 
     return g;
   }
@@ -860,6 +933,13 @@ class Octopus {
     this.slam = null;
   }
 
+  applyStun(duration = 2.5) {
+    if (!this.alive || duration <= 0) return;
+    this.stunTimer = Math.max(this.stunTimer, duration);
+    this.hitFlash = Math.max(this.hitFlash, 0.16);
+    if (this.stunVisual) this.stunVisual.visible = true;
+  }
+
   update(dt, time, player, ships, combat) {
     if (!this.alive) return;
     const board = isBoardMode();
@@ -871,6 +951,19 @@ class Octopus {
       this.bodyMat.emissive.setRGB(t * 0.85, t * 0.25, t * 0.55);
     } else {
       this.bodyMat.emissive.setRGB(0, 0, 0);
+    }
+
+    if (this.stunTimer > 0) {
+      this.stunTimer = Math.max(0, this.stunTimer - dt);
+      if (this.stunVisual) {
+        this.stunVisual.visible = this.stunTimer > 0;
+        this.stunVisual.rotation.y = time * 5.2;
+      }
+      this._syncTransform(time);
+      this.mesh.rotateZ(Math.sin(time * 13 + this.phase) * 0.14);
+      return;
+    } else if (this.stunVisual && this.stunVisual.visible) {
+      this.stunVisual.visible = false;
     }
 
     // Smooth traveling-wave idle animation down all 7 segments of each tentacle!
@@ -1289,6 +1382,10 @@ export class MonsterManager {
       if (!s.alive) continue;
       const dist = worldSurfaceDistance(s.position, bf.position);
       if (dist <= bf.blastRadius + s.radius) {
+        if (combat.isBlockedBySplash(bf.position, s.position, ships, s.team)) {
+          if (s.isPlayer) combat.onCoverSaved?.();
+          continue;
+        }
         const falloff = computeBlastFalloff(dist, bf.blastRadius, s.radius);
         const sunk = s.takeDamage(bf.blastDamage * falloff);
         if (sunk) {
@@ -1299,11 +1396,14 @@ export class MonsterManager {
 
     this.damageInRadius(bf.position, bf.blastRadius, bf.blastDamage * 0.9, ships, combat, fromPlayer);
 
+    const playerShip = ships.find((x) => x.isPlayer) || null;
+    combat.notifyExternalBlast(bf.position, bf.blastRadius, true, playerShip);
+
     if (bf.isLarge) {
-      this.itemManager.spawnAtPoint(bf.position);
+      this.itemManager.spawnAtPoint(bf.position, null, false, Boolean(fromPlayer));
     }
 
-    this.onMonsterKilled?.(bf.type, fromPlayer);
+    this.onMonsterKilled?.(bf.type, fromPlayer, bf.position);
   }
 
   /**
@@ -1347,7 +1447,7 @@ export class MonsterManager {
     });
 
     this.onToast?.('🐙 OCTOPUS DEFEATED — LOOT DROPPED!', '#c084fc');
-    this.onMonsterKilled?.('octopus', fromPlayer);
+    this.onMonsterKilled?.('octopus', fromPlayer, octo.position);
   }
 
   update(dt, time, player, ships, combat, findSafeSpawnPoint, isPlaying) {
@@ -1387,9 +1487,43 @@ export class MonsterManager {
         bf.update(dt, time, player, ships, (exploded) => {
           this._detonateBombFish(exploded, ships, combat, false);
         });
+        // Drift Splash Shield physically blocks, pushes back & stuns incoming Bomb Fish!
+        if (bf.alive) {
+          const stunDur = Math.max(0.25, BASE_SHIP_STATS.splashStunDuration || 2.5);
+          for (const s of ships) {
+            if (!s.splashShields || s.splashShields.length === 0 || s.team !== 'blue') continue;
+            for (const sp of s.splashShields) {
+              if (sp.age >= sp.maxAge * 0.92) continue;
+              const minD = sp.radius + bf.radius + 0.55;
+              const d = worldSurfaceDistance(bf.position, sp.position);
+              if (d < minD && d > 0.01) {
+                bf.applyStun(stunDur);
+                const away = worldTangentDirection(sp.position, bf.up, bf.position, _tmpRepel);
+                if (away) {
+                  const push = minD - d + 0.8;
+                  if (isBoardMode()) {
+                    bf.position.x += away.x * push;
+                    bf.position.z += away.z * push;
+                  } else {
+                    const R = getPlanetRadius();
+                    bf.up.addScaledVector(away, push / R).normalize();
+                    bf.position.copy(bf.up).multiplyScalar(R);
+                  }
+                  bf.forward.copy(away);
+                  bf._syncTransform(time);
+                }
+              }
+            }
+          }
+        }
+        if (bf.alive && combat.deliveryManager?.checkBombFishContact(bf.position, bf.radius)) {
+          bf.alive = false;
+          this._detonateBombFish(bf, ships, combat, false);
+        }
       }
     }
 
+    const creatureStunDur = Math.max(0.25, BASE_SHIP_STATS.splashStunDuration || 2.5);
     for (let i = this.fishSchools.length - 1; i >= 0; i--) {
       const sc = this.fishSchools[i];
       if (!sc.alive) {
@@ -1397,6 +1531,27 @@ export class MonsterManager {
         this.fishSchools.splice(i, 1);
       } else {
         sc.update(dt, time, ships, combat);
+        if (sc.alive && sc.stunTimer <= 0) {
+          for (const s of ships) {
+            if (!s.splashShields || s.splashShields.length === 0 || s.team !== 'blue') continue;
+            let hitSplash = false;
+            for (const sp of s.splashShields) {
+              if (sp.age >= sp.maxAge * 0.92) continue;
+              for (const f of sc.fish) {
+                if (!f.alive) continue;
+                if (worldSurfaceDistance(f.position, sp.position) <= sp.radius + 1.1) {
+                  hitSplash = true;
+                  break;
+                }
+              }
+              if (hitSplash) break;
+            }
+            if (hitSplash) {
+              sc.applyStun(creatureStunDur);
+              break;
+            }
+          }
+        }
       }
     }
 
@@ -1407,6 +1562,18 @@ export class MonsterManager {
         this.octopuses.splice(i, 1);
       } else {
         octo.update(dt, time, player, ships, combat);
+        if (octo.alive) {
+          for (const s of ships) {
+            if (!s.splashShields || s.splashShields.length === 0 || s.team !== 'blue') continue;
+            for (const sp of s.splashShields) {
+              if (sp.age >= sp.maxAge * 0.92) continue;
+              if (worldSurfaceDistance(octo.position, sp.position) <= sp.radius + octo.radius + 0.65) {
+                octo.applyStun(creatureStunDur);
+                break;
+              }
+            }
+          }
+        }
       }
     }
   }

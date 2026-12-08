@@ -17,6 +17,11 @@ const _obsPos = new THREE.Vector3();
 
 export function updateShipAI(ship, dt, allShips, items, combat, coverManager = null) {
   if (!ship.alive || ship.isPlayer) return;
+  if (ship.stunTimer > 0) {
+    ship.turnInput = 0;
+    ship.throttle = 0;
+    return;
+  }
 
   const board = isBoardMode();
   const R = getPlanetRadius();

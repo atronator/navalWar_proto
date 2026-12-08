@@ -118,24 +118,27 @@ export function advanceOnSphere(up, forward, arcDist, radius = getPlanetRadius()
  */
 export function advanceWorldPose(pos, up, forward, dist, margin = 3.2, bounceWalls = false) {
   if (currentTopology === 'board') {
-    const B = getBoardHalfSize() - margin;
+    const half = getBoardHalfSize();
+    const maxB = half - margin;
+    // Two back edges (-X, -Z) have rocky cliff boulders jutting ~5 units into the board
+    const minB = -half + Math.max(margin, 7.6);
     pos.x += forward.x * dist;
     pos.z += forward.z * dist;
     pos.y = 0;
     up.set(0, 1, 0);
 
-    if (pos.x > B) {
-      pos.x = B;
+    if (pos.x > maxB) {
+      pos.x = maxB;
       if (bounceWalls) forward.x = -Math.abs(forward.x);
-    } else if (pos.x < -B) {
-      pos.x = -B;
+    } else if (pos.x < minB) {
+      pos.x = minB;
       if (bounceWalls) forward.x = Math.abs(forward.x);
     }
-    if (pos.z > B) {
-      pos.z = B;
+    if (pos.z > maxB) {
+      pos.z = maxB;
       if (bounceWalls) forward.z = -Math.abs(forward.z);
-    } else if (pos.z < -B) {
-      pos.z = -B;
+    } else if (pos.z < minB) {
+      pos.z = minB;
       if (bounceWalls) forward.z = Math.abs(forward.z);
     }
     forward.y = 0;

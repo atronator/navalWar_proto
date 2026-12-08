@@ -227,6 +227,7 @@ export class CombatSystem {
     this.onShake = onShake;
     this.onCoverSaved = onCoverSaved;
     this.coverManager = null;
+    this.deliveryManager = null;
 
     this.projectiles = [];
     this.pendingShots = [];
@@ -239,6 +240,42 @@ export class CombatSystem {
 
   setCoverManager(cm) {
     this.coverManager = cm;
+  }
+
+  setDeliveryManager(dm) {
+    this.deliveryManager = dm;
+  }
+
+  notifyExternalBlast(pos, radius, isHostile = true, playerShip = null) {
+    this.deliveryManager?.handleBlast(pos, radius, isHostile, playerShip);
+  }
+
+  isBlockedBySplash(blastPos, targetPos, ships, defenderTeam = 'blue') {
+    if (!ships || ships.length === 0) return false;
+    const dx = targetPos.x - blastPos.x;
+    const dy = targetPos.y - blastPos.y;
+    const dz = targetPos.z - blastPos.z;
+    const lenSq = dx * dx + dy * dy + dz * dz;
+    if (lenSq < 0.01) return false;
+
+    const tmp = new THREE.Vector3();
+    for (const ship of ships) {
+      if (ship.team !== defenderTeam || !ship.splashShields || ship.splashShields.length === 0) {
+        continue;
+      }
+      for (const seg of ship.splashShields) {
+        if (seg.age >= seg.maxAge * 0.95) continue;
+        const sx = seg.position.x - blastPos.x;
+        const sy = seg.position.y - blastPos.y;
+        const sz = seg.position.z - blastPos.z;
+        const t = Math.max(0, Math.min(1, (sx * dx + sy * dy + sz * dz) / lenSq));
+        tmp.set(blastPos.x + dx * t, blastPos.y + dy * t, blastPos.z + dz * t);
+        if (seg.position.distanceTo(tmp) <= seg.radius + 0.9) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   getActiveDangerZones() {
@@ -770,6 +807,11 @@ export class CombatSystem {
         }
       }
     }
+
+    if (this.deliveryManager) {
+      const playerShip = allShips.find((s) => s.isPlayer) || null;
+      this.deliveryManager.handleBlast(landPos, blastRadius, true, playerShip);
+    }
   }
 
   update(dt, ships, monsters = null) {
@@ -866,9 +908,27 @@ export class CombatSystem {
         );
       }
 
-      // Direct hull / monster hit check (in normal modes; in Bomber mode shots arc to landPos so cover math governs!)
+      // Drift Splash Shield intercepts incoming bombs & cannonballs!
       let impacted = false;
-      if (!p.isBomber && alt <= 3.6 && p.age > 0.12) {
+      if (alt <= 5.5 && p.age > 0.08) {
+        for (const ship of ships) {
+          if (ship.team === p.team || !ship.splashShields || ship.splashShields.length === 0) continue;
+          for (const sp of ship.splashShields) {
+            if (sp.age >= sp.maxAge * 0.95) continue;
+            if (worldSurfaceDistance(p.curSurfacePos, sp.position) <= sp.radius + 0.95) {
+              sound.playSplash(0.75);
+              this._spawnSplashVisual(p.curSurfacePos, 2.8, R, false);
+              if (ship.isPlayer) this.onCoverSaved?.();
+              impacted = true;
+              break;
+            }
+          }
+          if (impacted) break;
+        }
+      }
+
+      // Direct hull / monster hit check (in normal modes; in Bomber mode shots arc to landPos so cover math governs!)
+      if (!impacted && !p.isBomber && alt <= 3.6 && p.age > 0.12) {
         for (const ship of ships) {
           if (!ship.alive || ship.team === p.team) continue;
           const dist = worldSurfaceDistance(p.curSurfacePos, ship.position);
@@ -1096,6 +1156,10 @@ export class CombatSystem {
       const dist = worldSurfaceDistance(ship.position, impactPos);
       const effectiveRadius = r + ship.radius;
       if (dist <= effectiveRadius) {
+        if (this.isBlockedBySplash(impactPos, ship.position, allShips, ship.team)) {
+          if (ship.isPlayer) this.onCoverSaved?.();
+          continue;
+        }
         const falloff = computeBlastFalloff(dist, r, ship.radius);
         const sunk = ship.takeDamage(proj.damage * falloff);
         if (sunk) {
@@ -1105,6 +1169,10 @@ export class CombatSystem {
     }
     if (monsters && proj.team === 'blue') {
       monsters.damageInRadius(impactPos, r, proj.damage, allShips, this, proj.owner.isPlayer);
+    }
+    if (this.deliveryManager && proj.team === 'yellow') {
+      const playerShip = allShips.find((s) => s.isPlayer) || null;
+      this.deliveryManager.handleBlast(impactPos, r, true, playerShip);
     }
   }
 

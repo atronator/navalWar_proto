@@ -29,6 +29,7 @@
         <div class="hud-card ship-status">
           <div class="status-header">
             <span class="badge player-badge">FLAGSHIP</span>
+            <span id="boost-pill" class="boost-pill hidden">⚡ 0.0s</span>
             <span id="hp-text">100 / 100</span>
           </div>
           <div class="bar-track">
@@ -44,9 +45,17 @@
             </div>
             <span id="speed-readout" class="mono">0.0 kn</span>
           </div>
+          <div class="boost-row" id="boost-row">
+            <span class="label">BOOST</span>
+            <span class="keycap tiny">SPACE</span>
+            <div class="bar-track boost-track">
+              <div id="boost-fill" class="bar-fill boost-fill" style="width: 50%"></div>
+            </div>
+            <span id="boost-pct" class="mono">50%</span>
+          </div>
         </div>
 
-        <div class="hud-card scoreboard">
+        <div class="hud-card scoreboard" id="scoreboard-classic">
           <div class="score-block">
             <span class="score-label">SUNK</span>
             <span id="score-sunk" class="score-val">0</span>
@@ -63,6 +72,33 @@
           </div>
         </div>
 
+        <div class="hud-card scoreboard hidden" id="scoreboard-uber">
+          <div class="score-block">
+            <span class="score-label">POINTS</span>
+            <span id="score-points" class="score-val green">0</span>
+          </div>
+          <div class="divider"></div>
+          <div class="score-block">
+            <span class="score-label">CARGO</span>
+            <span id="score-cargo" class="score-val yellow">0</span>
+          </div>
+          <div class="divider"></div>
+          <div class="score-block">
+            <span class="score-label">TIME</span>
+            <span id="score-ordertime" class="score-val">45s</span>
+          </div>
+          <div class="divider"></div>
+          <div class="score-block">
+            <span class="score-label">HARD WAVE</span>
+            <span id="score-nextwave" class="score-val">45s</span>
+          </div>
+          <div class="divider"></div>
+          <div class="score-block">
+            <span class="score-label">WAVE</span>
+            <span id="score-uber-wave" class="score-val">1</span>
+          </div>
+        </div>
+
         <div class="hud-card top-actions">
           <button id="btn-save-cam" class="icon-btn" title="Save Current Camera Angle as Default">📌</button>
           <button id="btn-mute" class="icon-btn" title="Toggle Sound">🔊</button>
@@ -74,13 +110,14 @@
       <!-- Top Right Debug Tuning Panel -->
       <div id="debug-panel" class="hud-card debug-panel hidden">
         <div class="debug-header">
-          <span>DEBUG TUNING</span>
+          <span id="debug-mode-badge">DEBUG · FLEET SKIRMISH</span>
           <button id="btn-debug-close" class="debug-close" title="Close">✕</button>
         </div>
         <div class="dbg-tabs">
           <button class="dbg-tab active" data-tab="general">WORLD</button>
           <button class="dbg-tab" data-tab="ship">SHIP</button>
           <button class="dbg-tab" data-tab="enemies">ENEMIES</button>
+          <button class="dbg-tab" data-tab="items">ITEMS</button>
         </div>
         <div class="debug-body" id="dbg-tab-general">
           <label class="dbg-row">
@@ -108,7 +145,7 @@
             <input type="range" id="dbg-reloadTime" min="0.4" max="5.0" step="0.1" value="2.6" />
             <span class="dbg-val" id="val-reloadTime">2.6</span>
           </label>
-          <label class="dbg-row">
+          <label class="dbg-row" data-modes="skirmish solo uber">
             <span>Blast Size</span>
             <input type="range" id="dbg-blastRadius" min="2.0" max="12.0" step="0.2" value="4.2" />
             <span class="dbg-val" id="val-blastRadius">4.2</span>
@@ -123,17 +160,17 @@
             <input type="range" id="dbg-chargeSpeed" min="0.4" max="3.0" step="0.05" value="1.25" />
             <span class="dbg-val" id="val-chargeSpeed">1.25</span>
           </label>
-          <label class="dbg-row">
+          <label class="dbg-row" data-modes="bomber">
             <span>Bomber Blast</span>
             <input type="range" id="dbg-bomberBlastRadius" min="4" max="24" step="0.5" value="7.0" />
             <span class="dbg-val" id="val-bomberBlastRadius">7.0</span>
           </label>
-          <label class="dbg-row">
+          <label class="dbg-row" data-modes="bomber">
             <span>Bomb Fuse (s)</span>
             <input type="range" id="dbg-bomberFuse" min="0" max="3.0" step="0.1" value="0.0" />
             <span class="dbg-val" id="val-bomberFuse">0.0</span>
           </label>
-          <label class="dbg-row">
+          <label class="dbg-row" data-modes="bomber">
             <span>Flame Spread</span>
             <input type="range" id="dbg-bomberSpreadSpeed" min="0.25" max="3.0" step="0.05" value="1.0" />
             <span class="dbg-val" id="val-bomberSpreadSpeed">1.00</span>
@@ -146,9 +183,60 @@
             <input type="checkbox" id="dbg-godMode" />
             <span>Invincible Flagship</span>
           </label>
-          <label class="dbg-check">
+          <label class="dbg-check" data-modes="bomber">
             <input type="checkbox" id="dbg-debugBlastGrid" />
             <span>Blast Debug Grid</span>
+          </label>
+          <div class="dbg-section-title" data-modes="uber">UBER DELIVERY</div>
+          <label class="dbg-row" data-modes="uber">
+            <span>Cargo Count</span>
+            <input type="range" id="dbg-uberCargoCount" min="2" max="18" step="1" value="8" />
+            <span class="dbg-val" id="val-uberCargoCount">8</span>
+          </label>
+          <label class="dbg-row" data-modes="uber">
+            <span>Trailer Space</span>
+            <input type="range" id="dbg-uberCargoSpacing" min="2.8" max="9.0" step="0.2" value="4.6" />
+            <span class="dbg-val" id="val-uberCargoSpacing">4.6</span>
+          </label>
+          <label class="dbg-row" data-modes="uber">
+            <span>Cargo Drag</span>
+            <input type="range" id="dbg-uberCargoDrag" min="0" max="0.1" step="0.005" value="0.035" />
+            <span class="dbg-val" id="val-uberCargoDrag">4%</span>
+          </label>
+          <label class="dbg-row" data-modes="uber">
+            <span>Hard Wave (s)</span>
+            <input type="range" id="dbg-uberWaveInterval" min="15" max="120" step="5" value="45" />
+            <span class="dbg-val" id="val-uberWaveInterval">45</span>
+          </label>
+          <label class="dbg-row">
+            <span>Boost Tank (s)</span>
+            <input type="range" id="dbg-uberBoostDuration" min="2" max="15" step="0.5" value="6.0" />
+            <span class="dbg-val" id="val-uberBoostDuration">6.0</span>
+          </label>
+          <label class="dbg-row">
+            <span>Boost Mult</span>
+            <input type="range" id="dbg-uberBoostMult" min="1.15" max="2.5" step="0.05" value="1.55" />
+            <span class="dbg-val" id="val-uberBoostMult">1.55</span>
+          </label>
+          <label class="dbg-row" data-modes="uber">
+            <span>VIP Bonus</span>
+            <input type="range" id="dbg-uberVipBonus" min="0.1" max="1.0" step="0.05" value="0.30" />
+            <span class="dbg-val" id="val-uberVipBonus">30%</span>
+          </label>
+          <label class="dbg-row" data-modes="uber">
+            <span>VIP Time (s)</span>
+            <input type="range" id="dbg-uberVipTimeSec" min="0" max="30" step="1" value="10" />
+            <span class="dbg-val" id="val-uberVipTimeSec">10</span>
+          </label>
+          <label class="dbg-row" data-modes="uber">
+            <span>Time Mult</span>
+            <input type="range" id="dbg-uberTimeBufferMult" min="0.5" max="2.5" step="0.05" value="1.25" />
+            <span class="dbg-val" id="val-uberTimeBufferMult">1.25</span>
+          </label>
+          <label class="dbg-row" data-modes="uber">
+            <span>Time Buffer (s)</span>
+            <input type="range" id="dbg-uberTimeBufferFlat" min="0" max="45" step="1" value="12" />
+            <span class="dbg-val" id="val-uberTimeBufferFlat">12</span>
           </label>
         </div>
 
@@ -169,11 +257,6 @@
             <span class="dbg-val" id="val-cannonScale">1.00</span>
           </label>
           <div class="dbg-section-title">DRIFT SPLASH SHIELD</div>
-          <label class="dbg-row">
-            <span>Min Speed</span>
-            <input type="range" id="dbg-splashMinSpeed" min="1.0" max="15.0" step="0.2" value="5.2" />
-            <span class="dbg-val" id="val-splashMinSpeed">5.2</span>
-          </label>
           <label class="dbg-row">
             <span>Min Turn (°)</span>
             <input type="range" id="dbg-splashMinAngle" min="5" max="120" step="5" value="35" />
@@ -198,6 +281,11 @@
             <span>Shield Size</span>
             <input type="range" id="dbg-splashRadius" min="1.5" max="6.0" step="0.2" value="2.8" />
             <span class="dbg-val" id="val-splashRadius">2.8</span>
+          </label>
+          <label class="dbg-row">
+            <span>Stun (s)</span>
+            <input type="range" id="dbg-splashStunDuration" min="0.5" max="6.0" step="0.25" value="2.5" />
+            <span class="dbg-val" id="val-splashStunDuration">2.50</span>
           </label>
         </div>
 
@@ -228,22 +316,27 @@
             <span class="dbg-val" id="val-enemyBallSpeed">21.0</span>
           </label>
           <label class="dbg-row">
+            <span>Enemy Reload</span>
+            <input type="range" id="dbg-enemyReloadTime" min="0.4" max="6.0" step="0.1" value="2.6" />
+            <span class="dbg-val" id="val-enemyReloadTime">2.6</span>
+          </label>
+          <label class="dbg-row">
             <span>Octo Delay (s)</span>
             <input type="range" id="dbg-octopusDelay" min="0.5" max="4.0" step="0.1" value="2.0" />
             <span class="dbg-val" id="val-octopusDelay">2.0</span>
           </label>
-          <div class="dbg-section-title">SEA TURTLES (BOMBER SEA)</div>
-          <label class="dbg-row">
+          <div class="dbg-section-title" data-modes="bomber">BOMBER SEA OBSTACLES</div>
+          <label class="dbg-row" data-modes="bomber">
             <span>Turtles</span>
             <input type="range" id="dbg-turtleCount" min="0" max="12" step="1" value="5" />
             <span class="dbg-val" id="val-turtleCount">5</span>
           </label>
-          <label class="dbg-row">
+          <label class="dbg-row" data-modes="bomber">
             <span>Turtle Speed</span>
             <input type="range" id="dbg-turtleSpeed" min="0" max="10" step="0.1" value="2.2" />
             <span class="dbg-val" id="val-turtleSpeed">2.2</span>
           </label>
-          <label class="dbg-row">
+          <label class="dbg-row" data-modes="bomber">
             <span>Icebergs</span>
             <input type="range" id="dbg-icebergCount" min="0" max="15" step="1" value="7" />
             <span class="dbg-val" id="val-icebergCount">7</span>
@@ -269,6 +362,83 @@
             <label class="dbg-check compact">
               <input type="checkbox" id="dbg-enableOctopus" checked />
               <span>Octopus</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="debug-body hidden" id="dbg-tab-items">
+          <label class="dbg-row">
+            <span>Spawn Int (s)</span>
+            <input type="range" id="dbg-itemSpawnInterval" min="0.5" max="20" step="0.5" value="4.5" />
+            <span class="dbg-val" id="val-itemSpawnInterval">4.5</span>
+          </label>
+          <label class="dbg-row">
+            <span>Max Items</span>
+            <input type="range" id="dbg-maxAmbientItems" min="0" max="30" step="1" value="14" />
+            <span class="dbg-val" id="val-maxAmbientItems">14</span>
+          </label>
+          <label class="dbg-row">
+            <span>Enemy Drop %</span>
+            <input type="range" id="dbg-enemyDropChance" min="0" max="1" step="0.05" value="1.0" />
+            <span class="dbg-val" id="val-enemyDropChance">100%</span>
+          </label>
+          <label class="dbg-row" data-modes="skirmish solo uber">
+            <span>Repair Wt</span>
+            <input type="range" id="dbg-weightRepair" min="0" max="2.0" step="0.05" value="0.45" />
+            <span class="dbg-val" id="val-weightRepair">0.45</span>
+          </label>
+          <label class="dbg-row" data-modes="skirmish solo uber">
+            <span>Wave Bomb Wt</span>
+            <input type="range" id="dbg-weightWaveBomb" min="0" max="2.0" step="0.05" value="0.35" />
+            <span class="dbg-val" id="val-weightWaveBomb">0.35</span>
+          </label>
+          <div class="dbg-section-title">ITEM TYPES</div>
+          <div class="dbg-enemy-grid" data-modes="skirmish solo uber">
+            <label class="dbg-check compact">
+              <input type="checkbox" id="dbg-enableItemShipSpeed" checked />
+              <span>Wind Sail</span>
+            </label>
+            <label class="dbg-check compact">
+              <input type="checkbox" id="dbg-enableItemFireRate" checked />
+              <span>Quick Loader</span>
+            </label>
+            <label class="dbg-check compact">
+              <input type="checkbox" id="dbg-enableItemBallSpeed" checked />
+              <span>Swift Powder</span>
+            </label>
+            <label class="dbg-check compact">
+              <input type="checkbox" id="dbg-enableItemCannonCount" checked />
+              <span>Extra Cannon</span>
+            </label>
+            <label class="dbg-check compact">
+              <input type="checkbox" id="dbg-enableItemBlastRadius" checked />
+              <span>Mega Blast</span>
+            </label>
+            <label class="dbg-check compact">
+              <input type="checkbox" id="dbg-enableItemCannonRange" checked />
+              <span>Long Barrel</span>
+            </label>
+            <label class="dbg-check compact">
+              <input type="checkbox" id="dbg-enableItemRepair" checked />
+              <span>Hull Timber</span>
+            </label>
+            <label class="dbg-check compact">
+              <input type="checkbox" id="dbg-enableItemWaveBomb" checked />
+              <span>Wave Bomb</span>
+            </label>
+          </div>
+          <div class="dbg-enemy-grid" data-modes="bomber">
+            <label class="dbg-check compact">
+              <input type="checkbox" id="dbg-enableItemBomberFire" checked />
+              <span>Fire Up</span>
+            </label>
+            <label class="dbg-check compact">
+              <input type="checkbox" id="dbg-enableItemBomberCount" checked />
+              <span>Extra Bomb</span>
+            </label>
+            <label class="dbg-check compact">
+              <input type="checkbox" id="dbg-enableItemTimeBomb" checked />
+              <span>Time Bomb</span>
             </label>
           </div>
         </div>
@@ -384,6 +554,7 @@
 
       <!-- Floating Toasts -->
       <div id="toast-container"></div>
+      <div id="time-urgent-vignette" class="time-urgent-vignette hidden"></div>
     </div>
 
     <!-- Start / Pause / Game Over Overlay -->
@@ -396,7 +567,7 @@
           <strong>Port (Left)</strong> and <strong>Starboard (Right)</strong> flanks—lead your arcing shots and collect drifting supply crates!
         </p>
 
-        <div class="mode-selector three-cols">
+        <div class="mode-selector">
           <button class="mode-btn active" data-mode="skirmish">
             <strong>Fleet Skirmish</strong>
             <span>You + 2 Escorts vs Pirate Fleet</span>
@@ -409,6 +580,10 @@
             <strong>💣 Bomber Sea</strong>
             <span>Wide Self-Hit Blasts · Hide Behind Turtles &amp; Icebergs!</span>
           </button>
+          <button class="mode-btn uber-card" data-mode="uber">
+            <strong>📦 Uber Delivery</strong>
+            <span>Tow Cargo Trains to Harbor · High-Stakes Combo Points!</span>
+          </button>
         </div>
 
         <div class="controls-grid">
@@ -416,7 +591,7 @@
           <div class="ctrl"><span class="keycap">A</span><span class="keycap">D</span> Rudder Turn</div>
           <div class="ctrl"><span class="keycap">CLICK</span> Hold &amp; Release Either Side of Boat</div>
           <div class="ctrl"><span class="keycap">Q</span> / <span class="keycap">E</span> Hold &amp; Release Port / Stbd</div>
-          <div class="ctrl"><span class="keycap">SPACE</span> Hold &amp; Release Both</div>
+          <div class="ctrl"><span class="keycap">SPACE</span> Hold to Boost Speed</div>
           <div class="ctrl"><span class="keycap">ALT</span> + Drag / <span class="keycap">SCROLL</span> Orbit & Zoom</div>
         </div>
 
@@ -439,9 +614,9 @@
         <div class="menu-badge danger" id="gameover-badge">SHIP SUNK</div>
         <h2 id="gameover-title">SENT TO DAVY JONES</h2>
         <div class="final-stats">
-          <div><span class="fs-label">Ships Sunk</span><strong id="final-sunk">0</strong></div>
-          <div><span class="fs-label">Wave Reached</span><strong id="final-wave">1</strong></div>
-          <div><span class="fs-label">Crates Looted</span><strong id="final-items">0</strong></div>
+          <div><span class="fs-label" id="final-label-1">Ships Sunk</span><strong id="final-sunk">0</strong></div>
+          <div><span class="fs-label" id="final-label-2">Wave Reached</span><strong id="final-wave">1</strong></div>
+          <div><span class="fs-label" id="final-label-3">Crates Looted</span><strong id="final-items">0</strong></div>
         </div>
         <button id="btn-restart" class="primary-btn">SAIL AGAIN</button>
       </div>
