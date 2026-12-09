@@ -132,6 +132,8 @@ export class Ship {
     this.boostInput = false;
     this.isBoosting = false;
     this.cargoSpeedMult = 1.0;
+    this.difficultySpeedMult = options.difficultySpeedMult ?? 1.0;
+    this.difficultyFireRateMult = options.difficultyFireRateMult ?? 1.0;
 
     this.maxHp = options.maxHp || BASE_SHIP_STATS.maxHp;
     this.hp = this.maxHp;
@@ -198,7 +200,8 @@ export class Ship {
   getMaxSpeed() {
     const base = this.team === 'yellow' ? BASE_SHIP_STATS.enemySpeed : BASE_SHIP_STATS.shipSpeed;
     const boost = this.isBoosting ? Math.max(1.1, BASE_SHIP_STATS.uberBoostMult || 1.55) : 1.0;
-    return base * (1 + (this.levels.shipSpeed - 1) * 0.14) * this.cargoSpeedMult * boost;
+    const diffMult = this.team === 'yellow' ? this.difficultySpeedMult : 1.0;
+    return base * (1 + (this.levels.shipSpeed - 1) * 0.14) * this.cargoSpeedMult * boost * diffMult;
   }
 
   addBoostGauge(amount = 0.5) {
@@ -216,7 +219,8 @@ export class Ship {
       this.team === 'yellow'
         ? BASE_SHIP_STATS.enemyReloadTime || BASE_SHIP_STATS.reloadTime
         : BASE_SHIP_STATS.reloadTime;
-    return Math.max(0.75, base * Math.pow(0.87, this.levels.fireRate - 1));
+    const fireRateMult = this.team === 'yellow' ? Math.max(0.2, this.difficultyFireRateMult) : 1.0;
+    return Math.max(0.5, (base * Math.pow(0.87, this.levels.fireRate - 1)) / fireRateMult);
   }
 
   getBallSpeed() {

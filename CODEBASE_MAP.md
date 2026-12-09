@@ -78,7 +78,8 @@ The menu background is a live demo (`startBackgroundDemo`): AI ships sail with n
 | File | Role |
 | --- | --- |
 | `src/main.js` | Scene, loop, input, modes, waves, debug wiring, camera |
-| `src/config.js` | `BASE_SHIP_STATS`, `DEFAULT_SHIP_STATS`, `ITEM_TYPES`, `ISLANDS`, planet radius, localStorage hydrate |
+| `src/config.js` | `BASE_SHIP_STATS`, `DEFAULT_SHIP_STATS`, `DIFFICULTY_CURVE_DEFS`, `ITEM_TYPES`, `ISLANDS`, planet radius, localStorage hydrate |
+| `src/curveEditor.js` | `DifficultyCurveEditor`: interactive multi-channel progression curve graph in Debug Panel (`CURVES` tab) |
 | `src/planet.js` | Topology switch and all surface math |
 | `src/ship.js` | `Ship`: hull mesh, stats, upgrades, movement, wakes, aim guides, HP bar |
 | `src/ai.js` | `updateShipAI`: steering, targeting, firing for non-player ships |

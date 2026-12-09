@@ -343,6 +343,248 @@ body::after {
   color: #f5efe0;
 }
 
+.dbg-tab.full-span {
+  grid-column: 1 / -1;
+}
+
+.curve-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.curve-pill {
+  flex: 1 1 auto;
+  padding: 4px 6px;
+  border-radius: 6px;
+  border: 1px solid rgba(243, 235, 209, 0.14);
+  background: rgba(243, 235, 209, 0.05);
+  color: #a9c1bd;
+  font-family: 'Consolas', 'Courier New', monospace;
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+
+.curve-pill.active {
+  background: rgba(243, 235, 209, 0.13);
+  border-color: var(--curve-color, #38bdf8);
+  color: #f5efe0;
+}
+
+.curve-readout-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  font-family: 'Consolas', 'Courier New', monospace;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.curve-node-edit {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.curve-node-input {
+  width: 48px;
+  padding: 2px 4px;
+  border-radius: 5px;
+  border: 1px solid rgba(243, 235, 209, 0.22);
+  background: rgba(10, 20, 22, 0.78);
+  color: #f5efe0;
+  font-family: 'Consolas', 'Courier New', monospace;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-align: right;
+}
+
+.curve-node-unit {
+  color: #87a39e;
+  font-size: 10px;
+}
+
+.curve-stage-badge {
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: rgba(74, 222, 128, 0.14);
+  border: 1px solid rgba(74, 222, 128, 0.35);
+  color: #86efac;
+  font-size: 9.5px;
+}
+
+.curve-canvas {
+  width: 100%;
+  height: 152px;
+  border-radius: 8px;
+  border: 1px solid rgba(243, 235, 209, 0.14);
+  cursor: ns-resize;
+  touch-action: none;
+}
+
+.curve-toolbar {
+  display: grid;
+  grid-template-columns: 1.2fr 1.3fr repeat(5, 1fr);
+  gap: 3px;
+}
+
+.curve-tool-btn {
+  padding: 3px 2px;
+  border-radius: 5px;
+  border: 1px solid rgba(243, 235, 209, 0.14);
+  background: rgba(243, 235, 209, 0.06);
+  color: #a9c1bd;
+  font-family: 'Consolas', 'Courier New', monospace;
+  font-size: 9.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.curve-tool-btn:hover {
+  background: rgba(243, 235, 209, 0.16);
+  color: #f5efe0;
+}
+
+.curve-tool-btn.active {
+  background: #3d7c8d;
+  border-color: #7dd3fc;
+  color: #f5efe0;
+}
+
+.curve-repeat-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+}
+
+.curve-range-badge {
+  font-family: 'Consolas', 'Courier New', monospace;
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #7dd3fc;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  white-space: nowrap;
+}
+
+.curve-offset-wrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-family: 'Consolas', 'Courier New', monospace;
+  font-size: 9.5px;
+  color: #a9c1bd;
+}
+
+.curve-offset-input {
+  width: 46px;
+  padding: 2px 4px;
+  border-radius: 5px;
+  border: 1px solid rgba(243, 235, 209, 0.18);
+  background: rgba(10, 20, 22, 0.72);
+  color: #f5efe0;
+  font-family: 'Consolas', 'Courier New', monospace;
+  font-size: 10px;
+  font-weight: 700;
+  text-align: right;
+}
+
+.curve-repeat-btn {
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.18);
+  color: #e0f2fe;
+  font-family: 'Consolas', 'Courier New', monospace;
+  font-size: 9.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.curve-repeat-btn:hover {
+  background: rgba(56, 189, 248, 0.32);
+}
+
+.curve-dup-menu {
+  position: fixed;
+  z-index: 90;
+  min-width: 176px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: rgba(16, 28, 30, 0.96);
+  border: 1px solid rgba(243, 235, 209, 0.22);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-family: 'Consolas', 'Courier New', monospace;
+}
+
+.curve-dup-title {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.curve-dup-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.curve-dup-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11px;
+  color: #e2ece9;
+  cursor: pointer;
+}
+
+.curve-dup-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.curve-dup-actions {
+  display: grid;
+  grid-template-columns: 1fr 1.6fr 0.9fr;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.curve-presets {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+}
+
+.curve-preset-btn {
+  padding: 4px 4px;
+  border-radius: 6px;
+  border: 1px solid rgba(243, 235, 209, 0.14);
+  background: rgba(243, 235, 209, 0.07);
+  color: #c2d4d0;
+  font-family: 'Consolas', 'Courier New', monospace;
+  font-size: 9.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.curve-preset-btn:hover {
+  background: rgba(243, 235, 209, 0.16);
+  color: #f5efe0;
+}
+
 .debug-body {
   display: flex;
   flex-direction: column;
@@ -1017,4 +1259,17 @@ body::after {
   font-family: Georgia, 'Times New Roman', serif;
   font-size: 24px;
   color: #e6a85c;
+}
+
+.edge-indicators {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 9;
+}
+
+.edge-indicators.hidden {
+  display: none;
 }

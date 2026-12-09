@@ -1184,12 +1184,12 @@ export class MonsterManager {
     for (const octo of this.octopuses) octo.syncWorldScale(ratio);
   }
 
-  spawnWaveMonsters(waveNum, findSafeSpawnPoint, playerRef) {
+  spawnWaveMonsters(waveNum, findSafeSpawnPoint, playerRef, spawnScale = 1.0) {
     this.lastBoardHalf = getBoardHalfSize();
 
     // 1. Small Bomb Fish
     if (BASE_SHIP_STATS.enableSmallBombFish) {
-      const smallCount = 2 + Math.min(4, waveNum);
+      const smallCount = Math.round((2 + Math.min(4, waveNum)) * spawnScale);
       for (let i = 0; i < smallCount; i++) {
         this.spawnBombFish(findSafeSpawnPoint(playerRef, 24, 68), false);
       }
@@ -1197,7 +1197,7 @@ export class MonsterManager {
 
     // 2. Large Bomb Fish (multi-hit!)
     if (BASE_SHIP_STATS.enableLargeBombFish) {
-      const largeCount = 1 + Math.floor(waveNum / 2);
+      const largeCount = Math.round((1 + Math.floor(waveNum / 2)) * spawnScale);
       for (let i = 0; i < largeCount; i++) {
         this.spawnBombFish(findSafeSpawnPoint(playerRef, 30, 78), true);
       }
@@ -1212,7 +1212,7 @@ export class MonsterManager {
     }
 
     // 3. Kick off first V/I fish school soon
-    this.schoolTimer = 5.0;
+    this.schoolTimer = 5.0 / Math.max(0.25, spawnScale);
   }
 
   removeByType(type) {
@@ -1450,13 +1450,17 @@ export class MonsterManager {
     this.onMonsterKilled?.('octopus', fromPlayer, octo.position);
   }
 
-  update(dt, time, player, ships, combat, findSafeSpawnPoint, isPlaying) {
+  update(dt, time, player, ships, combat, findSafeSpawnPoint, isPlaying, spawnScale = 1.0) {
     if (isPlaying && player && player.alive) {
+      const rateScale = Math.max(0.25, spawnScale);
+      const maxSchools = Math.max(1, Math.round(2 * spawnScale));
+      const maxBombFish = Math.max(1, Math.round(6 * spawnScale));
+
       if (BASE_SHIP_STATS.enableFishSchools) {
         this.schoolTimer -= dt;
         if (this.schoolTimer <= 0) {
-          this.schoolTimer = 11 + Math.random() * 6;
-          if (this.fishSchools.length < 2) {
+          this.schoolTimer = (11 + Math.random() * 6) / rateScale;
+          if (this.fishSchools.length < maxSchools) {
             const spawnPt = findSafeSpawnPoint(player.position, 36, 56);
             this.spawnFishSchool(spawnPt, player.position);
           }
@@ -1466,8 +1470,8 @@ export class MonsterManager {
       if (BASE_SHIP_STATS.enableSmallBombFish || BASE_SHIP_STATS.enableLargeBombFish) {
         this.bombTimer -= dt;
         if (this.bombTimer <= 0) {
-          this.bombTimer = 9 + Math.random() * 5;
-          if (this.bombFish.length < 6) {
+          this.bombTimer = (9 + Math.random() * 5) / rateScale;
+          if (this.bombFish.length < maxBombFish) {
             const canSmall = BASE_SHIP_STATS.enableSmallBombFish;
             const canLarge = BASE_SHIP_STATS.enableLargeBombFish;
             const isLarge = canLarge && (!canSmall || Math.random() < 0.32);

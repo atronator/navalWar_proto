@@ -104,10 +104,81 @@ export const MODE_DEFAULT_OVERRIDES = {
   },
 };
 
-export const BASE_SHIP_STATS = { ...DEFAULT_SHIP_STATS };
+export const DIFFICULTY_CURVE_STEPS = 30;
+
+// Extensible difficulty curve registry: add a new entry here to automatically
+// expose a new curve channel in the Debug -> CURVES graph editor.
+export const DIFFICULTY_CURVE_DEFS = [
+  {
+    id: 'spawnRate',
+    label: 'Spawn Rate',
+    color: '#38bdf8',
+    min: 0.1,
+    max: 2.5,
+    step: 0.05,
+    defaultPoints: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+    uberPoints: [0.4, 0.6, 0.8, 1.0, 1.0, 1.1, 1.15, 1.2, 1.25, 1.3],
+  },
+  {
+    id: 'enemyHp',
+    label: 'Enemy HP',
+    color: '#f87171',
+    min: 0.2,
+    max: 3.0,
+    step: 0.05,
+    defaultPoints: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+  },
+  {
+    id: 'enemySpeed',
+    label: 'Enemy Speed',
+    color: '#facc15',
+    min: 0.4,
+    max: 2.2,
+    step: 0.05,
+    defaultPoints: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+  },
+  {
+    id: 'enemyFireRate',
+    label: 'Fire Rate',
+    color: '#c084fc',
+    min: 0.4,
+    max: 2.5,
+    step: 0.05,
+    defaultPoints: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+  },
+];
+
+export function getDefaultDifficultyCurves(mode = 'skirmish') {
+  const curves = {};
+  for (const def of DIFFICULTY_CURVE_DEFS) {
+    const src = mode === 'uber' && def.uberPoints ? def.uberPoints : def.defaultPoints;
+    curves[def.id] = src.slice(0, DIFFICULTY_CURVE_STEPS);
+    while (curves[def.id].length < DIFFICULTY_CURVE_STEPS) {
+      curves[def.id].push(curves[def.id][curves[def.id].length - 1] ?? 1.0);
+    }
+  }
+  return curves;
+}
+
+export const BASE_SHIP_STATS = {
+  ...DEFAULT_SHIP_STATS,
+  difficultyCurves: getDefaultDifficultyCurves('skirmish'),
+};
+
+export function getDifficultyCurveValue(curveId, stage = 1) {
+  const arr = BASE_SHIP_STATS.difficultyCurves?.[curveId];
+  if (!Array.isArray(arr) || arr.length === 0) return 1.0;
+  const idx = Math.max(0, Math.min(arr.length - 1, Math.round(stage) - 1));
+  const v = arr[idx];
+  return typeof v === 'number' && Number.isFinite(v) ? v : 1.0;
+}
 
 export function getModeDefaults(mode = 'skirmish') {
-  return { ...DEFAULT_SHIP_STATS, ...(MODE_DEFAULT_OVERRIDES[mode] || {}) };
+  return {
+    ...DEFAULT_SHIP_STATS,
+    ...(MODE_DEFAULT_OVERRIDES[mode] || {}),
+    difficultyCurves: getDefaultDifficultyCurves(mode),
+  };
 }
 
 export function getDebugStorageKey(mode = 'skirmish') {
@@ -125,8 +196,24 @@ export function loadModeDebugStats(mode = 'skirmish') {
     if (raw) {
       const saved = JSON.parse(raw);
       for (const key of Object.keys(defaults)) {
+        if (key === 'difficultyCurves') continue;
         if (typeof saved[key] === typeof defaults[key]) {
           BASE_SHIP_STATS[key] = saved[key];
+        }
+      }
+      if (saved.difficultyCurves && typeof saved.difficultyCurves === 'object') {
+        for (const def of DIFFICULTY_CURVE_DEFS) {
+          const arr = saved.difficultyCurves[def.id];
+          if (Array.isArray(arr) && arr.length > 0) {
+            BASE_SHIP_STATS.difficultyCurves[def.id] = Array.from(
+              { length: DIFFICULTY_CURVE_STEPS },
+              (_, i) => {
+                const rawVal = arr[Math.min(i, arr.length - 1)];
+                const num = typeof rawVal === 'number' && Number.isFinite(rawVal) ? rawVal : 1.0;
+                return Math.max(def.min, Math.min(def.max, num));
+              }
+            );
+          }
         }
       }
     }

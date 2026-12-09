@@ -1,12 +1,15 @@
 import * as THREE from 'three';
 import {
   BASE_SHIP_STATS,
+  DIFFICULTY_CURVE_DEFS,
   ISLANDS,
   MODE_LABELS,
+  getDifficultyCurveValue,
   loadModeDebugStats,
   saveModeDebugStats,
   resetModeDebugStats,
 } from './config.js';
+import { DifficultyCurveEditor } from './curveEditor.js';
 import {
   getBoardHalfSize,
   getPlanetRadius,
@@ -255,11 +258,23 @@ const coverManager = new CoverManager(scene, itemManager);
 coverManager.setShipsGetter(() => ships);
 combat.setCoverManager(coverManager);
 
+function getDifficultyStage() {
+  if (mode === 'uber') return Math.max(1, deliveryManager.turn || 1);
+  return Math.max(1, wave || 1);
+}
+
+function getUberSpawnScale() {
+  if (phase !== 'playing') return 1.0;
+  return getDifficultyCurveValue('spawnRate', getDifficultyStage());
+}
+
 function triggerUberHardWave() {
   if (phase !== 'playing' || mode !== 'uber' || !player || !player.alive) return;
   wave += 1;
+  const scale = getUberSpawnScale();
   if (BASE_SHIP_STATS.enableEnemyShips) {
-    const targetCount = Math.max(0, Math.round(BASE_SHIP_STATS.enemyCount));
+    const baseTarget = Math.max(0, Math.round(BASE_SHIP_STATS.enemyCount));
+    const targetCount = baseTarget > 0 ? Math.max(1, Math.round(baseTarget * scale)) : 0;
     const aliveEnemies = ships.filter((s) => s.alive && s.team === 'yellow').length;
     const toSpawn = Math.max(0, targetCount - aliveEnemies);
     for (let i = 0; i < toSpawn; i++) {
@@ -268,13 +283,13 @@ function triggerUberHardWave() {
   }
   const near = player.position;
   if (BASE_SHIP_STATS.enableSmallBombFish) {
-    const smallCount = 2 + Math.min(4, wave);
+    const smallCount = Math.round((2 + Math.min(4, wave)) * scale);
     for (let i = 0; i < smallCount; i++) {
       monsters.spawnBombFish(findSafeSpawnDir(near, 24, 62), false);
     }
   }
   if (BASE_SHIP_STATS.enableLargeBombFish) {
-    const largeCount = 1 + Math.min(3, Math.floor(wave / 2));
+    const largeCount = Math.round((1 + Math.min(3, Math.floor(wave / 2))) * scale);
     for (let i = 0; i < largeCount; i++) {
       monsters.spawnBombFish(findSafeSpawnDir(near, 28, 66), true);
     }
@@ -451,6 +466,10 @@ function spawnSingleEnemy(waveNum = 1) {
     board ? 24 : 34,
     board ? getBoardHalfSize() * 1.3 : Math.max(70, getPlanetRadius() * 2.2)
   );
+  const stage = getDifficultyStage();
+  const hpMult = getDifficultyCurveValue('enemyHp', stage);
+  const speedMult = getDifficultyCurveValue('enemySpeed', stage);
+  const fireRateMult = getDifficultyCurveValue('enemyFireRate', stage);
   const enemy = new Ship(scene, {
     id: nextShipId++,
     team: 'yellow',
@@ -458,7 +477,9 @@ function spawnSingleEnemy(waveNum = 1) {
     bomberMode: mode === 'bomber',
     pos: spawnPt,
     dir: spawnPt,
-    maxHp: BASE_SHIP_STATS.enemyBaseHp + (waveNum - 1) * BASE_SHIP_STATS.enemyHpPerWave,
+    maxHp: Math.max(10, Math.round((BASE_SHIP_STATS.enemyBaseHp + (waveNum - 1) * BASE_SHIP_STATS.enemyHpPerWave) * hpMult)),
+    difficultySpeedMult: speedMult,
+    difficultyFireRateMult: fireRateMult,
   });
   for (let u = 1; u < waveNum; u++) {
     if (u % 2 === 1) enemy.applyUpgrade('cannonCount');
@@ -488,8 +509,10 @@ function setEnemyCountLive(targetCount) {
 }
 
 function spawnWave(waveNum) {
+  const scale = getUberSpawnScale();
   if (BASE_SHIP_STATS.enableEnemyShips) {
-    const enemyCount = BASE_SHIP_STATS.enemyCount + (waveNum - 1) * (mode === 'skirmish' ? 2 : 1);
+    const baseCount = BASE_SHIP_STATS.enemyCount + (waveNum - 1) * (mode === 'skirmish' ? 2 : 1);
+    const enemyCount = baseCount > 0 ? Math.max(1, Math.round(baseCount * scale)) : 0;
     for (let i = 0; i < enemyCount; i++) {
       spawnSingleEnemy(waveNum);
     }
@@ -497,7 +520,7 @@ function spawnWave(waveNum) {
 
   if (phase === 'playing') {
     const near = player ? player.position : new THREE.Vector3(0, 1, 0);
-    monsters.spawnWaveMonsters(waveNum, findSafeSpawnDir, near);
+    monsters.spawnWaveMonsters(waveNum, findSafeSpawnDir, near, scale);
   }
 
   if (mode === 'skirmish' && phase === 'playing') {
@@ -771,14 +794,186 @@ const _planetSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 64);
 const mouseAim = {
   active: false,
   side: 'port',
+  side3d: 'port',
   power: 0.5,
   cancel: false,
   clientX: 0,
   clientY: 0,
+  hitType: 'none',
+  rayDist: 0,
+  landDist: 0,
+  hitPoint: new THREE.Vector3(),
 };
 
+// Live raycast debug visualization: geodesic line from ship -> ray hit + hit marker + floating distance text
+const AIM_DBG_SEGMENTS = 24;
+const aimDbgPositions = new Float32Array((AIM_DBG_SEGMENTS + 1) * 3);
+const aimDbgLineGeo = new THREE.BufferGeometry();
+aimDbgLineGeo.setAttribute('position', new THREE.BufferAttribute(aimDbgPositions, 3));
+const aimDbgLineMat = new THREE.LineBasicMaterial({
+  color: 0x38f8ff,
+  transparent: true,
+  opacity: 0.95,
+  depthTest: false,
+  toneMapped: false,
+});
+const aimDbgLine = new THREE.Line(aimDbgLineGeo, aimDbgLineMat);
+aimDbgLine.frustumCulled = false;
+aimDbgLine.renderOrder = 999;
+aimDbgLine.visible = false;
+scene.add(aimDbgLine);
+
+const aimDbgDot = new THREE.Mesh(
+  new THREE.SphereGeometry(0.75, 12, 12),
+  new THREE.MeshBasicMaterial({
+    color: 0xff38b8,
+    depthTest: false,
+    toneMapped: false,
+  })
+);
+aimDbgDot.renderOrder = 1000;
+aimDbgDot.visible = false;
+scene.add(aimDbgDot);
+
+const aimDbgLabel = document.createElement('div');
+aimDbgLabel.id = 'aim-debug-label';
+Object.assign(aimDbgLabel.style, {
+  position: 'fixed',
+  left: '0px',
+  top: '0px',
+  transform: 'translate(-50%, -120%)',
+  pointerEvents: 'none',
+  zIndex: '60',
+  padding: '4px 8px',
+  borderRadius: '6px',
+  background: 'rgba(10, 18, 22, 0.88)',
+  border: '1px solid rgba(56, 248, 255, 0.75)',
+  color: '#e0faff',
+  fontFamily: 'Consolas, ui-monospace, monospace',
+  fontSize: '12px',
+  fontWeight: '700',
+  lineHeight: '1.35',
+  whiteSpace: 'nowrap',
+  textShadow: '0 1px 2px #000',
+  display: 'none',
+});
+document.body.appendChild(aimDbgLabel);
+
+const _dbgPtA = new THREE.Vector3();
+const _dbgPtB = new THREE.Vector3();
+const _dbgMid = new THREE.Vector3();
+const _dbgCamToHit = new THREE.Vector3();
+
+function applyMouseAim(aim) {
+  mouseAim.side = aim.side;
+  mouseAim.side3d = aim.side3d || aim.side;
+  mouseAim.power = aim.power;
+  mouseAim.cancel = aim.cancel;
+  mouseAim.hitType = aim.hitType || 'none';
+  mouseAim.rayDist = aim.rayDist || 0;
+  mouseAim.landDist = aim.landDist || 0;
+  if (aim.hitPoint) mouseAim.hitPoint.copy(aim.hitPoint);
+}
+
+function updateAimDebugVisual() {
+  if (!mouseAim.active || phase !== 'playing' || !player || !player.alive) {
+    aimDbgLine.visible = false;
+    aimDbgDot.visible = false;
+    aimDbgLabel.style.display = 'none';
+    return;
+  }
+
+  const hasHit = mouseAim.hitType !== 'none';
+  if (hasHit) {
+    aimDbgLine.visible = true;
+    aimDbgDot.visible = true;
+    aimDbgDot.position.copy(mouseAim.hitPoint);
+
+    const board = isBoardMode();
+    const R = getPlanetRadius();
+    const lift = 0.55;
+
+    if (board || mouseAim.hitType === 'plane') {
+      _dbgPtA.copy(player.position).addScaledVector(player.up, lift);
+      _dbgPtB.copy(mouseAim.hitPoint).addScaledVector(player.up, lift);
+      for (let i = 0; i <= AIM_DBG_SEGMENTS; i++) {
+        const t = i / AIM_DBG_SEGMENTS;
+        _dbgMid.lerpVectors(_dbgPtA, _dbgPtB, t);
+        aimDbgPositions[i * 3] = _dbgMid.x;
+        aimDbgPositions[i * 3 + 1] = _dbgMid.y;
+        aimDbgPositions[i * 3 + 2] = _dbgMid.z;
+      }
+      _dbgMid.lerpVectors(_dbgPtA, _dbgPtB, 0.5);
+    } else {
+      _dbgPtA.copy(player.position).normalize();
+      _dbgPtB.copy(mouseAim.hitPoint).normalize();
+      const dot = Math.max(-1, Math.min(1, _dbgPtA.dot(_dbgPtB)));
+      const omega = Math.acos(dot);
+      const sinO = Math.sin(omega);
+      for (let i = 0; i <= AIM_DBG_SEGMENTS; i++) {
+        const t = i / AIM_DBG_SEGMENTS;
+        if (sinO > 1e-4) {
+          const wA = Math.sin((1 - t) * omega) / sinO;
+          const wB = Math.sin(t * omega) / sinO;
+          _dbgMid.copy(_dbgPtA).multiplyScalar(wA).addScaledVector(_dbgPtB, wB);
+        } else {
+          _dbgMid.lerpVectors(_dbgPtA, _dbgPtB, t).normalize();
+        }
+        _dbgMid.multiplyScalar(R + lift);
+        aimDbgPositions[i * 3] = _dbgMid.x;
+        aimDbgPositions[i * 3 + 1] = _dbgMid.y;
+        aimDbgPositions[i * 3 + 2] = _dbgMid.z;
+      }
+      // Midpoint along geodesic for label placement
+      const midIdx = Math.floor(AIM_DBG_SEGMENTS / 2) * 3;
+      _dbgMid.set(aimDbgPositions[midIdx], aimDbgPositions[midIdx + 1], aimDbgPositions[midIdx + 2]);
+    }
+    aimDbgLineGeo.attributes.position.needsUpdate = true;
+
+    // Position debug label on top of the line midpoint in screen coordinates
+    camera.updateMatrixWorld();
+    _dbgMid.project(camera);
+    const rect = renderer.domElement.getBoundingClientRect();
+    const sx = rect.left + (_dbgMid.x * 0.5 + 0.5) * rect.width;
+    const sy = rect.top + (-_dbgMid.y * 0.5 + 0.5) * rect.height;
+
+    const aimRange = 1.55 + player.getAimRange(mouseAim.power);
+    let sideTag = mouseAim.side === 'port' ? 'PORT(L)' : 'STBD(R)';
+    const mismatch = mouseAim.side !== mouseAim.side3d;
+    const cd = mouseAim.side === 'port' ? player.portCooldown : player.starboardCooldown;
+    const fireState = !player.canFire(mouseAim.side)
+      ? player.stunTimer > 0
+        ? `STUN:${player.stunTimer.toFixed(1)}s`
+        : player.bomberMode && player.activeBombs >= player.getMaxActiveBombs()
+          ? `BOMBS:${player.activeBombs}/${player.getMaxActiveBombs()}`
+          : `CD:${cd.toFixed(1)}s`
+      : 'READY';
+    let faceTag = '';
+    if (!board && mouseAim.hitType === 'sphere') {
+      _dbgCamToHit.subVectors(camera.position, mouseAim.hitPoint);
+      faceTag = mouseAim.hitPoint.dot(_dbgCamToHit) >= 0 ? ' FRONT' : ' ⚠BACK';
+    }
+
+    aimDbgLabel.style.left = `${Math.round(sx)}px`;
+    aimDbgLabel.style.top = `${Math.round(sy)}px`;
+    aimDbgLabel.style.borderColor = mismatch ? '#ff5a5f' : fireState !== 'READY' ? '#94a3b8' : 'rgba(56, 248, 255, 0.75)';
+    aimDbgLabel.textContent =
+      `RAY: ${mouseAim.rayDist.toFixed(1)}u | AIM: ${aimRange.toFixed(1)}u | ${sideTag} [${fireState}] [${mouseAim.hitType}${faceTag}]` +
+      (mismatch ? ` ⚠3D:${mouseAim.side3d.toUpperCase()}` : '');
+    aimDbgLabel.style.display = 'block';
+  } else {
+    aimDbgLine.visible = false;
+    aimDbgDot.visible = false;
+    aimDbgLabel.style.left = `${Math.round(mouseAim.clientX)}px`;
+    aimDbgLabel.style.top = `${Math.round(mouseAim.clientY)}px`;
+    aimDbgLabel.style.borderColor = '#facc15';
+    aimDbgLabel.textContent = `RAY: MISS | ${mouseAim.side === 'port' ? 'PORT(L)' : 'STBD(R)'} [none]`;
+    aimDbgLabel.style.display = 'block';
+  }
+}
+
 function getAimForClientPoint(clientX, clientY) {
-  if (!player) return { side: 'port', power: 0.5, cancel: false };
+  if (!player) return { side: 'port', side3d: 'port', power: 0.5, cancel: false, hitType: 'none', rayDist: 0, landDist: 0 };
   const rect = renderer.domElement.getBoundingClientRect();
   _mouseNdc.set(
     ((clientX - rect.left) / rect.width) * 2 - 1,
@@ -787,24 +982,39 @@ function getAimForClientPoint(clientX, clientY) {
 
   _raycaster.setFromCamera(_mouseNdc, camera);
   let hit = false;
+  let hitType = 'none';
 
   if (isBoardMode()) {
     hit = Boolean(_raycaster.ray.intersectPlane(_waterPlane, _planeHit));
+    if (hit) hitType = 'board';
   } else {
     _planetSphere.radius = getPlanetRadius();
     hit = Boolean(_raycaster.ray.intersectSphere(_planetSphere, _planeHit));
-    if (!hit) {
+    if (hit) {
+      hitType = 'sphere';
+    } else {
       _shipPlane.setFromNormalAndCoplanarPoint(player.up, player.position);
       hit = Boolean(_raycaster.ray.intersectPlane(_shipPlane, _planeHit));
+      if (hit) hitType = 'plane';
     }
   }
 
   const maxR = player.getCannonRange();
   const minR = Math.min(8.5, maxR * 0.25);
+  const rayDist = hit ? worldSurfaceDistance(player.position, _planeHit) : 0;
 
   // Click on (or right next to) our own ship -> cancel the shot
-  if (hit && worldSurfaceDistance(player.position, _planeHit) < 4.0) {
-    return { side: mouseAim.side || 'port', power: 0, cancel: true };
+  if (hit && rayDist < 4.0) {
+    return {
+      side: mouseAim.side || 'port',
+      side3d: mouseAim.side || 'port',
+      power: 0,
+      cancel: true,
+      hitType,
+      rayDist,
+      landDist: 0,
+      hitPoint: _planeHit,
+    };
   }
 
   // Port (left) vs Starboard (right): decided on screen against the ship's visible bow line,
@@ -829,13 +1039,14 @@ function getAimForClientPoint(clientX, clientY) {
         ? 'port'
         : 'starboard';
 
-  if (!hit) return { side, power: 1.0, cancel: false };
+  if (!hit) return { side, side3d: side, power: 1.0, cancel: false, hitType: 'none', rayDist: 0, landDist: maxR };
 
   // Range = distance to the point on the broadside line CLOSEST to the click (perpendicular foot),
   // NOT the straight-line distance to the click. Using the raw click distance meant a click far
   // ahead/behind the bow fired that whole distance sideways, which on the small planet often sent
   // the shot over the horizon onto the hidden far side of the sphere.
   const portDir = player.getPortDir();
+  const side3d = _relVec.subVectors(_planeHit, player.position).dot(portDir) >= 0 ? 'port' : 'starboard';
   let landDist;
   if (isBoardMode()) {
     _relVec.subVectors(_planeHit, player.position);
@@ -847,7 +1058,7 @@ function getAimForClientPoint(clientX, clientY) {
   }
   // Landing ring sits at 1.55 (broadside offset) + aimRange(power)
   const power = Math.max(0, Math.min(1, (landDist - 1.55 - minR) / Math.max(1, maxR - minR)));
-  return { side, power, cancel: false };
+  return { side, side3d, power, cancel: false, hitType, rayDist, landDist, hitPoint: _planeHit };
 }
 
 renderer.domElement.addEventListener('mousedown', (e) => {
@@ -867,9 +1078,7 @@ renderer.domElement.addEventListener('mousedown', (e) => {
     mouseAim.clientX = e.clientX;
     mouseAim.clientY = e.clientY;
     const aim = getAimForClientPoint(e.clientX, e.clientY);
-    mouseAim.side = aim.side;
-    mouseAim.power = aim.power;
-    mouseAim.cancel = aim.cancel;
+    applyMouseAim(aim);
     player.hoveredSide = aim.side;
   } else if (e.button === 2 && player.bomberMode) {
     if (player.hasTimeBomb) {
@@ -887,9 +1096,7 @@ window.addEventListener('mousemove', (e) => {
       mouseAim.clientX = e.clientX;
       mouseAim.clientY = e.clientY;
       const aim = getAimForClientPoint(e.clientX, e.clientY);
-      mouseAim.side = aim.side;
-      mouseAim.power = aim.power;
-      mouseAim.cancel = aim.cancel;
+      applyMouseAim(aim);
       player.hoveredSide = aim.side;
     }
     return;
@@ -1054,7 +1261,34 @@ const debugSliderKeys = [
   'weightWaveBomb',
 ];
 
-// Debug panel tab switching (World vs Ship vs Enemies vs Items)
+// Debug panel tab switching (World vs Ship vs Enemies vs Items vs Curves)
+let curveEditor = null;
+
+function applyDifficultyCurvesLive() {
+  if (phase !== 'playing') return;
+  const stage = getDifficultyStage();
+  const speedMult = getDifficultyCurveValue('enemySpeed', stage);
+  const fireRateMult = getDifficultyCurveValue('enemyFireRate', stage);
+  for (const s of ships) {
+    if (s.alive && s.team === 'yellow') {
+      s.difficultySpeedMult = speedMult;
+      s.difficultyFireRateMult = fireRateMult;
+    }
+  }
+}
+
+const curvesTabContainer = document.getElementById('dbg-tab-curves');
+if (curvesTabContainer) {
+  curveEditor = new DifficultyCurveEditor({
+    container: curvesTabContainer,
+    curveDefs: DIFFICULTY_CURVE_DEFS,
+    getCurves: () => BASE_SHIP_STATS.difficultyCurves,
+    getActiveStage: () => getDifficultyStage(),
+    getStageLabel: () => (mode === 'uber' ? 'DELIVERY' : 'WAVE'),
+    onChange: () => applyDifficultyCurvesLive(),
+  });
+}
+
 document.querySelectorAll('.dbg-tab').forEach((tabBtn) => {
   tabBtn.addEventListener('click', () => {
     const target = tabBtn.dataset.tab;
@@ -1063,6 +1297,8 @@ document.querySelectorAll('.dbg-tab').forEach((tabBtn) => {
     document.getElementById('dbg-tab-ship')?.classList.toggle('hidden', target !== 'ship');
     document.getElementById('dbg-tab-enemies')?.classList.toggle('hidden', target !== 'enemies');
     document.getElementById('dbg-tab-items')?.classList.toggle('hidden', target !== 'items');
+    document.getElementById('dbg-tab-curves')?.classList.toggle('hidden', target !== 'curves');
+    if (target === 'curves') curveEditor?.refresh();
   });
 });
 
@@ -1170,6 +1406,7 @@ function syncDebugInputs() {
     const el = document.getElementById(`dbg-${key}`);
     if (el) el.checked = BASE_SHIP_STATS[key] !== false;
   }
+  curveEditor?.refresh();
 }
 
 for (const key of debugSliderKeys) {
@@ -1291,6 +1528,10 @@ document.getElementById('dbg-heal')?.addEventListener('click', () => {
   }
 });
 
+document.getElementById('dbg-restart')?.addEventListener('click', () => {
+  startNewGame();
+});
+
 document.getElementById('dbg-reset')?.addEventListener('click', () => {
   resetModeDebugStats(mode);
   syncDebugInputs();
@@ -1352,9 +1593,7 @@ function updatePlayerControls(dt) {
   // Recompute live mouse aim every frame so trajectory tracks the cursor as the ship sails & turns!
   if (mouseAim.active) {
     const aim = getAimForClientPoint(mouseAim.clientX, mouseAim.clientY);
-    mouseAim.side = aim.side;
-    mouseAim.power = aim.power;
-    mouseAim.cancel = aim.cancel;
+    applyMouseAim(aim);
     if (aim.side === 'port') player.portAimPower = aim.power;
     else player.starboardAimPower = aim.power;
   }
@@ -1405,7 +1644,16 @@ function animate(now) {
     }
 
     combat.update(dt, ships, monsters);
-    monsters.update(dt, elapsed, player, ships, combat, findSafeSpawnDir, phase === 'playing');
+    monsters.update(
+      dt,
+      elapsed,
+      player,
+      ships,
+      combat,
+      findSafeSpawnDir,
+      phase === 'playing',
+      getUberSpawnScale()
+    );
     itemManager.update(dt, elapsed, ships);
     deliveryManager.update(dt, elapsed, player, ships, findSafeSpawnDir, phase === 'playing');
 
@@ -1452,6 +1700,7 @@ function animate(now) {
         monsters,
         cover: coverManager,
         delivery: deliveryManager,
+        camera,
       });
     } else if (phase === 'menu') {
       const yellows = ships.filter((s) => s.alive && s.team === 'yellow').length;
@@ -1563,6 +1812,7 @@ function animate(now) {
     camera.lookAt(_lookTarget);
   }
   if (board || phase !== 'menu') _focusPoint.copy(_lookTarget);
+  updateAimDebugVisual();
 
   // Keep the lens focused on whatever the camera is framing (miniature depth of field)
   post.render(scene, camera, camera.position.distanceTo(_focusPoint), elapsed);

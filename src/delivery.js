@@ -1401,15 +1401,7 @@ export class DeliveryManager {
         tp.visual.core.rotation.y += dt * 4.8;
         tp.visual.group.scale.setScalar(1.5 * (1.0 - t * 0.3));
         if (t >= 1) {
-          this.scene.remove(tp.visual.group);
-          tp.visual.labelTex.dispose();
-          tp.visual.labelMat.dispose();
-          this.timePickups.splice(i, 1);
-          this.orderTimeLeft += tp.seconds;
-          this.onUiPulse?.('time');
-          this._spawnBurstParticles(player.position, 0xa3e635, 12);
-          sound.playPickup();
-          this.onToast?.(`⏱ +${tp.seconds}s TIME EXTENDED!`, '#a3e635');
+          this._collectTimePickup(tp, i, player.position);
         }
         continue;
       }
@@ -1422,15 +1414,7 @@ export class DeliveryManager {
 
       if (player && player.alive) {
         if (worldSurfaceDistance(player.position, tp.position) <= player.radius + tp.radius * 1.15 + 1.72) {
-          this.scene.remove(tp.visual.group);
-          tp.visual.labelTex.dispose();
-          tp.visual.labelMat.dispose();
-          this.timePickups.splice(i, 1);
-          this.orderTimeLeft += tp.seconds;
-          this.onUiPulse?.('time');
-          this._spawnBurstParticles(player.position, 0xa3e635, 12);
-          sound.playPickup();
-          this.onToast?.(`⏱ +${tp.seconds}s TIME EXTENDED!`, '#a3e635');
+          this._collectTimePickup(tp, i, player.position);
         }
       }
     }
@@ -1543,5 +1527,26 @@ export class DeliveryManager {
     } else {
       this.ropeLine.visible = false;
     }
+  }
+
+  _collectTimePickup(tp, index, playerPos) {
+    this.scene.remove(tp.visual.group);
+    tp.visual.labelTex.dispose();
+    tp.visual.labelMat.dispose();
+    this.timePickups.splice(index, 1);
+
+    const prevTime = this.orderTimeLeft;
+    const maxTime = Math.max(prevTime, this.orderTimeLimit || 0);
+    this.orderTimeLeft = Math.min(maxTime, prevTime + tp.seconds);
+    const gained = Math.max(0, Math.round(this.orderTimeLeft - prevTime));
+
+    if (gained > 0) {
+      this.onUiPulse?.('time');
+      this.onToast?.(`⏱ +${gained}s TIME EXTENDED!`, '#a3e635');
+    } else {
+      this.onToast?.(`⏱ TIME AT MAX (${Math.round(this.orderTimeLimit)}s)`, '#a3e635');
+    }
+    this._spawnBurstParticles(playerPos, 0xa3e635, 12);
+    sound.playPickup();
   }
 }

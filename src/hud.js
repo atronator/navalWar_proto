@@ -1,8 +1,18 @@
 import * as THREE from 'three';
 import { ISLANDS } from './config.js';
-import { getBoardHalfSize, getPlanetRadius, isBoardMode } from './planet.js';
+import {
+  getBoardHalfSize,
+  getPlanetRadius,
+  isBoardMode,
+  worldSurfaceDistance,
+  worldTangentDirection,
+} from './planet.js';
 
 const _right = new THREE.Vector3();
+const _edgeProj = new THREE.Vector3();
+const _edgeProjStep = new THREE.Vector3();
+const _edgeCenterProj = new THREE.Vector3();
+const _edgeTan = new THREE.Vector3();
 const UP_Y = new THREE.Vector3(0, 1, 0);
 
 export class HudController {
@@ -56,10 +66,13 @@ export class HudController {
     this.toastContainer = document.getElementById('toast-container');
     this.minimapCanvas = document.getElementById('minimap');
     this.minimapCtx = this.minimapCanvas.getContext('2d');
+    this.edgeCanvas = document.getElementById('edge-indicators');
+    this.edgeCtx = this.edgeCanvas ? this.edgeCanvas.getContext('2d') : null;
   }
 
   setVisible(visible) {
     this.hudEl.classList.toggle('hidden', !visible);
+    if (this.edgeCanvas) this.edgeCanvas.classList.toggle('hidden', !visible);
   }
 
   showToast(text, color = '#7dd3fc') {
@@ -227,6 +240,8 @@ export class HudController {
         state.delivery
       );
     }
+
+    this._updateEdgeIndicators(player, ships, state.delivery, state.camera, isUber);
   }
 
   // Isometric Diamond Arena Minimap for Bomber Sea & Uber Delivery!
@@ -741,6 +756,190 @@ export class HudController {
         ctx.stroke();
       }
       ctx.restore();
+    }
+  }
+
+  _updateEdgeIndicators(player, ships, delivery, camera, isUber) {
+    if (!this.edgeCanvas || !this.edgeCtx) return;
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const pw = Math.max(1, Math.floor(w * dpr));
+    const ph = Math.max(1, Math.floor(h * dpr));
+    if (this.edgeCanvas.width !== pw || this.edgeCanvas.height !== ph) {
+      this.edgeCanvas.width = pw;
+      this.edgeCanvas.height = ph;
+    }
+
+    const ctx = this.edgeCtx;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    if (!isUber || !delivery?.active || !player?.alive || !camera) return;
+
+    const board = isBoardMode();
+    const R = getPlanetRadius();
+    const maxDist = board ? getBoardHalfSize() * 2.2 : Math.PI * R;
+
+    // Project ship & globe center to screen space
+    _edgeProj.copy(player.position).project(camera);
+    const shipX = (_edgeProj.x * 0.5 + 0.5) * w;
+    const shipY = (-_edgeProj.y * 0.5 + 0.5) * h;
+
+    let globeCx = w * 0.5;
+    let globeCy = h * 0.5;
+    let globeEdgeR = Infinity;
+    if (!board) {
+      _edgeCenterProj.set(0, 0, 0).project(camera);
+      globeCx = (_edgeCenterProj.x * 0.5 + 0.5) * w;
+      globeCy = (-_edgeCenterProj.y * 0.5 + 0.5) * h;
+      const camD = camera.position.length();
+      if (camD > R * 1.02) {
+        const halfFovRad = THREE.MathUtils.degToRad(camera.fov * 0.5);
+        const tangentDist = Math.sqrt(camD * camD - R * R);
+        globeEdgeR = (R * (h * 0.5)) / (Math.tan(halfFovRad) * tangentDist) + 14;
+      }
+    }
+
+    const targets = [];
+
+    // 1. Harbor (always included when off-screen, drawn larger)
+    if (delivery.harborPos) {
+      targets.push({
+        kind: 'harbor',
+        pos: delivery.harborPos,
+        isVip: false,
+        ready: delivery.isOrderReady(),
+        dist: worldSurfaceDistance(player.position, delivery.harborPos),
+      });
+    }
+
+    // 2. Enemy-towed VIP cargo
+    for (const s of ships) {
+      if (s.alive && s.team === 'yellow' && s.hasVipCargo) {
+        targets.push({
+          kind: 'cargo',
+          pos: s.position,
+          isVip: true,
+          dist: worldSurfaceDistance(player.position, s.position),
+        });
+      }
+    }
+
+    // 3. Free-floating cargo crates
+    for (const c of delivery.freeCrates) {
+      targets.push({
+        kind: 'cargo',
+        pos: c.position,
+        isVip: Boolean(c.isVip),
+        dist: worldSurfaceDistance(player.position, c.position),
+      });
+    }
+
+    const padX = 46;
+    const padTop = 82;
+    const padBottom = 78;
+
+    for (const t of targets) {
+      // Hide arrow once the item itself is visible on screen
+      _edgeProj.copy(t.pos).project(camera);
+      const onFront = board || t.pos.dot(camera.position) > R * R * 0.995;
+      if (
+        onFront &&
+        _edgeProj.z < 1 &&
+        Math.abs(_edgeProj.x) <= 0.90 &&
+        Math.abs(_edgeProj.y) <= 0.88
+      ) {
+        continue;
+      }
+
+      // Compute geodesic tangent direction from player toward target so far-side targets point accurately
+      const tan = worldTangentDirection(player.position, player.up, t.pos, _edgeTan);
+      if (!tan) continue;
+      _edgeProjStep.copy(player.position).addScaledVector(tan, 8).project(camera);
+      const stepX = (_edgeProjStep.x * 0.5 + 0.5) * w;
+      const stepY = (-_edgeProjStep.y * 0.5 + 0.5) * h;
+
+      let dx = stepX - shipX;
+      let dy = stepY - shipY;
+      const dLen = Math.hypot(dx, dy);
+      if (dLen < 1e-3) continue;
+      dx /= dLen;
+      dy /= dLen;
+
+      // Intersect ray (shipX, shipY) + u*(dx, dy) with viewport safe box
+      let uBox = Infinity;
+      if (dx > 1e-4) uBox = Math.min(uBox, (w - padX - shipX) / dx);
+      else if (dx < -1e-4) uBox = Math.min(uBox, (padX - shipX) / dx);
+      if (dy > 1e-4) uBox = Math.min(uBox, (h - padBottom - shipY) / dy);
+      else if (dy < -1e-4) uBox = Math.min(uBox, (padTop - shipY) / dy);
+
+      // Intersect ray with visible globe silhouette circle (if zoomed out enough to see globe rim)
+      let uGlobe = Infinity;
+      if (Number.isFinite(globeEdgeR)) {
+        const ox = shipX - globeCx;
+        const oy = shipY - globeCy;
+        const b = ox * dx + oy * dy;
+        const cVal = ox * ox + oy * oy - globeEdgeR * globeEdgeR;
+        const disc = b * b - cVal;
+        if (disc >= 0) {
+          const uHit = -b + Math.sqrt(disc);
+          if (uHit > 12) uGlobe = uHit;
+        }
+      }
+
+      const u = Math.max(24, Math.min(uBox, uGlobe));
+      const ax = Math.max(padX, Math.min(w - padX, shipX + dx * u));
+      const ay = Math.max(padTop, Math.min(h - padBottom, shipY + dy * u));
+      const angle = Math.atan2(dy, dx);
+
+      // Arrow size proportional to distance (Harbor is always noticeably larger)
+      const distNorm = Math.max(0, Math.min(1, t.dist / Math.max(1, maxDist)));
+      const size = t.kind === 'harbor' ? 18 + distNorm * 12 : 9 + distNorm * 9;
+
+      const fill =
+        t.kind === 'harbor'
+          ? t.ready
+            ? '#4ade80'
+            : '#fb923c'
+          : t.isVip
+            ? '#f43f5e'
+            : '#facc15';
+
+      ctx.save();
+      ctx.translate(ax, ay);
+      ctx.rotate(angle);
+
+      // Crisp directional chevron arrow
+      ctx.beginPath();
+      ctx.moveTo(size, 0);
+      ctx.lineTo(-size * 0.72, -size * 0.64);
+      ctx.lineTo(-size * 0.36, 0);
+      ctx.lineTo(-size * 0.72, size * 0.64);
+      ctx.closePath();
+      ctx.fillStyle = fill;
+      ctx.fill();
+      ctx.lineWidth = t.kind === 'harbor' ? 2.4 : 1.6;
+      ctx.strokeStyle = 'rgba(10, 20, 22, 0.92)';
+      ctx.stroke();
+      ctx.restore();
+
+      // Label badge for Harbor (⚓ + distance) and VIP cargo (★)
+      if (t.kind === 'harbor' || t.isVip) {
+        const lx = ax - dx * (size + 12);
+        const ly = ay - dy * (size + 12);
+        ctx.save();
+        ctx.font = t.kind === 'harbor' ? '700 11px Consolas, monospace' : '700 10px Consolas, monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const label = t.kind === 'harbor' ? `⚓ ${Math.round(t.dist)}m` : '★';
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = 'rgba(10, 20, 22, 0.9)';
+        ctx.strokeText(label, lx, ly);
+        ctx.fillStyle = fill;
+        ctx.fillText(label, lx, ly);
+        ctx.restore();
+      }
     }
   }
 }

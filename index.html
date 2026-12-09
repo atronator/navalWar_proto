@@ -22,6 +22,9 @@
       <div class="cloud-pill cloud-b"></div>
     </div>
 
+    <!-- Fullscreen overlay canvas for off-screen globe-edge directional arrows -->
+    <canvas id="edge-indicators" class="edge-indicators hidden"></canvas>
+
     <!-- HUD Overlay -->
     <div id="hud" class="hidden">
       <!-- Top Bar -->
@@ -118,6 +121,7 @@
           <button class="dbg-tab" data-tab="ship">SHIP</button>
           <button class="dbg-tab" data-tab="enemies">ENEMIES</button>
           <button class="dbg-tab" data-tab="items">ITEMS</button>
+          <button class="dbg-tab full-span" data-tab="curves">CURVES</button>
         </div>
         <div class="debug-body" id="dbg-tab-general">
           <label class="dbg-row">
@@ -443,10 +447,13 @@
           </div>
         </div>
 
+        <div class="debug-body hidden" id="dbg-tab-curves"></div>
+
         <div class="dbg-actions">
           <button id="dbg-save" class="dbg-btn accent">Save Settings</button>
           <button id="dbg-heal" class="dbg-btn">Full Heal</button>
-          <button id="dbg-reset" class="dbg-btn secondary full-span">Reset Defaults</button>
+          <button id="dbg-reset" class="dbg-btn secondary">Reset Defaults</button>
+          <button id="dbg-restart" class="dbg-btn">Restart</button>
         </div>
       </div>
 
