@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BASE_SHIP_STATS, ISLANDS } from './config.js';
+import { BASE_SHIP_STATS, ISLANDS, isEnemyUnlocked } from './config.js';
 import {
   getBoardHalfSize,
   getPlanetRadius,
@@ -17,11 +17,45 @@ import {
 } from './planet.js';
 import { toonMat, addInkEdges } from './toon.js';
 import { sound } from './audio.js';
+import { getFoamPuffTexture } from './wakeVfx.js';
 
 const UP_Y = new THREE.Vector3(0, 1, 0);
 const _tmpTan = new THREE.Vector3();
 const _tmpRepel = new THREE.Vector3();
 const _bastionPos = new THREE.Vector3();
+const _mPuffMat4 = new THREE.Matrix4();
+const _mPuffPos = new THREE.Vector3();
+const _mPuffQuat = new THREE.Quaternion();
+const _mPuffRotQ = new THREE.Quaternion();
+const _mPuffScale = new THREE.Vector3();
+
+const MONSTER_TRAIL_VERT = /* glsl */ `
+  attribute float aPuffAlpha;
+  attribute vec3 aPuffColor;
+  varying vec2 vUv;
+  varying float vAlpha;
+  varying vec3 vColor;
+  void main() {
+    vUv = uv;
+    vAlpha = aPuffAlpha;
+    vColor = aPuffColor;
+    gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+  }
+`;
+
+const MONSTER_TRAIL_FRAG = /* glsl */ `
+  uniform sampler2D uMap;
+  varying vec2 vUv;
+  varying float vAlpha;
+  varying vec3 vColor;
+  void main() {
+    if (vAlpha <= 0.005) discard;
+    vec4 tex = texture2D(uMap, vUv);
+    float a = tex.a * vAlpha;
+    if (a <= 0.01) discard;
+    gl_FragColor = vec4(tex.rgb * vColor, a);
+  }
+`;
 
 const WARN_RING_GEO = new THREE.RingGeometry(0.84, 1.0, 28);
 WARN_RING_GEO.rotateX(-Math.PI / 2);
@@ -1174,6 +1208,146 @@ export class MonsterManager {
     this.lastBoardHalf = getBoardHalfSize();
     this.schoolTimer = 6.5;
     this.bombTimer = 5.0;
+
+    // Single shared 1-draw-call instanced foam trail pool for all small enemies & monsters
+    this.maxTrailPuffs = 380;
+    this.trailPuffs = [];
+    this.trailGeo = new THREE.PlaneGeometry(1, 1);
+    this.trailGeo.rotateX(-Math.PI / 2);
+    this.trailAlphas = new Float32Array(this.maxTrailPuffs);
+    this.trailColors = new Float32Array(this.maxTrailPuffs * 3);
+    this.trailAlphaAttr = new THREE.InstancedBufferAttribute(this.trailAlphas, 1);
+    this.trailColorAttr = new THREE.InstancedBufferAttribute(this.trailColors, 3);
+    this.trailGeo.setAttribute('aPuffAlpha', this.trailAlphaAttr);
+    this.trailGeo.setAttribute('aPuffColor', this.trailColorAttr);
+    this.trailMat = new THREE.ShaderMaterial({
+      vertexShader: MONSTER_TRAIL_VERT,
+      fragmentShader: MONSTER_TRAIL_FRAG,
+      uniforms: { uMap: { value: getFoamPuffTexture() } },
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.trailMesh = new THREE.InstancedMesh(this.trailGeo, this.trailMat, this.maxTrailPuffs);
+    this.trailMesh.frustumCulled = false;
+    this.trailMesh.renderOrder = 3;
+    this.trailMesh.count = 0;
+    scene.add(this.trailMesh);
+  }
+
+  _emitTrailPuff(pos, up, size, maxAge, alpha = 0.8) {
+    if (this.trailPuffs.length >= this.maxTrailPuffs) {
+      this.trailPuffs.shift();
+    }
+    this.trailPuffs.push({
+      pos: pos.clone(),
+      up: (up || UP_Y).clone(),
+      size,
+      age: 0,
+      maxAge,
+      alpha,
+      rot: Math.random() * Math.PI * 2,
+      spin: (Math.random() - 0.5) * 1.6,
+    });
+  }
+
+  _updateMonsterTrails(dt) {
+    const board = isBoardMode();
+    const R = getPlanetRadius();
+
+    // Emit small simplified wakes for Bomb Fish, Fish Schools & Octopuses
+    for (const bf of this.bombFish) {
+      if (!bf.alive) continue;
+      bf._trailTimer = (bf._trailTimer || 0) - dt;
+      if (bf._trailTimer <= 0) {
+        bf._trailTimer = bf.isLarge ? 0.085 : 0.11;
+        const back = bf.isLarge ? 1.15 : 0.72;
+        const side = new THREE.Vector3().crossVectors(bf.up, bf.forward).normalize();
+        const lat = (Math.random() - 0.5) * (bf.isLarge ? 1.6 : 0.95);
+        const p = bf.position.clone().addScaledVector(bf.forward, -back).addScaledVector(side, lat);
+        const up = board ? UP_Y.clone() : p.clone().normalize();
+        if (!board) p.copy(up).multiplyScalar(R);
+        const size = (bf.isLarge ? 0.72 + Math.random() * 0.36 : 0.44 + Math.random() * 0.24) * 3.0;
+        this._emitTrailPuff(p, up, size, bf.isLarge ? 1.65 : 1.25, bf.isLarge ? 0.84 : 0.74);
+      }
+    }
+
+    for (const sc of this.fishSchools) {
+      if (!sc.alive) continue;
+      sc._trailTimer = (sc._trailTimer || 0) - dt;
+      if (sc._trailTimer <= 0) {
+        sc._trailTimer = 0.13;
+        for (const f of sc.fish) {
+          if (!f.alive) continue;
+          const up = board ? UP_Y.clone() : f.position.clone().normalize();
+          const p = board ? f.position.clone() : up.clone().multiplyScalar(R);
+          this._emitTrailPuff(p, up, (0.3 + Math.random() * 0.18) * 3.0, 0.95, 0.65);
+        }
+      }
+    }
+
+    for (const octo of this.octopuses) {
+      if (!octo.alive) continue;
+      octo._trailTimer = (octo._trailTimer || 0) - dt;
+      if (octo._trailTimer <= 0) {
+        octo._trailTimer = 0.1;
+        const up = board ? UP_Y.clone() : octo.position.clone().normalize();
+        const t1 = arbitraryTangent(up);
+        const t2 = new THREE.Vector3().crossVectors(up, t1).normalize();
+        const jitter = (Math.random() - 0.5) * 2.6;
+        const jitter2 = (Math.random() - 0.5) * 2.6;
+        const p = octo.position.clone().addScaledVector(t1, jitter).addScaledVector(t2, jitter2);
+        const pUp = board ? UP_Y.clone() : p.clone().normalize();
+        if (!board) p.copy(pUp).multiplyScalar(R);
+        this._emitTrailPuff(p, pUp, (0.85 + Math.random() * 0.42) * 3.0, 1.75, 0.78);
+      }
+    }
+
+    for (let i = this.trailPuffs.length - 1; i >= 0; i--) {
+      const p = this.trailPuffs[i];
+      p.age += dt;
+      if (p.age >= p.maxAge) {
+        this.trailPuffs.splice(i, 1);
+      } else {
+        p.rot += p.spin * dt;
+      }
+    }
+
+    const lift = 0.2;
+    const count = this.trailPuffs.length;
+    for (let i = 0; i < count; i++) {
+      const p = this.trailPuffs[i];
+      const t = p.age / p.maxAge;
+      const popIn = t < 0.12 ? t / 0.12 : 1.0;
+      const sc = p.size * popIn * (1.0 + t * 0.42) * (t > 0.45 ? 1.0 - ((t - 0.45) / 0.55) * 0.65 : 1.0);
+
+      if (board) {
+        _mPuffPos.set(p.pos.x, lift, p.pos.z);
+        _mPuffQuat.setFromAxisAngle(UP_Y, p.rot);
+      } else {
+        _mPuffPos.copy(p.up).multiplyScalar(R + lift);
+        _mPuffQuat.setFromUnitVectors(UP_Y, p.up);
+        _mPuffRotQ.setFromAxisAngle(UP_Y, p.rot);
+        _mPuffQuat.multiply(_mPuffRotQ);
+      }
+      _mPuffScale.set(sc, sc, sc);
+      _mPuffMat4.compose(_mPuffPos, _mPuffQuat, _mPuffScale);
+      this.trailMesh.setMatrixAt(i, _mPuffMat4);
+
+      const blueT = Math.max(0, Math.min(1, (t - 0.15) / 0.75));
+      this.trailColors[i * 3] = 1.0 - blueT * 0.34;
+      this.trailColors[i * 3 + 1] = 1.0 - blueT * 0.14;
+      this.trailColors[i * 3 + 2] = 1.0;
+
+      this.trailAlphas[i] = popIn * Math.pow(Math.max(0, 1 - t), 2.0) * p.alpha;
+    }
+
+    this.trailMesh.count = count;
+    if (count > 0) {
+      this.trailMesh.instanceMatrix.needsUpdate = true;
+      this.trailAlphaAttr.needsUpdate = true;
+      this.trailColorAttr.needsUpdate = true;
+    }
   }
 
   syncToPlanetRadius() {
@@ -1184,11 +1358,11 @@ export class MonsterManager {
     for (const octo of this.octopuses) octo.syncWorldScale(ratio);
   }
 
-  spawnWaveMonsters(waveNum, findSafeSpawnPoint, playerRef, spawnScale = 1.0) {
+  spawnWaveMonsters(waveNum, findSafeSpawnPoint, playerRef, spawnScale = 1.0, stage = waveNum) {
     this.lastBoardHalf = getBoardHalfSize();
 
     // 1. Small Bomb Fish
-    if (BASE_SHIP_STATS.enableSmallBombFish) {
+    if (BASE_SHIP_STATS.enableSmallBombFish && isEnemyUnlocked('smallBombFish', stage)) {
       const smallCount = Math.round((2 + Math.min(4, waveNum)) * spawnScale);
       for (let i = 0; i < smallCount; i++) {
         this.spawnBombFish(findSafeSpawnPoint(playerRef, 24, 68), false);
@@ -1196,7 +1370,7 @@ export class MonsterManager {
     }
 
     // 2. Large Bomb Fish (multi-hit!)
-    if (BASE_SHIP_STATS.enableLargeBombFish) {
+    if (BASE_SHIP_STATS.enableLargeBombFish && isEnemyUnlocked('largeBombFish', stage)) {
       const largeCount = Math.round((1 + Math.floor(waveNum / 2)) * spawnScale);
       for (let i = 0; i < largeCount; i++) {
         this.spawnBombFish(findSafeSpawnPoint(playerRef, 30, 78), true);
@@ -1204,7 +1378,7 @@ export class MonsterManager {
     }
 
     // 4. Giant Octopus mini-boss (1 on Wave 1, 2 on Wave 3+)
-    if (BASE_SHIP_STATS.enableOctopus) {
+    if (BASE_SHIP_STATS.enableOctopus && isEnemyUnlocked('octopus', stage)) {
       const octoCount = waveNum >= 3 ? 2 : 1;
       for (let i = 0; i < octoCount; i++) {
         this.spawnOctopus(findSafeSpawnPoint(playerRef, 32, 76));
@@ -1397,7 +1571,8 @@ export class MonsterManager {
     this.damageInRadius(bf.position, bf.blastRadius, bf.blastDamage * 0.9, ships, combat, fromPlayer);
 
     const playerShip = ships.find((x) => x.isPlayer) || null;
-    combat.notifyExternalBlast(bf.position, bf.blastRadius, true, playerShip);
+    // Only hostile self-detonations (crashing into ship/cargo) destroy towed cargo — not when player shoots it!
+    combat.notifyExternalBlast(bf.position, bf.blastRadius, !fromPlayer, playerShip);
 
     if (bf.isLarge) {
       this.itemManager.spawnAtPoint(bf.position, null, false, Boolean(fromPlayer));
@@ -1450,16 +1625,16 @@ export class MonsterManager {
     this.onMonsterKilled?.('octopus', fromPlayer, octo.position);
   }
 
-  update(dt, time, player, ships, combat, findSafeSpawnPoint, isPlaying, spawnScale = 1.0) {
+  update(dt, time, player, ships, combat, findSafeSpawnPoint, isPlaying, spawnScale = 1.0, timingScale = 1.0, stage = 1) {
     if (isPlaying && player && player.alive) {
       const rateScale = Math.max(0.25, spawnScale);
       const maxSchools = Math.max(1, Math.round(2 * spawnScale));
       const maxBombFish = Math.max(1, Math.round(6 * spawnScale));
 
-      if (BASE_SHIP_STATS.enableFishSchools) {
+      if (BASE_SHIP_STATS.enableFishSchools && isEnemyUnlocked('fishSchool', stage)) {
         this.schoolTimer -= dt;
         if (this.schoolTimer <= 0) {
-          this.schoolTimer = (11 + Math.random() * 6) / rateScale;
+          this.schoolTimer = ((11 + Math.random() * 6) / rateScale) * timingScale;
           if (this.fishSchools.length < maxSchools) {
             const spawnPt = findSafeSpawnPoint(player.position, 36, 56);
             this.spawnFishSchool(spawnPt, player.position);
@@ -1467,13 +1642,13 @@ export class MonsterManager {
         }
       }
 
-      if (BASE_SHIP_STATS.enableSmallBombFish || BASE_SHIP_STATS.enableLargeBombFish) {
+      const canSmall = BASE_SHIP_STATS.enableSmallBombFish && isEnemyUnlocked('smallBombFish', stage);
+      const canLarge = BASE_SHIP_STATS.enableLargeBombFish && isEnemyUnlocked('largeBombFish', stage);
+      if (canSmall || canLarge) {
         this.bombTimer -= dt;
         if (this.bombTimer <= 0) {
-          this.bombTimer = (9 + Math.random() * 5) / rateScale;
+          this.bombTimer = ((9 + Math.random() * 5) / rateScale) * timingScale;
           if (this.bombFish.length < maxBombFish) {
-            const canSmall = BASE_SHIP_STATS.enableSmallBombFish;
-            const canLarge = BASE_SHIP_STATS.enableLargeBombFish;
             const isLarge = canLarge && (!canSmall || Math.random() < 0.32);
             const spawnPt = findSafeSpawnPoint(player.position, 30, 66);
             this.spawnBombFish(spawnPt, isLarge);
@@ -1580,6 +1755,8 @@ export class MonsterManager {
         }
       }
     }
+
+    this._updateMonsterTrails(dt);
   }
 
   clear() {
@@ -1589,6 +1766,8 @@ export class MonsterManager {
     this.bombFish = [];
     this.fishSchools = [];
     this.octopuses = [];
+    this.trailPuffs = [];
+    if (this.trailMesh) this.trailMesh.count = 0;
     this.schoolTimer = 6.5;
     this.bombTimer = 5.0;
   }

@@ -58,7 +58,7 @@ flowchart LR
 | Fleet Skirmish | sphere | Player, enemy ships, 2 blue allies, monsters, pickups |
 | Solo Captain | sphere | Player, enemy ships, monsters, pickups |
 | Bomber Sea | flat board | Player flagship, wide self-hit blasts, turtles, icebergs, brazier pillars |
-| Uber Delivery | sphere | Player flagship, fixed harbor delivery zone beside lighthouse island with escalating orders (`{3, 5, 7, 9}`), towable cargo & enemy-towed VIP Cargo, booster fuel pickups, enemy ships & bomb fishes, timed hard waves |
+| Uber Delivery | sphere | Player flagship, fixed harbor delivery zone beside lighthouse island (`requiredQuota = maxCargo - 4`), towable cargo & enemy-towed VIP Cargo (VIP auto-swap on full, over-limit `MAX!` flash-detach, struck-crate scatter with `14s` sink timer), Cash + on-demand Harbor Upgrade Shop, sequential harbor upgrade cash-out, booster/time pickups, Ironclad Galleons & monsters, timed hard waves, Bomber Sea turquoise palette, intro tutorial video (`assets/uber_tutorial.webm`) |
 
 The menu background is a live demo (`startBackgroundDemo`): AI ships sail with no player. Changing the mode button while on the menu rebuilds that demo.
 
@@ -79,16 +79,18 @@ The menu background is a live demo (`startBackgroundDemo`): AI ships sail with n
 | --- | --- |
 | `src/main.js` | Scene, loop, input, modes, waves, debug wiring, camera |
 | `src/config.js` | `BASE_SHIP_STATS`, `DEFAULT_SHIP_STATS`, `DIFFICULTY_CURVE_DEFS`, `ITEM_TYPES`, `ISLANDS`, planet radius, localStorage hydrate |
-| `src/curveEditor.js` | `DifficultyCurveEditor`: interactive multi-channel progression curve graph in Debug Panel (`CURVES` tab) |
+| `src/curveEditor.js` | `DifficultyCurveEditor`: floating/scalable multi-channel progression curve graph (`CURVES` tab) with per-enemy unlock tracks, double-click intervals, and left-margin click-to-spawn icons |
+| `src/tutorialRecorder.js` | Lazy-loaded (`?recordTutorial=1`) choreographed Uber Delivery tutorial video recorder (`assets/uber_tutorial.webm`) |
 | `src/planet.js` | Topology switch and all surface math |
-| `src/ship.js` | `Ship`: hull mesh, stats, upgrades, movement, wakes, aim guides, HP bar |
+| `src/ship.js` | `Ship`: hull mesh (including Ironclad Galleon), stats, upgrades (`damage`, `maxHp`, `splashShield`, `resetLevelsToBaseline`), movement, wakes, aim guides, energy ring |
+| `src/wakeVfx.js` | `WakeRibbon` 2-layer wake (clean under-wash ribbon + instanced stylized foam puffs), bow spray, dual sailing flank wave crests, curling drift splash shield shader |
 | `src/ai.js` | `updateShipAI`: steering, targeting, firing for non-player ships |
-| `src/combat.js` | `CombatSystem`: broadsides, cannonballs, bomber kegs, splash, wave bomb, VFX |
+| `src/combat.js` | `CombatSystem`: broadsides (including Ironclad `linear`/`staggered`/`wedge`/`diagonal`/`ripple`/`random` patterns), cannonballs, bomber kegs, splash, wave bomb, VFX |
 | `src/cover.js` | `CoverManager`: turtles, icebergs, pillars, blast-shadow rays, ship push-out |
-| `src/delivery.js` | `DeliveryManager`: fixed harbor orders (`{3, 5, 7, 9}`), floating/towed cargo trailer chain, extra/VIP multiplier scoring, enemy-towed VIP Cargo drops, bomb-hit cargo loss, speed boost pickups, hard wave timer |
-| `src/monsters.js` | `MonsterManager`: bomb fish, fish schools, octopuses |
+| `src/delivery.js` | `DeliveryManager`: fixed harbor orders (`maxCargo - 4`), floating/towed cargo trailer chain, `MAX!` overflow detach, VIP auto-swap, struck-crate scatter + `14s` sinking timer, sequential upgrade cash-out into Cash & Score, enemy-towed VIP drops, time & boost pickups, hard wave timer |
+| `src/monsters.js` | `MonsterManager`: bomb fish, fish schools, octopuses, plus 1-draw-call shared instanced foam trail pool |
 | `src/items.js` | `ItemManager`: buoys, weighted loot table, pickup |
-| `src/hud.js` | `HudController`: DOM HUD, toasts, minimap canvas |
+| `src/hud.js` | `HudController`: DOM HUD, Cash & vertical left-side Upgrade Cash-Out Tray, off-screen directional edge arrows with distance fade, toasts, minimap canvas |
 | `src/audio.js` | `sound`: WebAudio one-shots, mute |
 | `src/environment.js` | Lights, studio IBL, both seas, islands, clouds, rain, lighthouse, braziers, cutaway slab |
 | `src/water.js` | `createWaterMaterial`: lit ocean shader (foam web, shores, rain, waves) |
@@ -96,7 +98,7 @@ The menu background is a live demo (`startBackgroundDemo`): AI ships sail with n
 | `src/post.js` | `createPostPipeline`: MSAA HDR target, bloom, tilt-shift DOF, filmic grade |
 | `src/style.css` | HUD, menus, debug panel |
 | `index.html` | DOM for HUD, menus, and every debug control |
-| `server.mjs` | Static server |
+| `server.mjs` | Static server with `.webm`/`.mp4` MIME & HTTP `Range` support |
 
 `toonMat` keeps its old name. It builds a `MeshStandardMaterial` with procedural mottling and bump, not cel shading. Presets: `stone`, `wood`, `cloth`, `metal`, `ice`, `gem`, `skin`.
 

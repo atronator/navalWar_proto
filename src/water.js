@@ -230,6 +230,14 @@ const WATER_SURFACE = /* glsl */ `
   float wFoam = 1.0 - smoothstep(1.3, 2.5, wShore - wBreath * 0.5 - (wN2 - 0.5) * 1.5);
   float wShoreLine = abs(wShore - (4.4 + sin(uTime * 2.1 + wN2 * 5.0) * 0.5));
   wFoam = max(wFoam, (1.0 - smoothstep(0.1, 0.42, wShoreLine)) * 0.7);
+  #ifndef WATER_SPHERE
+    // Concentric gentle shoreline ripples lapping onto the sandy beaches
+    if (wShore > 0.5 && wShore < 10.5) {
+      float rippleBand = sin(wShore * 2.1 - uTime * 2.2 + wN2 * 2.5);
+      float rippleMask = smoothstep(0.62, 0.94, rippleBand) * (1.0 - smoothstep(4.5, 10.5, wShore));
+      wFoam = max(wFoam, rippleMask * 0.52);
+    }
+  #endif
 
   // ---- Voronoi foam web: bright crest core over a soft caustic halo ----
   float wWebTime = uTime;
@@ -289,8 +297,14 @@ const WATER_SURFACE = /* glsl */ `
   wAlbedo = mix(wAlbedo, uFoamColor, wFoam);
   wAlbedo *= 1.0 - wCloud * 0.32;
 
-  float wRough = mix(0.24, 0.8, wFoam);
-  vec3 wNormalObj = normalize(wN - wGrad * (1.0 - wFoam * 0.75) * 0.46);
+  #ifdef WATER_SPHERE
+    float wRough = mix(0.24, 0.8, wFoam);
+    vec3 wNormalObj = normalize(wN - wGrad * (1.0 - wFoam * 0.75) * 0.46);
+  #else
+    // Glossy choppy surface on the diorama board so fire braziers cast warm reflections on the water
+    float wRough = mix(0.16, 0.76, wFoam);
+    vec3 wNormalObj = normalize(wN - wGrad * (1.0 - wFoam * 0.7) * 0.62);
+  #endif
   // Faint self-lit caustic shimmer so the web still reads inside cast shadows
   vec3 wEmissive = vec3(0.1, 0.42, 0.6) * wWebHalo * 0.05 * (1.0 - wCloud * 0.5);
 

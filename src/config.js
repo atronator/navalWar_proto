@@ -40,6 +40,15 @@ export const DEFAULT_SHIP_STATS = {
   enemyCount: 7,          // Target enemy count in wave
   enemyBaseHp: 75,        // Enemy ship initial life (HP) on Wave 1
   enemyHpPerWave: 15,     // Additional enemy ship HP per wave
+  ironcladSpeed: 3.8,     // Ironclad Galleon base sailing speed (units/sec)
+  ironcladReloadTime: 2.6,// Ironclad Galleon broadside reload time (s)
+  ironcladCannonMin: 4,   // Ironclad Galleon min cannons per broadside
+  ironcladCannonMax: 6,   // Ironclad Galleon max cannons per broadside
+  ironcladHp: 165,        // Ironclad Galleon base energy / HP
+  ironcladBallSpeed: 21.0,// Ironclad Galleon cannonball horizontal speed
+  ironcladShotPattern: 'linear', // linear | staggered | wedge | diagonal | ripple | random
+  ironcladPatternSpread: 0.26,   // Depth spread ratio for staggered/wedge/diagonal shots
+  ironcladFanSpread: 0.16,       // Lateral fan angle step per cannon (radians)
   chargeSpeed: 1.25,      // Power bar oscillation speed (sweeps/sec)
   octopusDelay: 2.0,      // Seconds red warning circle shows before octopus tentacle erupts
   turtleCount: 5,         // Colossal sea turtles roaming the Bomber Sea arena
@@ -57,6 +66,7 @@ export const DEFAULT_SHIP_STATS = {
   enableFishSchools: true,
   enableOctopus: true,
   uberCargoCount: 8,      // Max free-floating cargo crates in Uber Delivery
+  uberMaxCargo: 7,        // Base max cargo capacity player can tow (mission = maxCargo - 4)
   uberCargoSpacing: 4.6,  // Follow distance between towed cargo trailers
   uberCargoDrag: 0.035,   // Speed penalty per towed crate (0 - 0.12)
   uberWaveInterval: 45,   // Seconds between hard enemy waves in Uber Delivery
@@ -146,7 +156,41 @@ export const DIFFICULTY_CURVE_DEFS = [
     step: 0.05,
     defaultPoints: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
   },
+  {
+    id: 'spawnTiming',
+    label: 'Spawn Timing',
+    color: '#2dd4bf',
+    min: 0.4,
+    max: 2.0,
+    step: 0.05,
+    defaultPoints: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+  },
 ];
+
+export const ENEMY_UNLOCK_DEFS = [
+  { id: 'enemyShip', icon: '⛵', label: 'Pirate Ship', color: '#facc15', defaultStage: 1, defaultInterval: -1 },
+  { id: 'smallBombFish', icon: '💣', label: 'Small Bomb', color: '#fb923c', defaultStage: 1, defaultInterval: -1 },
+  { id: 'largeBombFish', icon: '💥', label: 'Large Bomb', color: '#f87171', defaultStage: 1, uberStage: 2, defaultInterval: -1 },
+  { id: 'fishSchool', icon: '🐟', label: 'Fish School', color: '#38bdf8', defaultStage: 1, defaultInterval: -1 },
+  { id: 'octopus', icon: '🐙', label: 'Octopus', color: '#c084fc', defaultStage: 1, uberStage: 4, defaultInterval: -1 },
+  { id: 'ironclad', icon: '🛡', label: 'Ironclad', color: '#94a3b8', defaultStage: 3, uberStage: 3, defaultInterval: 2 },
+];
+
+export function getDefaultEnemyUnlocks(mode = 'skirmish') {
+  const map = {};
+  for (const def of ENEMY_UNLOCK_DEFS) {
+    map[def.id] = mode === 'uber' && def.uberStage ? def.uberStage : def.defaultStage;
+  }
+  return map;
+}
+
+export function getDefaultEnemyIntervals() {
+  const map = {};
+  for (const def of ENEMY_UNLOCK_DEFS) {
+    map[def.id] = def.defaultInterval ?? -1;
+  }
+  return map;
+}
 
 export function getDefaultDifficultyCurves(mode = 'skirmish') {
   const curves = {};
@@ -163,7 +207,20 @@ export function getDefaultDifficultyCurves(mode = 'skirmish') {
 export const BASE_SHIP_STATS = {
   ...DEFAULT_SHIP_STATS,
   difficultyCurves: getDefaultDifficultyCurves('skirmish'),
+  enemyUnlockStage: getDefaultEnemyUnlocks('skirmish'),
+  enemySpawnInterval: getDefaultEnemyIntervals(),
 };
+
+export function isEnemyUnlocked(enemyId, stage = 1) {
+  const s = Math.max(1, Math.round(stage));
+  const req = BASE_SHIP_STATS.enemyUnlockStage?.[enemyId] ?? 1;
+  if (s < req) return false;
+  const interval = BASE_SHIP_STATS.enemySpawnInterval?.[enemyId] ?? -1;
+  if (interval > 0) {
+    return (s - req) % interval === 0;
+  }
+  return true;
+}
 
 export function getDifficultyCurveValue(curveId, stage = 1) {
   const arr = BASE_SHIP_STATS.difficultyCurves?.[curveId];
@@ -178,6 +235,8 @@ export function getModeDefaults(mode = 'skirmish') {
     ...DEFAULT_SHIP_STATS,
     ...(MODE_DEFAULT_OVERRIDES[mode] || {}),
     difficultyCurves: getDefaultDifficultyCurves(mode),
+    enemyUnlockStage: getDefaultEnemyUnlocks(mode),
+    enemySpawnInterval: getDefaultEnemyIntervals(),
   };
 }
 
@@ -196,9 +255,28 @@ export function loadModeDebugStats(mode = 'skirmish') {
     if (raw) {
       const saved = JSON.parse(raw);
       for (const key of Object.keys(defaults)) {
-        if (key === 'difficultyCurves') continue;
+        if (key === 'difficultyCurves' || key === 'enemyUnlockStage' || key === 'enemySpawnInterval') continue;
         if (typeof saved[key] === typeof defaults[key]) {
           BASE_SHIP_STATS[key] = saved[key];
+        }
+      }
+      if (saved.enemySpawnInterval && typeof saved.enemySpawnInterval === 'object') {
+        for (const def of ENEMY_UNLOCK_DEFS) {
+          const val = saved.enemySpawnInterval[def.id];
+          if (typeof val === 'number' && Number.isFinite(val)) {
+            BASE_SHIP_STATS.enemySpawnInterval[def.id] = val <= 0 ? -1 : Math.round(val);
+          }
+        }
+      }
+      if (saved.enemyUnlockStage && typeof saved.enemyUnlockStage === 'object') {
+        for (const def of ENEMY_UNLOCK_DEFS) {
+          const val = saved.enemyUnlockStage[def.id];
+          if (typeof val === 'number' && Number.isFinite(val)) {
+            BASE_SHIP_STATS.enemyUnlockStage[def.id] = Math.max(
+              1,
+              Math.min(DIFFICULTY_CURVE_STEPS, Math.round(val))
+            );
+          }
         }
       }
       if (saved.difficultyCurves && typeof saved.difficultyCurves === 'object') {

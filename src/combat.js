@@ -3,6 +3,11 @@ import { BASE_SHIP_STATS } from './config.js';
 import { sound } from './audio.js';
 import { getSoftGlowTexture } from './environment.js';
 import {
+  createSplashCrown,
+  getBubbleTexture,
+  getSprayTexture,
+} from './wakeVfx.js';
+import {
   getBoardHalfSize,
   getPlanetRadius,
   isBoardMode,
@@ -236,6 +241,7 @@ export class CombatSystem {
     this.volcanicBlasts = []; // Shadow-clipped expanding volcanic flame carpets
     this.particles = [];
     this.rings = [];
+    this.splashCrowns = [];
   }
 
   setCoverManager(cm) {
@@ -348,18 +354,25 @@ export class CombatSystem {
     }
 
     const count = ship.getCannonCount();
-    const span = Math.min(4.2, 1.4 + count * 0.45);
+    const span = ship.isIronclad ? 14.0 + count * 3.8 : Math.min(4.2, 1.4 + count * 0.45);
+    const ironPatterns = ['linear', 'staggered', 'wedge', 'diagonal', 'ripple'];
+    let shotPattern = BASE_SHIP_STATS.ironcladShotPattern || 'linear';
+    if (ship.isIronclad && shotPattern === 'random') {
+      shotPattern = ironPatterns[Math.floor(Math.random() * ironPatterns.length)];
+    }
 
     for (let i = 0; i < count; i++) {
       const localZ = count === 1 ? 0 : -span * 0.5 + (i / (count - 1)) * span;
-      const delay = i * 0.045;
+      const delay = ship.isIronclad ? (shotPattern === 'ripple' ? i * 0.14 : 0) : i * 0.045;
       this.pendingShots.push({
         ship,
         side,
         localZ,
+        index: i,
         spreadIndex: i - (count - 1) * 0.5,
         count,
         powerRatio,
+        shotPattern,
         delay,
       });
     }
@@ -377,7 +390,7 @@ export class CombatSystem {
   }
 
   _spawnCannonball(shot) {
-    const { ship, side, localZ, spreadIndex, powerRatio = 1.0 } = shot;
+    const { ship, side, localZ, index = 0, count = 1, spreadIndex, powerRatio = 1.0, shotPattern = 'linear' } = shot;
     if (!ship.alive) return;
 
     const board = isBoardMode();
@@ -387,11 +400,29 @@ export class CombatSystem {
     const fwd = ship.getForwardDir();
     const broadDir = side === 'port' ? ship.getPortDir() : ship.getStarboardDir();
 
-    const fanAngle = spreadIndex * (isBomber ? 0.08 : 0.045) + (Math.random() - 0.5) * 0.04;
+    const ironFan = BASE_SHIP_STATS.ironcladFanSpread ?? 0.16;
+    const fanAngle = ship.isIronclad
+      ? spreadIndex * ironFan
+      : spreadIndex * (isBomber ? 0.08 : 0.045) + (Math.random() - 0.5) * 0.04;
     const hSpeed = ship.getBallSpeed();
     const baseTargetRange = ship.getAimRange(powerRatio);
-    const arcDist =
-      baseTargetRange * (isBomber ? 0.98 + Math.random() * 0.04 : 0.94 + Math.random() * 0.12);
+    let arcDist;
+    if (ship.isIronclad) {
+      const spread = BASE_SHIP_STATS.ironcladPatternSpread ?? 0.26;
+      let distMult = 1.0;
+      if (shotPattern === 'staggered') {
+        distMult = index % 2 === 0 ? 1 - spread : 1 + spread;
+      } else if (shotPattern === 'wedge' && count > 1) {
+        const edgeRatio = Math.abs(spreadIndex) / ((count - 1) * 0.5);
+        distMult = 1 + spread * (1 - 2 * edgeRatio);
+      } else if (shotPattern === 'diagonal' && count > 1) {
+        const t = index / (count - 1);
+        distMult = 1 + spread * (2 * t - 1);
+      }
+      arcDist = Math.max(6.0, baseTargetRange * distMult);
+    } else {
+      arcDist = baseTargetRange * (isBomber ? 0.98 + Math.random() * 0.04 : 0.94 + Math.random() * 0.12);
+    }
     const flightTime = Math.max(0.45, arcDist / hSpeed);
     const peakHeight = Math.min(19, (isBomber ? 4.5 : 3.2) + arcDist * 0.16);
     const h0 = 1.15;
@@ -695,6 +726,7 @@ export class CombatSystem {
     }
 
     sound.playSplash(0.75);
+    this._spawnSplashVisual(proj.landPos, 3.6, R, false);
     this._spawnRing(proj.landPos, 0.5, 2.4, 0xfef08a, 0.8, 0.35, R);
 
     this.floatingBombs.push({
@@ -1103,6 +1135,21 @@ export class CombatSystem {
         r.mesh.material.opacity = (1 - t) * r.startOpacity;
       }
     }
+
+    // Update 3D translucent splash crowns
+    for (let i = this.splashCrowns.length - 1; i >= 0; i--) {
+      const sc = this.splashCrowns[i];
+      sc.age += dt;
+      if (sc.age >= sc.maxAge) {
+        this.scene.remove(sc.mesh);
+        sc.mat.dispose();
+        this.splashCrowns.splice(i, 1);
+      } else {
+        const t = sc.age / sc.maxAge;
+        sc.mat.uniforms.uTime.value += dt;
+        sc.mat.uniforms.uProgress.value = t;
+      }
+    }
   }
 
   _handleDirectHit(proj, hitShip, allShips, monsters, R) {
@@ -1263,33 +1310,67 @@ export class CombatSystem {
     const t1 = arbitraryTangent(up);
     const t2 = new THREE.Vector3().crossVectors(up, t1).normalize();
     const basePos = board
-      ? new THREE.Vector3(impactPosOrDir.x, 0.25, impactPosOrDir.z)
-      : up.clone().multiplyScalar(R + 0.25);
+      ? new THREE.Vector3(impactPosOrDir.x, 0.16, impactPosOrDir.z)
+      : up.clone().multiplyScalar(R + 0.16);
 
-    const count = Math.min(22, Math.floor(7 + blastRadius * 1.3));
     const power = 0.7 + blastRadius * 0.14;
+    if (!fiery) {
+      const crownScale = Math.max(0.6, blastRadius * 0.26);
+      const crown = createSplashCrown(crownScale);
+      crown.mesh.position.copy(basePos);
+      if (!board) {
+        crown.mesh.quaternion.setFromUnitVectors(UP_Y, up);
+      }
+      this.scene.add(crown.mesh);
+      this.splashCrowns.push({
+        mesh: crown.mesh,
+        mat: crown.mat,
+        age: 0,
+        maxAge: 0.72,
+      });
+    }
+
+    const sprayTex = getSprayTexture();
+    const bubbleTex = getBubbleTexture();
+    const count = Math.min(22, Math.floor(8 + blastRadius * 1.4));
     for (let i = 0; i < count; i++) {
       const a = Math.random() * Math.PI * 2;
-      const spread = (1.5 + Math.random() * 3.5) * power;
-      const isFire = fiery || (blastRadius > 5.2 && i < count * 0.35);
+      const spread = (1.6 + Math.random() * 3.8) * power;
+      const isFire = fiery || (blastRadius > 5.2 && i < count * 0.28);
+      const isBubble = !isFire && i % 2 === 0;
       const pos = basePos
         .clone()
-        .addScaledVector(t1, (Math.random() - 0.5) * 0.8)
-        .addScaledVector(t2, (Math.random() - 0.5) * 0.8);
+        .addScaledVector(up, 0.35 + Math.random() * 0.6)
+        .addScaledVector(t1, (Math.random() - 0.5) * 1.1)
+        .addScaledVector(t2, (Math.random() - 0.5) * 1.1);
       const vel = up
         .clone()
-        .multiplyScalar((4.5 + Math.random() * 5.5) * power)
+        .multiplyScalar((isBubble ? 5.2 : 4.4) + Math.random() * 5.2 * power)
         .addScaledVector(t1, Math.cos(a) * spread)
         .addScaledVector(t2, Math.sin(a) * spread);
-      this._spawnParticle(
-        pos,
-        vel,
-        up,
-        isFire ? 0xff9436 : 0xeaf8ff,
-        0.65 + power * 0.35,
-        0.6 + Math.random() * 0.3,
-        16
-      );
+
+      if (isFire) {
+        this._spawnParticle(
+          pos,
+          vel,
+          up,
+          0xff9436,
+          0.65 + power * 0.35,
+          0.6 + Math.random() * 0.3,
+          16
+        );
+      } else {
+        this._spawnSpriteParticle(
+          pos,
+          vel,
+          up,
+          isBubble ? bubbleTex : sprayTex,
+          isBubble ? 0xe0fbff : 0xffffff,
+          (isBubble ? 0.8 + Math.random() * 0.85 : 1.1 + Math.random() * 1.25) * Math.min(1.4, power * 0.8),
+          (isBubble ? 0.62 : 0.48) + Math.random() * 0.28,
+          isBubble ? 10.5 : 16.5
+        );
+      }
     }
   }
 
@@ -1458,6 +1539,32 @@ export class CombatSystem {
     });
   }
 
+  _spawnSpriteParticle(pos, vel, upDir, map, color, scale, maxAge, gravity = 12) {
+    const mat = new THREE.SpriteMaterial({
+      map,
+      color,
+      transparent: true,
+      opacity: 0.9,
+      depthWrite: false,
+    });
+    const sprite = new THREE.Sprite(mat);
+    sprite.position.copy(pos);
+    sprite.scale.set(scale, scale, 1);
+    sprite.renderOrder = 5;
+    this.scene.add(sprite);
+    this.particles.push({
+      mesh: sprite,
+      vel,
+      upDir: upDir.clone().normalize(),
+      age: 0,
+      maxAge,
+      startScale: scale,
+      startOpacity: 0.9,
+      gravity,
+      grow: false,
+    });
+  }
+
   _spawnParticle(pos, vel, upDir, color, scale, maxAge, gravity = 0) {
     const mat = new THREE.MeshBasicMaterial({
       color,
@@ -1517,6 +1624,10 @@ export class CombatSystem {
       this.scene.remove(r.mesh);
       r.mesh.material.dispose();
     }
+    for (const sc of this.splashCrowns) {
+      this.scene.remove(sc.mesh);
+      sc.mat.dispose();
+    }
     this.projectiles = [];
     this.pendingShots = [];
     this.floatingBombs = [];
@@ -1524,5 +1635,6 @@ export class CombatSystem {
     this.volcanicBlasts = [];
     this.particles = [];
     this.rings = [];
+    this.splashCrowns = [];
   }
 }

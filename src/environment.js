@@ -243,8 +243,18 @@ export function createEnvironment(scene, renderer) {
     fitShadowFrustum(isBoardMode() ? getBoardHalfSize() * 1.5 + 14 : newR * 1.3 + 30);
   }
 
+  function setWaterPalette(style = 'classic') {
+    const pal = createWaterPalette(style);
+    oceanUniforms.uDeepColor.value.copy(pal.uDeepColor.value);
+    oceanUniforms.uMidColor.value.copy(pal.uMidColor.value);
+    oceanUniforms.uShallowColor.value.copy(pal.uShallowColor.value);
+    oceanUniforms.uMintColor.value.copy(pal.uMintColor.value);
+    oceanUniforms.uFoamColor.value.copy(pal.uFoamColor.value);
+  }
+
   return {
     setTopology,
+    setWaterPalette,
     updateWorldScale,
     update(time, dt) {
       const rainOn = Boolean(BASE_SHIP_STATS.rainEnabled);
@@ -321,7 +331,16 @@ export function createEnvironment(scene, renderer) {
 }
 
 // Scattering colours of the water body (linear-lit, so deliberately deeper than the old flat-shaded palette)
-function createWaterPalette() {
+function createWaterPalette(style = 'classic') {
+  if (style === 'bomber') {
+    return {
+      uDeepColor: { value: new THREE.Color(0x155f7d) },
+      uMidColor: { value: new THREE.Color(0x2084a4) },
+      uShallowColor: { value: new THREE.Color(0x4cc4cf) },
+      uMintColor: { value: new THREE.Color(0x9ceee3) },
+      uFoamColor: { value: new THREE.Color(0xeaf8fc) },
+    };
+  }
   return {
     uDeepColor: { value: new THREE.Color(0x134f9e) },
     uMidColor: { value: new THREE.Color(0x1d69bf) },
@@ -1073,10 +1092,29 @@ export function animateBrazier(brazier, flicker) {
   brazier.light.intensity = BRAZIER_LIGHT_INTENSITY * flicker * flicker;
 }
 
+let sharedCloudTex = null;
+function getSoftCloudTexture() {
+  if (sharedCloudTex) return sharedCloudTex;
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  const grad = ctx.createRadialGradient(64, 64, 6, 64, 64, 62);
+  grad.addColorStop(0, 'rgba(255, 255, 255, 0.92)');
+  grad.addColorStop(0.45, 'rgba(236, 245, 250, 0.58)');
+  grad.addColorStop(0.78, 'rgba(215, 232, 240, 0.18)');
+  grad.addColorStop(1, 'rgba(200, 224, 235, 0.0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 128, 128);
+  sharedCloudTex = new THREE.CanvasTexture(canvas);
+  return sharedCloudTex;
+}
+
 /**
  * Square Cutaway Isometric Ocean Diorama Board for Bomber Sea Mode!
- * Features layered geological earth/water strata, back-edge sculpted cliffs & harbor fortress,
- * warm glowing fire braziers, Voronoi ocean surface, and a foamy front-edge waterfall!
+ * Features translucent turquoise cutaway water edges, single weathered stone base,
+ * sandy beaches, craggy back cliffs, snowy mountain-peak corner fortress + base glacier,
+ * warm fire braziers, soft wispy clouds, and subtle volumetric sunbeams.
  */
 function buildIsometricBoardEnvironment(scene) {
   const root = new THREE.Group();
@@ -1101,7 +1139,7 @@ function buildIsometricBoardEnvironment(scene) {
     uRainEnabled: { value: 1.0 },
     uPatternScale: { value: BASE_SHIP_STATS.waterPatternScale || 1.0 },
     uClouds: { value: cloudPosUniforms },
-    ...createWaterPalette(),
+    ...createWaterPalette('bomber'),
   };
 
   const waterGeo = new THREE.PlaneGeometry(fullW, fullW, 1, 1);
@@ -1113,35 +1151,44 @@ function buildIsometricBoardEnvironment(scene) {
   waterMesh.receiveShadow = true;
   scalable.add(waterMesh);
 
-  // ---- 4-Layer Geological Cutaway Diorama Slab (Inspired by Kevin Ngo Diorama!) ----
-  const strataSpecs = [
-    { h: 3.8, y: -1.92, pad: 0.0, color: 0x246fa0 },  // Deep cutaway water cross-section
-    { h: 2.6, y: -5.12, pad: 0.35, color: 0xcfb58c }, // Cream-ochre sandstone band
-    { h: 3.4, y: -8.12, pad: 0.7, color: 0x4b5456 },  // Dark slate stone stratum
-    { h: 3.4, y: -11.52, pad: 0.2, color: 0x282d2f }, // Deep espresso earth base
+  // ---- Translucent Cutaway Water Volume + Seabed + Weathered Stone Base ----
+  const seabedGeo = new THREE.PlaneGeometry(fullW, fullW, 1, 1);
+  seabedGeo.rotateX(-Math.PI / 2);
+  const seabedMesh = new THREE.Mesh(
+    seabedGeo,
+    toonMat(0x1b5d78, { surface: 'stone', detailScale: 0.55 })
+  );
+  seabedMesh.position.y = -3.78;
+  scalable.add(seabedMesh);
+
+  const waterVolumeMat = new THREE.MeshStandardMaterial({
+    color: 0x3eb4cf,
+    emissive: 0x0b3a4d,
+    emissiveIntensity: 0.45,
+    roughness: 0.08,
+    metalness: 0.05,
+    transparent: true,
+    opacity: 0.58,
+    depthWrite: false,
+  });
+  const waterVolume = new THREE.Mesh(
+    new THREE.BoxGeometry(fullW - 0.04, 3.74, fullW - 0.04),
+    waterVolumeMat
+  );
+  waterVolume.position.y = -1.91;
+  scalable.add(waterVolume);
+
+  const baseStrata = [
+    { h: 3.4, y: -5.5, pad: 0.25, color: 0x6d736e }, // Main weathered stone cutaway slab
+    { h: 2.2, y: -8.3, pad: 0.0, color: 0x3b4042 },  // Dark slate underside rim
   ];
-  strataSpecs.forEach((st, layer) => {
-    const geo = new THREE.BoxGeometry(fullW + st.pad, st.h, fullW + st.pad);
-    let mat;
-    if (layer === 0) {
-      // Water cross-section: glassy, sunlit turquoise at the surface sinking into deep navy
-      const top = new THREE.Color(0x2f8fd0);
-      const bottom = new THREE.Color(0x0b3566);
-      const pos = geo.attributes.position;
-      const colors = new Float32Array(pos.count * 3);
-      const c = new THREE.Color();
-      for (let i = 0; i < pos.count; i++) {
-        c.copy(bottom).lerp(top, pos.getY(i) / st.h + 0.5);
-        colors.set([c.r, c.g, c.b], i * 3);
-      }
-      geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-      mat = toonMat(0xffffff, { vertexColors: true, roughness: 0.12, mottle: 0.16, bump: 0.2, detailScale: 0.5 });
-    } else {
-      mat = toonMat(st.color, { surface: 'stone', detailScale: layer === 1 ? 0.9 : 0.6 });
-    }
-    const box = new THREE.Mesh(geo, mat);
+  baseStrata.forEach((st, idx) => {
+    const box = new THREE.Mesh(
+      new THREE.BoxGeometry(fullW + st.pad, st.h, fullW + st.pad),
+      toonMat(st.color, { surface: 'stone', detailScale: idx === 0 ? 0.8 : 0.5 })
+    );
     box.position.y = st.y;
-    addInkEdges(box, 30);
+    addInkEdges(box, 28);
     scalable.add(box);
   });
 
@@ -1165,103 +1212,173 @@ function buildIsometricBoardEnvironment(scene) {
     })
   );
   shadowPlane.rotation.x = -Math.PI / 2;
-  shadowPlane.position.y = -13.6;
+  shadowPlane.position.y = -10.1;
   scalable.add(shadowPlane);
 
-  // ---- Back-Edge Rocky Cliff Walls (x = -B and z = -B) ----
-  const cliffDark = toonMat(0x555b5e, { surface: 'stone' });
-  const cliffMid = toonMat(0x727671, { surface: 'stone' });
-  const sandMat = toonMat(0xe5d6b5);
+  // ---- Sandy Beaches & Craggy Angular Back Cliffs (x = -B and z = -B) ----
+  const cliffDark = toonMat(0x52595c, { surface: 'stone' });
+  const cliffMid = toonMat(0x757a74, { surface: 'stone' });
+  const mossMat = toonMat(0x516b43, { surface: 'stone' });
+  const snowMat = toonMat(0xeaf2f6, { surface: 'ice' });
+  const sandMat = toonMat(0xe0cca4);
 
-  // Continuous back cliff base beams
-  const wallLeft = new THREE.Mesh(new THREE.BoxGeometry(5.5, 8.5, fullW + 2), cliffDark);
-  wallLeft.position.set(-B - 1.2, 3.8, -0.5);
-  wallLeft.castShadow = true;
-  addInkEdges(wallLeft, 26);
-  scalable.add(wallLeft);
+  // Sloped warm sandy beach strips along both back cliff bases
+  const beachLeft = new THREE.Mesh(new THREE.BoxGeometry(6.2, 0.75, fullW - 6), sandMat);
+  beachLeft.position.set(-B + 3.6, 0.08, 2.0);
+  beachLeft.rotation.z = -0.14;
+  beachLeft.receiveShadow = true;
+  scalable.add(beachLeft);
 
-  const wallBack = new THREE.Mesh(new THREE.BoxGeometry(fullW + 2, 8.5, 5.5), cliffDark);
-  wallBack.position.set(-0.5, 3.8, -B - 1.2);
-  wallBack.castShadow = true;
-  addInkEdges(wallBack, 26);
-  scalable.add(wallBack);
+  const beachBack = new THREE.Mesh(new THREE.BoxGeometry(fullW - 6, 0.75, 6.2), sandMat);
+  beachBack.position.set(2.0, 0.08, -B + 3.6);
+  beachBack.rotation.x = 0.14;
+  beachBack.receiveShadow = true;
+  scalable.add(beachBack);
 
-  // Sculpted jagged cliff boulders & coastal pine trees along both back walls
-  const segCount = 13;
+  // Angular faceted rock crags + mossy crevices + coastal pine trees along both back walls
+  const segCount = 14;
   for (let i = 0; i < segCount; i++) {
-    const t = -B + 4 + (i / (segCount - 1)) * (fullW - 8);
-    const h1 = 6.5 + ((i * 19) % 7) * 0.9;
+    const t = -B + 8 + (i / (segCount - 1)) * (fullW - 11);
+    const h1 = 6.2 + ((i * 19) % 7) * 1.05;
     const rockL = new THREE.Mesh(
-      new THREE.DodecahedronGeometry(3.8 + (i % 3) * 0.6, 0),
+      new THREE.CylinderGeometry(1.1 + (i % 2) * 0.7, 3.8 + (i % 3) * 0.65, h1, 5),
       i % 2 === 0 ? cliffMid : cliffDark
     );
-    rockL.scale.set(0.95, h1 / 4.5, 1.25);
-    rockL.position.set(-B + 0.6, h1 * 0.42, t);
-    rockL.rotation.set(i * 0.3, i * 0.7, 0);
+    rockL.position.set(-B + 0.5, h1 * 0.42, t);
+    rockL.rotation.set(((i % 3) - 1) * 0.14, i * 0.85, -0.15);
     rockL.castShadow = true;
-    addInkEdges(rockL, 25);
+    rockL.receiveShadow = true;
+    addInkEdges(rockL, 26);
     scalable.add(rockL);
 
-    const h2 = 6.5 + ((i * 23) % 7) * 0.9;
+    const h2 = 6.2 + ((i * 23) % 7) * 1.05;
     const rockB = new THREE.Mesh(
-      new THREE.DodecahedronGeometry(3.8 + ((i + 1) % 3) * 0.6, 0),
+      new THREE.CylinderGeometry(1.1 + ((i + 1) % 2) * 0.7, 3.8 + ((i + 1) % 3) * 0.65, h2, 5),
       i % 2 === 1 ? cliffMid : cliffDark
     );
-    rockB.scale.set(1.25, h2 / 4.5, 0.95);
-    rockB.position.set(t, h2 * 0.42, -B + 0.6);
-    rockB.rotation.set(0, i * 0.8, i * 0.25);
+    rockB.position.set(t, h2 * 0.42, -B + 0.5);
+    rockB.rotation.set(0.15, i * 0.9, ((i % 3) - 1) * 0.14);
     rockB.castShadow = true;
-    addInkEdges(rockB, 25);
+    rockB.receiveShadow = true;
+    addInkEdges(rockB, 26);
     scalable.add(rockB);
 
+    if (i % 4 === 2) {
+      const mossL = new THREE.Mesh(new THREE.DodecahedronGeometry(1.35, 0), mossMat);
+      mossL.position.set(-B + 2.5, 2.2, t + 1.2);
+      mossL.scale.set(1.2, 0.55, 1.3);
+      scalable.add(mossL);
+
+      const mossB = new THREE.Mesh(new THREE.DodecahedronGeometry(1.35, 0), mossMat);
+      mossB.position.set(t + 1.2, 2.2, -B + 2.5);
+      mossB.scale.set(1.3, 0.55, 1.2);
+      scalable.add(mossB);
+    }
+
     if (i % 3 === 1) {
-      const pineL = buildPineTree(0.82);
-      pineL.position.set(-B - 0.8, 8.0, t);
+      const pineL = buildPineTree(0.84);
+      pineL.position.set(-B - 0.6, h1 * 0.76, t);
       scalable.add(pineL);
 
-      const pineB = buildPineTree(0.82);
-      pineB.position.set(t, 8.0, -B - 0.8);
+      const pineB = buildPineTree(0.84);
+      pineB.position.set(t, h2 * 0.76, -B - 0.6);
       scalable.add(pineB);
     }
   }
 
-  // ---- Corner Harbor Fortress Bastion + Lighthouse + Warm Fire Braziers (-B, -B) ----
+  // ---- Corner Snowy Fortress Rampart + Cobblestone Path + Mountain Peak + Base Glacier (-B, -B) ----
   const bastion = new THREE.Group();
   bastion.position.set(-B + 7.5, 0, -B + 7.5);
   scalable.add(bastion);
 
-  const bastionBase = new THREE.Mesh(new THREE.CylinderGeometry(12.5, 14.0, 5.2, 10), cliffMid);
-  bastionBase.position.y = 2.4;
+  // Rounded stone bastion wall jutting into the sea
+  const bastionBase = new THREE.Mesh(new THREE.CylinderGeometry(12.2, 13.8, 4.6, 12), cliffMid);
+  bastionBase.position.y = 2.1;
   bastionBase.castShadow = true;
+  bastionBase.receiveShadow = true;
   addInkEdges(bastionBase, 26);
   bastion.add(bastionBase);
 
-  const bastionCap = new THREE.Mesh(new THREE.CylinderGeometry(12.1, 12.5, 0.7, 10), sandMat);
-  bastionCap.position.y = 5.1;
-  addInkEdges(bastionCap, 30);
-  bastion.add(bastionCap);
+  const bastionTop = new THREE.Mesh(
+    new THREE.CylinderGeometry(11.8, 12.2, 0.65, 12),
+    toonMat(0x99958b, { surface: 'stone' })
+  );
+  bastionTop.position.y = 4.65;
+  bastionTop.receiveShadow = true;
+  addInkEdges(bastionTop, 28);
+  bastion.add(bastionTop);
 
-  const { mesh: lh, beamPivot } = buildHarborLighthouse();
-  lh.position.set(3.2, 5.4, 3.2);
-  bastion.add(lh);
+  // Curved cobblestone path leading up toward the snowy mountain peak
+  const pathSlab = new THREE.Mesh(
+    new THREE.BoxGeometry(5.2, 0.45, 12.5),
+    toonMat(0xa8a195, { surface: 'stone' })
+  );
+  pathSlab.position.set(-1.2, 5.15, -1.2);
+  pathSlab.rotation.y = Math.PI * 0.25;
+  pathSlab.rotation.x = -0.14;
+  pathSlab.receiveShadow = true;
+  addInkEdges(pathSlab, 26);
+  bastion.add(pathSlab);
 
-  const cottage1 = buildCottage(0xc45f46, 0.92);
-  cottage1.position.set(-3.4, 5.4, 1.2);
-  cottage1.rotation.y = 0.78;
-  bastion.add(cottage1);
+  // Central jagged snow-capped mountain peak behind the rampart
+  const peakSpecs = [
+    { x: -5.2, y: 8.6, z: -5.2, rTop: 1.4, rBot: 6.2, h: 11.5 },
+    { x: -8.6, y: 6.8, z: -2.6, rTop: 1.0, rBot: 4.5, h: 8.4 },
+    { x: -2.6, y: 6.8, z: -8.6, rTop: 1.0, rBot: 4.5, h: 8.4 },
+  ];
+  for (const pk of peakSpecs) {
+    const rock = new THREE.Mesh(new THREE.CylinderGeometry(pk.rTop, pk.rBot, pk.h, 6), cliffDark);
+    rock.position.set(pk.x, pk.y, pk.z);
+    rock.castShadow = true;
+    rock.receiveShadow = true;
+    addInkEdges(rock, 24);
+    bastion.add(rock);
 
-  const cottage2 = buildCottage(0x4b7683, 0.84);
-  cottage2.position.set(1.2, 5.4, -3.6);
-  cottage2.rotation.y = 0.78;
-  bastion.add(cottage2);
+    const snowCap = new THREE.Mesh(
+      new THREE.ConeGeometry(pk.rBot * 0.56, pk.h * 0.42, 6),
+      snowMat
+    );
+    snowCap.position.set(pk.x, pk.y + pk.h * 0.36, pk.z);
+    snowCap.castShadow = true;
+    addInkEdges(snowCap, 28);
+    bastion.add(snowCap);
+  }
 
-  // Warm Fire Braziers along the bastion & cliff walls!
+  // Snow patches & pines framing the fortress
+  const snowDrift = new THREE.Mesh(new THREE.DodecahedronGeometry(3.2, 0), snowMat);
+  snowDrift.scale.set(1.8, 0.35, 1.3);
+  snowDrift.position.set(-4.5, 5.05, -4.5);
+  bastion.add(snowDrift);
+
+  const fortPine1 = buildPineTree(1.05);
+  fortPine1.position.set(-9.5, 5.1, 1.2);
+  bastion.add(fortPine1);
+  const fortPine2 = buildPineTree(1.05);
+  fortPine2.position.set(1.2, 5.1, -9.5);
+  bastion.add(fortPine2);
+
+  // Small faceted glacier/iceberg jutting into the water at the bastion base
+  const glacierMat = toonMat(0xbbe8f5, { surface: 'ice' });
+  const glacierMain = new THREE.Mesh(new THREE.ConeGeometry(2.6, 4.8, 5), glacierMat);
+  glacierMain.position.set(11.6, 1.6, 11.6);
+  glacierMain.rotation.y = 0.4;
+  glacierMain.castShadow = true;
+  addInkEdges(glacierMain, 24);
+  bastion.add(glacierMain);
+
+  const glacierSide = new THREE.Mesh(new THREE.ConeGeometry(1.6, 3.0, 5), glacierMat);
+  glacierSide.position.set(13.2, 0.9, 9.8);
+  glacierSide.rotation.z = -0.25;
+  addInkEdges(glacierSide, 24);
+  bastion.add(glacierSide);
+
+  // Warm Fire Braziers along the bastion rampart & back cliffs!
   const braziers = [];
   const brazierCoords = [
-    { x: -B + 16.5, y: 5.2, z: -B + 6.0, s: 1.2 },
-    { x: -B + 6.0, y: 5.2, z: -B + 16.5, s: 1.2 },
-    { x: -B + 2.2, y: 7.8, z: 8.0, s: 1.15 },
-    { x: 8.0, y: 7.8, z: -B + 2.2, s: 1.15 },
+    { x: -B + 15.8, y: 4.9, z: -B + 5.8, s: 1.15 },
+    { x: -B + 5.8, y: 4.9, z: -B + 15.8, s: 1.15 },
+    { x: -B + 2.2, y: 7.4, z: 8.0, s: 1.15 },
+    { x: 8.0, y: 7.4, z: -B + 2.2, s: 1.15 },
   ];
   for (const bc of brazierCoords) {
     const bz = buildFireBrazier(bc.s);
@@ -1270,68 +1387,43 @@ function buildIsometricBoardEnvironment(scene) {
     braziers.push(bz);
   }
 
-  // ---- Animated Foamy Cutaway Waterfall on Front-Left Edge (z = +B, x = -B * 0.36) ----
-  const wfUniforms = { uTime: { value: 0 } };
-  const wfMat = new THREE.ShaderMaterial({
-    uniforms: wfUniforms,
+  // ---- Subtle Volumetric Sunbeam / Light Shaft from Upper-Right ----
+  const rayGeo = new THREE.ConeGeometry(34, 130, 24, 1, true);
+  const rayMat = new THREE.MeshBasicMaterial({
+    color: 0xfff0d4,
     transparent: true,
-    vertexShader: `
-      varying vec2 vUv;
-      void main() {
-        vUv = uv;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: `
-      uniform float uTime;
-      varying vec2 vUv;
-      float hash(vec2 p) {
-        return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
-      }
-      void main() {
-        vec2 uv = vec2(vUv.x * 5.0, vUv.y * 3.0 + uTime * 2.8);
-        float streak = step(0.45, fract(sin(floor(uv.x) * 43.1) * 19.7 + fract(uv.y)));
-        vec3 base = mix(vec3(0.42, 0.84, 0.92), vec3(0.96, 0.99, 1.0), streak * 0.78);
-        // Extra white foam at top lip and bottom mist
-        float edgeFoam = smoothstep(0.82, 1.0, vUv.y) + (1.0 - smoothstep(0.0, 0.24, vUv.y));
-        base = mix(base, vec3(1.0), clamp(edgeFoam, 0.0, 1.0) * 0.85);
-        float alpha = 0.92 * (1.0 - smoothstep(0.0, 0.08, abs(vUv.x - 0.5) - 0.42));
-        gl_FragColor = vec4(base, alpha);
-      }
-    `,
+    opacity: 0.045,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
   });
-  const waterfall = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 13.2), wfMat);
-  waterfall.position.set(-B * 0.36, -6.55, B + 0.48);
-  scalable.add(waterfall);
+  const sunBeam = new THREE.Mesh(rayGeo, rayMat);
+  sunBeam.position.set(22, 42, -16);
+  sunBeam.rotation.set(0.32, 0, 0.56);
+  root.add(sunBeam);
 
-  // Waterfall mist puffs at bottom
-  const mistPuffs = [];
-  const mistMat = new THREE.MeshBasicMaterial({
-    color: 0xf4fdff,
-    transparent: true,
-    opacity: 0.65,
-  });
-  for (let m = 0; m < 4; m++) {
-    const puff = new THREE.Mesh(new THREE.DodecahedronGeometry(1.35, 0), mistMat);
-    puff.position.set(-B * 0.36 + (m - 1.5) * 1.6, -12.6, B + 1.1);
-    scalable.add(puff);
-    mistPuffs.push({ mesh: puff, phase: m * 1.4 });
-  }
-
-  // ---- Board Drifting Clouds & Localized Cloud Rain ----
-  const cloudMat = createCloudMaterial();
+  // ---- Soft Wispy Drifting Clouds & Localized Cloud Rain ----
+  const cloudTex = getSoftCloudTexture();
   const boardClouds = [];
   for (let i = 0; i < 4; i++) {
     const cg = new THREE.Group();
     for (const p of [
-      { x: 0, y: 0, z: 0, r: 4.4, sx: 1.5, sy: 0.52, sz: 0.9 },
-      { x: 4.1, y: -0.5, z: 0.6, r: 3.2, sx: 1.3, sy: 0.48, sz: 0.85 },
-      { x: -4.2, y: -0.6, z: -0.4, r: 3.4, sx: 1.3, sy: 0.46, sz: 0.85 },
+      { x: 0, y: 0, z: 0, sx: 17, sy: 8.5 },
+      { x: 4.2, y: -0.4, z: 0.8, sx: 13, sy: 7.0 },
+      { x: -4.4, y: -0.3, z: -0.6, sx: 13.5, sy: 7.2 },
     ]) {
-      const m = new THREE.Mesh(new THREE.IcosahedronGeometry(p.r, 3), cloudMat);
-      m.position.set(p.x, p.y, p.z);
-      m.scale.set(p.sx, p.sy, p.sz);
-      cg.add(m);
+      const sp = new THREE.Sprite(
+        new THREE.SpriteMaterial({
+          map: cloudTex,
+          color: 0xdcebf2,
+          transparent: true,
+          opacity: 0.52,
+          depthWrite: false,
+        })
+      );
+      sp.position.set(p.x, p.y, p.z);
+      sp.scale.set(p.sx, p.sy, 1);
+      cg.add(sp);
     }
     const cx = (i % 2 === 0 ? -1 : 1) * 24;
     const cz = (i < 2 ? -1 : 1) * 20;
@@ -1379,18 +1471,11 @@ function buildIsometricBoardEnvironment(scene) {
       boardOceanUniforms.uTime.value = time;
       boardOceanUniforms.uRainEnabled.value = rainOn ? 1.0 : 0.0;
       boardOceanUniforms.uPatternScale.value = BASE_SHIP_STATS.waterPatternScale || 1.0;
-      wfUniforms.uTime.value = time;
-      beamPivot.rotation.y = time * 0.42;
 
       for (let i = 0; i < braziers.length; i++) {
         const bz = braziers[i];
         const flk = 0.92 + Math.sin(time * 14 + i * 2.1) * 0.12;
         animateBrazier(bz, flk);
-      }
-
-      for (const mp of mistPuffs) {
-        const s = 0.85 + 0.35 * Math.sin(time * 3.4 + mp.phase);
-        mp.mesh.scale.setScalar(s);
       }
 
       for (let i = 0; i < boardClouds.length; i++) {

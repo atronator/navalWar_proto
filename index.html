@@ -82,6 +82,12 @@
           </div>
           <div class="divider"></div>
           <div class="score-block">
+            <span class="score-label">CASH</span>
+            <span id="score-cash" class="score-val yellow">$0</span>
+          </div>
+          <button id="btn-open-shop" class="shop-hud-btn" type="button" title="Open Harbor Upgrade Shop">🛒 SHOP</button>
+          <div class="divider"></div>
+          <div class="score-block">
             <span class="score-label">CARGO</span>
             <span id="score-cargo" class="score-val yellow">0</span>
           </div>
@@ -103,6 +109,7 @@
         </div>
 
         <div class="hud-card top-actions">
+          <button id="btn-hud-tutorial" class="icon-btn" title="How to Play Tutorial Video">🎬</button>
           <button id="btn-save-cam" class="icon-btn" title="Save Current Camera Angle as Default">📌</button>
           <button id="btn-mute" class="icon-btn" title="Toggle Sound">🔊</button>
           <button id="btn-pause" class="icon-btn" title="Pause (Esc)">⏸</button>
@@ -121,7 +128,8 @@
           <button class="dbg-tab" data-tab="ship">SHIP</button>
           <button class="dbg-tab" data-tab="enemies">ENEMIES</button>
           <button class="dbg-tab" data-tab="items">ITEMS</button>
-          <button class="dbg-tab full-span" data-tab="curves">CURVES</button>
+          <button class="dbg-tab" data-tab="ironclad">IRONCLAD</button>
+          <button class="dbg-tab" data-tab="curves">CURVES</button>
         </div>
         <div class="debug-body" id="dbg-tab-general">
           <label class="dbg-row">
@@ -198,6 +206,11 @@
             <span class="dbg-val" id="val-uberCargoCount">8</span>
           </label>
           <label class="dbg-row" data-modes="uber">
+            <span>Max Cargo Cap</span>
+            <input type="range" id="dbg-uberMaxCargo" min="5" max="16" step="1" value="7" />
+            <span class="dbg-val" id="val-uberMaxCargo">7</span>
+          </label>
+          <label class="dbg-row" data-modes="uber">
             <span>Trailer Space</span>
             <input type="range" id="dbg-uberCargoSpacing" min="2.8" max="9.0" step="0.2" value="4.6" />
             <span class="dbg-val" id="val-uberCargoSpacing">4.6</span>
@@ -206,11 +219,6 @@
             <span>Cargo Drag</span>
             <input type="range" id="dbg-uberCargoDrag" min="0" max="0.1" step="0.005" value="0.035" />
             <span class="dbg-val" id="val-uberCargoDrag">4%</span>
-          </label>
-          <label class="dbg-row" data-modes="uber">
-            <span>Hard Wave (s)</span>
-            <input type="range" id="dbg-uberWaveInterval" min="15" max="120" step="5" value="45" />
-            <span class="dbg-val" id="val-uberWaveInterval">45</span>
           </label>
           <label class="dbg-row">
             <span>Boost Tank (s)</span>
@@ -328,6 +336,11 @@
             <span>Octo Delay (s)</span>
             <input type="range" id="dbg-octopusDelay" min="0.5" max="4.0" step="0.1" value="2.0" />
             <span class="dbg-val" id="val-octopusDelay">2.0</span>
+          </label>
+          <label class="dbg-row" data-modes="uber">
+            <span>Wave Timing (s)</span>
+            <input type="range" id="dbg-uberWaveInterval" min="15" max="120" step="5" value="45" />
+            <span class="dbg-val" id="val-uberWaveInterval">45</span>
           </label>
           <div class="dbg-section-title" data-modes="bomber">BOMBER SEA OBSTACLES</div>
           <label class="dbg-row" data-modes="bomber">
@@ -447,7 +460,62 @@
           </div>
         </div>
 
-        <div class="debug-body hidden" id="dbg-tab-curves"></div>
+        <div class="debug-body hidden" id="dbg-tab-ironclad">
+          <div class="dbg-section-title">🛡 IRONCLAD GALLEON</div>
+          <label class="dbg-row">
+            <span>Ship Speed</span>
+            <input type="range" id="dbg-ironcladSpeed" min="1.0" max="12.0" step="0.2" value="3.8" />
+            <span class="dbg-val" id="val-ironcladSpeed">3.8</span>
+          </label>
+          <label class="dbg-row">
+            <span>Reload Time</span>
+            <input type="range" id="dbg-ironcladReloadTime" min="0.8" max="8.0" step="0.1" value="2.6" />
+            <span class="dbg-val" id="val-ironcladReloadTime">2.6</span>
+          </label>
+          <label class="dbg-row">
+            <span>Energy (HP)</span>
+            <input type="range" id="dbg-ironcladHp" min="40" max="600" step="5" value="165" />
+            <span class="dbg-val" id="val-ironcladHp">165</span>
+          </label>
+          <label class="dbg-row">
+            <span>Cannon Speed</span>
+            <input type="range" id="dbg-ironcladBallSpeed" min="8.0" max="45.0" step="0.5" value="21.0" />
+            <span class="dbg-val" id="val-ironcladBallSpeed">21.0</span>
+          </label>
+          <label class="dbg-row">
+            <span>Cannons Min</span>
+            <input type="range" id="dbg-ironcladCannonMin" min="1" max="10" step="1" value="4" />
+            <span class="dbg-val" id="val-ironcladCannonMin">4</span>
+          </label>
+          <label class="dbg-row">
+            <span>Cannons Max</span>
+            <input type="range" id="dbg-ironcladCannonMax" min="1" max="10" step="1" value="6" />
+            <span class="dbg-val" id="val-ironcladCannonMax">6</span>
+          </label>
+          <div class="dbg-section-title">FIRING PATTERN</div>
+          <label class="dbg-row dbg-select-row">
+            <span>Shot Pattern</span>
+            <select id="dbg-ironcladShotPattern" class="dbg-select">
+              <option value="linear">Linear (o o o o)</option>
+              <option value="staggered">Staggered (o  o /  o  o)</option>
+              <option value="wedge">V-Wedge (  o o / o   o)</option>
+              <option value="diagonal">Diagonal Sweep</option>
+              <option value="ripple">Ripple Volley</option>
+              <option value="random">Random / Volley</option>
+            </select>
+          </label>
+          <label class="dbg-row">
+            <span>Pattern Depth</span>
+            <input type="range" id="dbg-ironcladPatternSpread" min="0.05" max="0.50" step="0.02" value="0.26" />
+            <span class="dbg-val" id="val-ironcladPatternSpread">0.26</span>
+          </label>
+          <label class="dbg-row">
+            <span>Fan Gap</span>
+            <input type="range" id="dbg-ironcladFanSpread" min="0.04" max="0.35" step="0.01" value="0.16" />
+            <span class="dbg-val" id="val-ironcladFanSpread">0.16</span>
+          </label>
+          <button id="btn-spawn-ironclad" class="dbg-btn" type="button" style="margin-top:6px;width:100%;">Spawn Ironclad Now</button>
+        </div>
 
         <div class="dbg-actions">
           <button id="dbg-save" class="dbg-btn accent">Save Settings</button>
@@ -455,6 +523,20 @@
           <button id="dbg-reset" class="dbg-btn secondary">Reset Defaults</button>
           <button id="dbg-restart" class="dbg-btn">Restart</button>
         </div>
+      </div>
+
+      <!-- Floating, Movable & Scalable Difficulty Curves Window -->
+      <div id="curves-floating-panel" class="hud-card curves-float-panel hidden">
+        <div id="curves-float-header" class="curves-float-header" title="Drag to move · Drag bottom-right corner to resize">
+          <span>📈 DIFFICULTY CURVES</span>
+          <div class="curves-win-controls">
+            <button id="btn-curves-scale-down" class="curves-win-btn" type="button" title="Scale UI down">A−</button>
+            <span id="curves-scale-readout" class="curves-scale-readout">100%</span>
+            <button id="btn-curves-scale-up" class="curves-win-btn" type="button" title="Scale UI up">A+</button>
+            <button id="btn-curves-close" class="debug-close" title="Close">✕</button>
+          </div>
+        </div>
+        <div class="curves-float-body" id="dbg-tab-curves"></div>
       </div>
 
       <!-- Bottom Left: Upgrade Stats -->
@@ -560,6 +642,7 @@
       </div>
 
       <!-- Floating Toasts -->
+      <div id="uber-upgrade-tray" class="upgrade-tray hidden"></div>
       <div id="toast-container"></div>
       <div id="time-urgent-vignette" class="time-urgent-vignette hidden"></div>
     </div>
@@ -611,7 +694,27 @@
           <span class="legend-chip"><i style="background:#4ade80"></i>Cannon Range</span>
         </div>
 
-        <button id="btn-start" class="primary-btn">SET SAIL</button>
+        <div class="menu-actions-row">
+          <input
+            type="text"
+            id="captain-name-input"
+            class="captain-name-input"
+            maxlength="16"
+            placeholder="Captain Name"
+            value="Captain"
+          />
+          <button id="btn-menu-tutorial" class="secondary-btn" type="button">🎬 HOW TO PLAY</button>
+          <button id="btn-leaderboard" class="secondary-btn" type="button">🏆 LEADERBOARD</button>
+          <button id="btn-start" class="primary-btn">SET SAIL</button>
+        </div>
+
+        <div id="menu-leaderboard" class="leaderboard-panel hidden">
+          <div class="lb-header">
+            <span id="menu-lb-title">🏆 TOP CAPTAINS · FLEET SKIRMISH</span>
+            <button id="btn-lb-clear" class="lb-clear-btn" type="button" title="Clear this mode's scores">Clear</button>
+          </div>
+          <div id="menu-lb-list" class="lb-list"></div>
+        </div>
       </div>
     </div>
 
@@ -625,7 +728,70 @@
           <div><span class="fs-label" id="final-label-2">Wave Reached</span><strong id="final-wave">1</strong></div>
           <div><span class="fs-label" id="final-label-3">Crates Looted</span><strong id="final-items">0</strong></div>
         </div>
-        <button id="btn-restart" class="primary-btn">SAIL AGAIN</button>
+        <div id="gameover-leaderboard" class="leaderboard-panel">
+          <div class="lb-header">
+            <span id="gameover-lb-title">🏆 LEADERBOARD</span>
+            <span id="gameover-rank-badge" class="lb-rank-badge hidden">NEW #1!</span>
+          </div>
+          <div id="gameover-lb-list" class="lb-list"></div>
+        </div>
+        <div class="gameover-actions">
+          <button id="btn-gameover-menu" class="secondary-btn" type="button">MAIN MENU</button>
+          <button id="btn-restart" class="primary-btn">SAIL AGAIN</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Harbor Shop Modal (Uber Delivery) -->
+    <div id="harbor-shop-modal" class="shop-overlay hidden">
+      <div class="shop-card">
+        <div class="shop-header">
+          <div>
+            <div class="menu-badge" id="shop-badge">⚓ HARBOR DOCKED</div>
+            <h2 id="shop-title">HARBOR UPGRADE SHOP</h2>
+          </div>
+          <div class="shop-wallet">
+            <span class="shop-wallet-label">CASH</span>
+            <strong id="shop-cash-balance" class="shop-wallet-val">$0</strong>
+          </div>
+        </div>
+        <div id="shop-summary" class="shop-summary"></div>
+        <div id="harbor-shop-grid" class="shop-grid"></div>
+        <div class="shop-footer">
+          <span id="shop-next-order" class="shop-next-order">Next Order: 3 Cargo</span>
+          <button id="btn-shop-sail" class="primary-btn" type="button">⛵ SET SAIL</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Uber Delivery Tutorial Video Modal -->
+    <div id="tutorial-modal" class="tutorial-overlay hidden">
+      <div class="tutorial-card">
+        <div class="tutorial-header">
+          <div>
+            <div class="menu-badge">📦 UBER DELIVERY · QUICK GUIDE</div>
+            <h2>HOW TO PLAY</h2>
+          </div>
+          <button id="btn-tutorial-x" class="debug-close" type="button" title="Close">✕</button>
+        </div>
+        <div class="tutorial-video-wrap">
+          <video
+            id="tutorial-video"
+            class="tutorial-video"
+            src="/assets/uber_tutorial.webm"
+            muted
+            loop
+            playsinline
+            controls
+          ></video>
+        </div>
+        <div class="tutorial-footer">
+          <label class="tutorial-skip-label">
+            <input type="checkbox" id="chk-tutorial-skip" checked />
+            <span>Don't show automatically next time</span>
+          </label>
+          <button id="btn-tutorial-close" class="primary-btn" type="button">⛵ GOT IT — SET SAIL!</button>
+        </div>
       </div>
     </div>
 

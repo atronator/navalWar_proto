@@ -2,9 +2,11 @@ import * as THREE from 'three';
 import {
   BASE_SHIP_STATS,
   DIFFICULTY_CURVE_DEFS,
+  ENEMY_UNLOCK_DEFS,
   ISLANDS,
   MODE_LABELS,
   getDifficultyCurveValue,
+  isEnemyUnlocked,
   loadModeDebugStats,
   saveModeDebugStats,
   resetModeDebugStats,
@@ -130,6 +132,7 @@ function applyModeTopology() {
   const board = mode === 'bomber';
   setWorldTopology(board ? 'board' : 'sphere');
   environment.setTopology(board ? 'board' : 'sphere');
+  environment.setWaterPalette(mode === 'uber' || mode === 'bomber' ? 'bomber' : 'classic');
   environment.updateWorldScale();
   camera.fov = board ? 26 : 32;
   camera.updateProjectionMatrix();
@@ -179,6 +182,21 @@ function releaseCharge(side) {
 
 const itemManager = new ItemManager(scene, (def, applied) => {
   itemsLooted += 1;
+  const isCashableStat =
+    def.id === 'shipSpeed' ||
+    def.id === 'fireRate' ||
+    def.id === 'ballSpeed' ||
+    def.id === 'cannonCount' ||
+    def.id === 'blastRadius' ||
+    def.id === 'cannonRange';
+  if (mode === 'uber' && deliveryManager.active && !applied && isCashableStat) {
+    deliveryManager.cash += 25;
+    deliveryManager.score += 25;
+    hud.pulseMetric('cash');
+    hud.pulseMetric('points');
+    hud.showToast(`${def.symbol} ${def.label} MAX → +$25 CASH!`, '#facc15');
+    return;
+  }
   hud.showToast(applied ? `${def.symbol} ${def.toast}` : `${def.symbol} ${def.label} MAX`, def.color);
   if (def.id === 'waveBomb' && player && player.alive) {
     combat.triggerWaveBomb(player, ships, monsters);
@@ -233,7 +251,8 @@ const combat = new CombatSystem(
           const byPlayer = Boolean(killer && killer.isPlayer);
           deliveryManager.onEnemySunk(sunkShip, byPlayer);
           if (byPlayer) {
-            const shipTimeBonus = 10 + Math.min(8, (wave - 1) * 2);
+            const baseBonus = sunkShip.isIronclad ? 16 : 10;
+            const shipTimeBonus = baseBonus + Math.min(8, (wave - 1) * 2);
             deliveryManager.spawnTimePickup(sunkShip.position, shipTimeBonus);
           }
         } else if (killer && killer.isPlayer) {
@@ -271,8 +290,9 @@ function getUberSpawnScale() {
 function triggerUberHardWave() {
   if (phase !== 'playing' || mode !== 'uber' || !player || !player.alive) return;
   wave += 1;
+  const stage = getDifficultyStage();
   const scale = getUberSpawnScale();
-  if (BASE_SHIP_STATS.enableEnemyShips) {
+  if (BASE_SHIP_STATS.enableEnemyShips && isEnemyUnlocked('enemyShip', stage)) {
     const baseTarget = Math.max(0, Math.round(BASE_SHIP_STATS.enemyCount));
     const targetCount = baseTarget > 0 ? Math.max(1, Math.round(baseTarget * scale)) : 0;
     const aliveEnemies = ships.filter((s) => s.alive && s.team === 'yellow').length;
@@ -281,14 +301,21 @@ function triggerUberHardWave() {
       spawnSingleEnemy(wave);
     }
   }
+  if (
+    BASE_SHIP_STATS.enableEnemyShips &&
+    isEnemyUnlocked('ironclad', stage) &&
+    !ships.some((s) => s.alive && s.isIronclad)
+  ) {
+    spawnSingleEnemy(wave, true);
+  }
   const near = player.position;
-  if (BASE_SHIP_STATS.enableSmallBombFish) {
+  if (BASE_SHIP_STATS.enableSmallBombFish && isEnemyUnlocked('smallBombFish', stage)) {
     const smallCount = Math.round((2 + Math.min(4, wave)) * scale);
     for (let i = 0; i < smallCount; i++) {
       monsters.spawnBombFish(findSafeSpawnDir(near, 24, 62), false);
     }
   }
-  if (BASE_SHIP_STATS.enableLargeBombFish) {
+  if (BASE_SHIP_STATS.enableLargeBombFish && isEnemyUnlocked('largeBombFish', stage)) {
     const largeCount = Math.round((1 + Math.min(3, Math.floor(wave / 2))) * scale);
     for (let i = 0; i < largeCount; i++) {
       monsters.spawnBombFish(findSafeSpawnDir(near, 28, 66), true);
@@ -304,9 +331,161 @@ const deliveryManager = new DeliveryManager(
   () => {
     if (phase === 'playing') triggerGameOver('timeup');
   },
-  (metric) => hud.pulseMetric(metric)
+  (metric) => hud.pulseMetric(metric),
+  (statKey, cashAmount) => {
+    hud.pulseStat(statKey);
+    if (cashAmount) hud.showUpgradeCashOutPop(statKey, cashAmount);
+  }
 );
 combat.setDeliveryManager(deliveryManager);
+
+// ---- Harbor Upgrade Shop (Uber Delivery) ----
+const harborShopModal = document.getElementById('harbor-shop-modal');
+const harborShopGrid = document.getElementById('harbor-shop-grid');
+const shopCashBalanceEl = document.getElementById('shop-cash-balance');
+const shopSummaryEl = document.getElementById('shop-summary');
+const shopNextOrderEl = document.getElementById('shop-next-order');
+const shopBadgeEl = document.getElementById('shop-badge');
+
+const HARBOR_SHOP_ITEMS = [
+  { key: 'cannonCount', icon: '🔫', name: 'Extra Cannon', desc: '+1 cannon per broadside', baseCost: 90, stepCost: 70, maxLv: 8 },
+  { key: 'damage', icon: '💥', name: 'Cannon Damage', desc: '+20% shot damage', baseCost: 65, stepCost: 45, maxLv: 8 },
+  { key: 'fireRate', icon: '⚡', name: 'Reload Speed', desc: 'Faster broadside reload', baseCost: 60, stepCost: 40, maxLv: 8 },
+  { key: 'cannonRange', icon: '🎯', name: 'Cannon Range', desc: '+16% shot range', baseCost: 55, stepCost: 35, maxLv: 8 },
+  { key: 'ballSpeed', icon: '☄', name: 'Ball Speed', desc: '+14% projectile speed', baseCost: 50, stepCost: 35, maxLv: 8 },
+  { key: 'blastRadius', icon: '💣', name: 'Blast Radius', desc: '+24% splash radius', baseCost: 60, stepCost: 40, maxLv: 8 },
+  { key: 'shipSpeed', icon: '⛵', name: 'Ship Speed', desc: '+14% sailing speed', baseCost: 60, stepCost: 40, maxLv: 8 },
+  { key: 'splashShield', icon: '🌊', name: 'Splash Shield', desc: '+18% drift shield size', baseCost: 65, stepCost: 45, maxLv: 8 },
+  { key: 'maxCargo', icon: '📦', name: 'Cargo Capacity', desc: '+1 max cargo (mission = max - 4)', baseCost: 85, stepCost: 60, maxLv: 9 },
+  { key: 'maxHp', icon: '🛡', name: 'Max Hull', desc: '+20% max hull & +30 HP', baseCost: 70, stepCost: 50, maxLv: 8 },
+  { key: 'repairInstant', icon: '✚', name: 'Repair Hull', desc: 'Restore +40 HP now', flatCost: 35, instant: true },
+  { key: 'boostInstant', icon: '🔋', name: 'Refill Boost', desc: 'Fill boost gauge to 100%', flatCost: 30, instant: true },
+];
+
+function getShopItemCost(item) {
+  if (item.instant) return item.flatCost;
+  const baseLv = item.key === 'cannonCount' ? Math.max(1, Math.round(BASE_SHIP_STATS.cannonCount || 2)) : 1;
+  const curLv = deliveryManager.permLevels[item.key] || baseLv;
+  const bought = Math.max(0, curLv - baseLv);
+  return item.baseCost + bought * item.stepCost;
+}
+
+function renderHarborShop() {
+  if (!harborShopGrid || !player) return;
+  if (shopCashBalanceEl) shopCashBalanceEl.textContent = `$${deliveryManager.cash || 0}`;
+  harborShopGrid.innerHTML = '';
+
+  for (const item of HARBOR_SHOP_ITEMS) {
+    const card = document.createElement('div');
+    card.className = 'shop-item';
+
+    const cost = getShopItemCost(item);
+    let lvText = 'INSTANT';
+    let disabled = (deliveryManager.cash || 0) < cost;
+    let btnText = `BUY · $${cost}`;
+
+    if (!item.instant) {
+      const curLv = deliveryManager.permLevels[item.key] || 1;
+      lvText = `Lv.${curLv}/${item.maxLv}`;
+      if (curLv >= item.maxLv) {
+        disabled = true;
+        btnText = 'MAXED';
+      }
+    } else if (item.key === 'repairInstant' && player.hp >= player.maxHp - 0.5) {
+      disabled = true;
+      btnText = 'FULL HP';
+    } else if (item.key === 'boostInstant' && (player.boostGauge ?? 0) >= 0.995) {
+      disabled = true;
+      btnText = 'FULL BOOST';
+    }
+
+    card.innerHTML = `
+      <div>
+        <div class="shop-item-top">
+          <span class="shop-item-name">${item.icon} ${item.name}</span>
+          <span class="shop-item-lvl">${lvText}</span>
+        </div>
+        <div class="shop-item-desc">${item.desc}</div>
+      </div>
+    `;
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'shop-buy-btn';
+    btn.disabled = disabled;
+    btn.textContent = btnText;
+    btn.addEventListener('click', () => {
+      if ((deliveryManager.cash || 0) < cost) return;
+      if (item.key === 'repairInstant') {
+        if (player.hp >= player.maxHp - 0.5) return;
+        deliveryManager.cash -= cost;
+        player.hp = Math.min(player.maxHp, player.hp + 40);
+        player._updateHealthBar?.();
+        player._updateEnergyRing?.();
+      } else if (item.key === 'boostInstant') {
+        if ((player.boostGauge ?? 0) >= 0.995) return;
+        deliveryManager.cash -= cost;
+        player.boostGauge = 1.0;
+      } else {
+        const curLv = deliveryManager.permLevels[item.key] || 1;
+        if (curLv >= item.maxLv) return;
+        deliveryManager.cash -= cost;
+        deliveryManager.permLevels[item.key] = curLv + 1;
+        player.levels[item.key] = Math.min(item.maxLv, Math.max(curLv + 1, (player.levels[item.key] || 1) + 1));
+        if (item.key === 'cannonCount') player._rebuildCannons?.();
+        if (item.key === 'cannonRange' || item.key === 'blastRadius') player._rebuildAimGuides?.();
+        if (item.key === 'maxCargo') {
+          deliveryManager.requiredQuota = Math.max(1, deliveryManager.getMaxCargo() - 4);
+        }
+        if (item.key === 'maxHp') {
+          player.maxHp = Math.max(10, Math.round(player.baseMaxHp * (1 + (player.levels.maxHp - 1) * 0.2)));
+          player.hp = Math.min(player.maxHp, player.hp + 30);
+          player._updateHealthBar?.();
+          player._updateEnergyRing?.();
+        }
+      }
+      sound.playPickup();
+      hud.pulseMetric('cash');
+      renderHarborShop();
+    });
+
+    card.appendChild(btn);
+    harborShopGrid.appendChild(card);
+  }
+}
+
+function openHarborShop() {
+  if (!harborShopModal || phase !== 'playing' || mode !== 'uber' || !deliveryManager.active) return;
+  resetChargeState();
+  deliveryManager.shopOpen = true;
+  if (shopBadgeEl) shopBadgeEl.textContent = `⚓ HARBOR SHOP · DELIVERY #${deliveryManager.turn}`;
+  if (shopSummaryEl) {
+    shopSummaryEl.innerHTML = `Spend earned <strong style="color:#facc15">Cash</strong> on permanent ship upgrades. Temporary sea pickups automatically convert into Cash &amp; Points when you dock.`;
+  }
+  if (shopNextOrderEl) {
+    const vipTxt = deliveryManager.requiredVipQuota > 0 ? ` (+★${deliveryManager.requiredVipQuota} VIP)` : '';
+    shopNextOrderEl.textContent = `Current Order: ${deliveryManager.requiredQuota} Cargo${vipTxt}`;
+  }
+  renderHarborShop();
+  harborShopModal.classList.remove('hidden');
+}
+
+function closeHarborShop(resumeOrderTimer = false) {
+  if (!harborShopModal) return;
+  harborShopModal.classList.add('hidden');
+  deliveryManager.shopOpen = false;
+  if (resumeOrderTimer && player && mode === 'uber' && deliveryManager.active) {
+    player.resetLevelsToBaseline?.(deliveryManager.permLevels);
+  }
+}
+
+document.getElementById('btn-open-shop')?.addEventListener('click', () => {
+  openHarborShop();
+});
+
+document.getElementById('btn-shop-sail')?.addEventListener('click', () => {
+  closeHarborShop(false);
+});
 
 // ---- Dual-Topology Safe Spawning Helper (Isometric Board & Spherical Planet) ----
 function findSafeSpawnDir(nearRef = null, minDist = 26, maxDist = 95) {
@@ -458,7 +637,7 @@ function clearEntities() {
   deliveryManager.clear();
 }
 
-function spawnSingleEnemy(waveNum = 1) {
+function spawnSingleEnemy(waveNum = 1, isIronclad = false) {
   const board = isBoardMode();
   const near = player ? player.position : board ? new THREE.Vector3(0, 0, 10) : new THREE.Vector3(0, 1, 0);
   const spawnPt = findSafeSpawnDir(
@@ -470,19 +649,23 @@ function spawnSingleEnemy(waveNum = 1) {
   const hpMult = getDifficultyCurveValue('enemyHp', stage);
   const speedMult = getDifficultyCurveValue('enemySpeed', stage);
   const fireRateMult = getDifficultyCurveValue('enemyFireRate', stage);
+  const baseHp = isIronclad
+    ? (BASE_SHIP_STATS.ironcladHp ?? 165)
+    : BASE_SHIP_STATS.enemyBaseHp + (waveNum - 1) * BASE_SHIP_STATS.enemyHpPerWave;
   const enemy = new Ship(scene, {
     id: nextShipId++,
     team: 'yellow',
     isPlayer: false,
+    isIronclad,
     bomberMode: mode === 'bomber',
     pos: spawnPt,
     dir: spawnPt,
-    maxHp: Math.max(10, Math.round((BASE_SHIP_STATS.enemyBaseHp + (waveNum - 1) * BASE_SHIP_STATS.enemyHpPerWave) * hpMult)),
+    maxHp: Math.max(10, Math.round(baseHp * hpMult)),
     difficultySpeedMult: speedMult,
     difficultyFireRateMult: fireRateMult,
   });
   for (let u = 1; u < waveNum; u++) {
-    if (u % 2 === 1) enemy.applyUpgrade('cannonCount');
+    if (u % 2 === 1 && !isIronclad) enemy.applyUpgrade('cannonCount');
     if (u % 2 === 0) enemy.applyUpgrade('blastRadius');
   }
   ships.push(enemy);
@@ -509,18 +692,26 @@ function setEnemyCountLive(targetCount) {
 }
 
 function spawnWave(waveNum) {
+  const stage = getDifficultyStage();
   const scale = getUberSpawnScale();
-  if (BASE_SHIP_STATS.enableEnemyShips) {
+  if (BASE_SHIP_STATS.enableEnemyShips && isEnemyUnlocked('enemyShip', stage)) {
     const baseCount = BASE_SHIP_STATS.enemyCount + (waveNum - 1) * (mode === 'skirmish' ? 2 : 1);
     const enemyCount = baseCount > 0 ? Math.max(1, Math.round(baseCount * scale)) : 0;
     for (let i = 0; i < enemyCount; i++) {
       spawnSingleEnemy(waveNum);
     }
   }
+  if (
+    BASE_SHIP_STATS.enableEnemyShips &&
+    isEnemyUnlocked('ironclad', stage) &&
+    !ships.some((s) => s.alive && s.isIronclad)
+  ) {
+    spawnSingleEnemy(waveNum, true);
+  }
 
   if (phase === 'playing') {
     const near = player ? player.position : new THREE.Vector3(0, 1, 0);
-    monsters.spawnWaveMonsters(waveNum, findSafeSpawnDir, near, scale);
+    monsters.spawnWaveMonsters(waveNum, findSafeSpawnDir, near, scale, stage);
   }
 
   if (mode === 'skirmish' && phase === 'playing') {
@@ -586,6 +777,7 @@ function startBackgroundDemo() {
 }
 
 function startNewGame() {
+  closeHarborShop(false);
   sound.init();
   applyModeTopology();
   clearEntities();
@@ -685,7 +877,125 @@ function startNewGame() {
   );
 }
 
+const LEADERBOARD_STORAGE_KEY = 'broadside_leaderboard_v1';
+const CAPTAIN_NAME_STORAGE_KEY = 'broadside_captain_name_v1';
+const captainInput = document.getElementById('captain-name-input');
+try {
+  const savedName = localStorage.getItem(CAPTAIN_NAME_STORAGE_KEY);
+  if (savedName && captainInput) captainInput.value = savedName;
+} catch {
+  // ignore storage errors
+}
+captainInput?.addEventListener('input', () => {
+  try {
+    localStorage.setItem(CAPTAIN_NAME_STORAGE_KEY, captainInput.value.trim() || 'Captain');
+  } catch {
+    // ignore storage errors
+  }
+});
+
+function getCaptainName() {
+  const raw = captainInput ? captainInput.value.trim() : '';
+  return raw || 'Captain';
+}
+
+function loadLeaderboard(targetMode = mode) {
+  try {
+    const raw = localStorage.getItem(LEADERBOARD_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed?.[targetMode]) ? parsed[targetMode] : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveLeaderboard(targetMode, entries) {
+  try {
+    const raw = localStorage.getItem(LEADERBOARD_STORAGE_KEY);
+    const all = raw ? JSON.parse(raw) : {};
+    all[targetMode] = entries;
+    localStorage.setItem(LEADERBOARD_STORAGE_KEY, JSON.stringify(all));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function recordLeaderboardRun(targetMode) {
+  const runId = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const entry =
+    targetMode === 'uber'
+      ? {
+          id: runId,
+          name: getCaptainName(),
+          primary: deliveryManager.score,
+          secondary: deliveryManager.deliveredTotal,
+          tertiary: deliveryManager.bestCombo,
+          date: new Date().toLocaleDateString(),
+        }
+      : {
+          id: runId,
+          name: getCaptainName(),
+          primary: sunkCount,
+          secondary: wave,
+          tertiary: itemsLooted,
+          date: new Date().toLocaleDateString(),
+        };
+
+  const entries = loadLeaderboard(targetMode);
+  entries.push(entry);
+  entries.sort((a, b) => b.primary - a.primary || b.secondary - a.secondary || b.tertiary - a.tertiary);
+  const top = entries.slice(0, 10);
+  saveLeaderboard(targetMode, top);
+  const rank = top.findIndex((e) => e.id === runId);
+  return { entries: top, runId, rank };
+}
+
+function renderLeaderboardList(listEl, targetMode, entries, highlightId = null) {
+  if (!listEl) return;
+  listEl.innerHTML = '';
+  if (!entries || entries.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'lb-empty';
+    empty.textContent = 'No voyages recorded yet for this mode.';
+    listEl.appendChild(empty);
+    return;
+  }
+
+  entries.slice(0, 8).forEach((e, idx) => {
+    const row = document.createElement('div');
+    row.className = 'lb-row' + (highlightId && e.id === highlightId ? ' highlight' : '');
+
+    const rankEl = document.createElement('span');
+    rankEl.className = 'lb-rank';
+    rankEl.textContent = `#${idx + 1}`;
+
+    const nameEl = document.createElement('span');
+    nameEl.className = 'lb-name';
+    nameEl.textContent = e.name || 'Captain';
+
+    const scoreEl = document.createElement('span');
+    scoreEl.className = 'lb-score';
+    scoreEl.textContent =
+      targetMode === 'uber'
+        ? `${e.primary} pts · ${e.secondary}📦`
+        : `${e.primary} sunk · W${e.secondary}`;
+
+    row.append(rankEl, nameEl, scoreEl);
+    listEl.appendChild(row);
+  });
+}
+
+function refreshMenuLeaderboard() {
+  const titleEl = document.getElementById('menu-lb-title');
+  if (titleEl) {
+    titleEl.textContent = `🏆 TOP CAPTAINS · ${MODE_LABELS[mode] || mode.toUpperCase()}`;
+  }
+  renderLeaderboardList(document.getElementById('menu-lb-list'), mode, loadLeaderboard(mode));
+}
+
 function triggerGameOver(reason = 'sunk') {
+  closeHarborShop(false);
   phase = 'gameover';
   const badge = document.getElementById('gameover-badge');
   const title = document.getElementById('gameover-title');
@@ -701,6 +1011,9 @@ function triggerGameOver(reason = 'sunk') {
   const lbl3 = document.getElementById('final-label-3');
   if (mode === 'uber') {
     deliveryManager.flushPendingScore();
+    if (reason === 'timeup' && hud.scoreOrderTime) {
+      hud.scoreOrderTime.textContent = '0s';
+    }
     if (lbl1) lbl1.textContent = 'Delivery Score';
     if (lbl2) lbl2.textContent = 'Cargo Delivered';
     if (lbl3) lbl3.textContent = 'Best Combo';
@@ -715,17 +1028,56 @@ function triggerGameOver(reason = 'sunk') {
     document.getElementById('final-wave').textContent = String(wave);
     document.getElementById('final-items').textContent = String(itemsLooted);
   }
+
+  const { entries, runId, rank } = recordLeaderboardRun(mode);
+  const lbTitle = document.getElementById('gameover-lb-title');
+  if (lbTitle) lbTitle.textContent = `🏆 LEADERBOARD · ${MODE_LABELS[mode] || mode.toUpperCase()}`;
+  const rankBadge = document.getElementById('gameover-rank-badge');
+  if (rankBadge) {
+    rankBadge.classList.toggle('hidden', rank !== 0);
+    if (rank === 0) rankBadge.textContent = 'NEW #1!';
+  }
+  renderLeaderboardList(document.getElementById('gameover-lb-list'), mode, entries, runId);
+  refreshMenuLeaderboard();
+
   document.getElementById('gameover-overlay').classList.remove('hidden');
 }
 
 // ---- Input Handling ----
 window.addEventListener('keydown', (e) => {
   const code = e.code;
+  if (
+    (e.ctrlKey || e.metaKey) &&
+    curvesFloatPanel &&
+    !curvesFloatPanel.classList.contains('hidden')
+  ) {
+    if (code === 'KeyZ' && !e.shiftKey) {
+      e.preventDefault();
+      curveEditor?.undo();
+      return;
+    }
+    if (code === 'KeyY' || (code === 'KeyZ' && e.shiftKey)) {
+      e.preventDefault();
+      curveEditor?.redo();
+      return;
+    }
+  }
   if (e.key === 'Alt') {
     e.preventDefault();
     renderer.domElement.style.cursor = 'grab';
   }
   keys.add(code);
+
+  if (code === 'Escape') {
+    if (tutorialModal && !tutorialModal.classList.contains('hidden')) {
+      closeTutorialModal();
+      return;
+    }
+    if (deliveryManager.shopOpen) {
+      closeHarborShop(false);
+      return;
+    }
+  }
 
   if (phase !== 'playing' || !player || !player.alive) {
     if (code === 'Escape' && phase === 'paused') {
@@ -794,186 +1146,20 @@ const _planetSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 64);
 const mouseAim = {
   active: false,
   side: 'port',
-  side3d: 'port',
   power: 0.5,
   cancel: false,
   clientX: 0,
   clientY: 0,
-  hitType: 'none',
-  rayDist: 0,
-  landDist: 0,
-  hitPoint: new THREE.Vector3(),
 };
-
-// Live raycast debug visualization: geodesic line from ship -> ray hit + hit marker + floating distance text
-const AIM_DBG_SEGMENTS = 24;
-const aimDbgPositions = new Float32Array((AIM_DBG_SEGMENTS + 1) * 3);
-const aimDbgLineGeo = new THREE.BufferGeometry();
-aimDbgLineGeo.setAttribute('position', new THREE.BufferAttribute(aimDbgPositions, 3));
-const aimDbgLineMat = new THREE.LineBasicMaterial({
-  color: 0x38f8ff,
-  transparent: true,
-  opacity: 0.95,
-  depthTest: false,
-  toneMapped: false,
-});
-const aimDbgLine = new THREE.Line(aimDbgLineGeo, aimDbgLineMat);
-aimDbgLine.frustumCulled = false;
-aimDbgLine.renderOrder = 999;
-aimDbgLine.visible = false;
-scene.add(aimDbgLine);
-
-const aimDbgDot = new THREE.Mesh(
-  new THREE.SphereGeometry(0.75, 12, 12),
-  new THREE.MeshBasicMaterial({
-    color: 0xff38b8,
-    depthTest: false,
-    toneMapped: false,
-  })
-);
-aimDbgDot.renderOrder = 1000;
-aimDbgDot.visible = false;
-scene.add(aimDbgDot);
-
-const aimDbgLabel = document.createElement('div');
-aimDbgLabel.id = 'aim-debug-label';
-Object.assign(aimDbgLabel.style, {
-  position: 'fixed',
-  left: '0px',
-  top: '0px',
-  transform: 'translate(-50%, -120%)',
-  pointerEvents: 'none',
-  zIndex: '60',
-  padding: '4px 8px',
-  borderRadius: '6px',
-  background: 'rgba(10, 18, 22, 0.88)',
-  border: '1px solid rgba(56, 248, 255, 0.75)',
-  color: '#e0faff',
-  fontFamily: 'Consolas, ui-monospace, monospace',
-  fontSize: '12px',
-  fontWeight: '700',
-  lineHeight: '1.35',
-  whiteSpace: 'nowrap',
-  textShadow: '0 1px 2px #000',
-  display: 'none',
-});
-document.body.appendChild(aimDbgLabel);
-
-const _dbgPtA = new THREE.Vector3();
-const _dbgPtB = new THREE.Vector3();
-const _dbgMid = new THREE.Vector3();
-const _dbgCamToHit = new THREE.Vector3();
 
 function applyMouseAim(aim) {
   mouseAim.side = aim.side;
-  mouseAim.side3d = aim.side3d || aim.side;
   mouseAim.power = aim.power;
   mouseAim.cancel = aim.cancel;
-  mouseAim.hitType = aim.hitType || 'none';
-  mouseAim.rayDist = aim.rayDist || 0;
-  mouseAim.landDist = aim.landDist || 0;
-  if (aim.hitPoint) mouseAim.hitPoint.copy(aim.hitPoint);
-}
-
-function updateAimDebugVisual() {
-  if (!mouseAim.active || phase !== 'playing' || !player || !player.alive) {
-    aimDbgLine.visible = false;
-    aimDbgDot.visible = false;
-    aimDbgLabel.style.display = 'none';
-    return;
-  }
-
-  const hasHit = mouseAim.hitType !== 'none';
-  if (hasHit) {
-    aimDbgLine.visible = true;
-    aimDbgDot.visible = true;
-    aimDbgDot.position.copy(mouseAim.hitPoint);
-
-    const board = isBoardMode();
-    const R = getPlanetRadius();
-    const lift = 0.55;
-
-    if (board || mouseAim.hitType === 'plane') {
-      _dbgPtA.copy(player.position).addScaledVector(player.up, lift);
-      _dbgPtB.copy(mouseAim.hitPoint).addScaledVector(player.up, lift);
-      for (let i = 0; i <= AIM_DBG_SEGMENTS; i++) {
-        const t = i / AIM_DBG_SEGMENTS;
-        _dbgMid.lerpVectors(_dbgPtA, _dbgPtB, t);
-        aimDbgPositions[i * 3] = _dbgMid.x;
-        aimDbgPositions[i * 3 + 1] = _dbgMid.y;
-        aimDbgPositions[i * 3 + 2] = _dbgMid.z;
-      }
-      _dbgMid.lerpVectors(_dbgPtA, _dbgPtB, 0.5);
-    } else {
-      _dbgPtA.copy(player.position).normalize();
-      _dbgPtB.copy(mouseAim.hitPoint).normalize();
-      const dot = Math.max(-1, Math.min(1, _dbgPtA.dot(_dbgPtB)));
-      const omega = Math.acos(dot);
-      const sinO = Math.sin(omega);
-      for (let i = 0; i <= AIM_DBG_SEGMENTS; i++) {
-        const t = i / AIM_DBG_SEGMENTS;
-        if (sinO > 1e-4) {
-          const wA = Math.sin((1 - t) * omega) / sinO;
-          const wB = Math.sin(t * omega) / sinO;
-          _dbgMid.copy(_dbgPtA).multiplyScalar(wA).addScaledVector(_dbgPtB, wB);
-        } else {
-          _dbgMid.lerpVectors(_dbgPtA, _dbgPtB, t).normalize();
-        }
-        _dbgMid.multiplyScalar(R + lift);
-        aimDbgPositions[i * 3] = _dbgMid.x;
-        aimDbgPositions[i * 3 + 1] = _dbgMid.y;
-        aimDbgPositions[i * 3 + 2] = _dbgMid.z;
-      }
-      // Midpoint along geodesic for label placement
-      const midIdx = Math.floor(AIM_DBG_SEGMENTS / 2) * 3;
-      _dbgMid.set(aimDbgPositions[midIdx], aimDbgPositions[midIdx + 1], aimDbgPositions[midIdx + 2]);
-    }
-    aimDbgLineGeo.attributes.position.needsUpdate = true;
-
-    // Position debug label on top of the line midpoint in screen coordinates
-    camera.updateMatrixWorld();
-    _dbgMid.project(camera);
-    const rect = renderer.domElement.getBoundingClientRect();
-    const sx = rect.left + (_dbgMid.x * 0.5 + 0.5) * rect.width;
-    const sy = rect.top + (-_dbgMid.y * 0.5 + 0.5) * rect.height;
-
-    const aimRange = 1.55 + player.getAimRange(mouseAim.power);
-    let sideTag = mouseAim.side === 'port' ? 'PORT(L)' : 'STBD(R)';
-    const mismatch = mouseAim.side !== mouseAim.side3d;
-    const cd = mouseAim.side === 'port' ? player.portCooldown : player.starboardCooldown;
-    const fireState = !player.canFire(mouseAim.side)
-      ? player.stunTimer > 0
-        ? `STUN:${player.stunTimer.toFixed(1)}s`
-        : player.bomberMode && player.activeBombs >= player.getMaxActiveBombs()
-          ? `BOMBS:${player.activeBombs}/${player.getMaxActiveBombs()}`
-          : `CD:${cd.toFixed(1)}s`
-      : 'READY';
-    let faceTag = '';
-    if (!board && mouseAim.hitType === 'sphere') {
-      _dbgCamToHit.subVectors(camera.position, mouseAim.hitPoint);
-      faceTag = mouseAim.hitPoint.dot(_dbgCamToHit) >= 0 ? ' FRONT' : ' ⚠BACK';
-    }
-
-    aimDbgLabel.style.left = `${Math.round(sx)}px`;
-    aimDbgLabel.style.top = `${Math.round(sy)}px`;
-    aimDbgLabel.style.borderColor = mismatch ? '#ff5a5f' : fireState !== 'READY' ? '#94a3b8' : 'rgba(56, 248, 255, 0.75)';
-    aimDbgLabel.textContent =
-      `RAY: ${mouseAim.rayDist.toFixed(1)}u | AIM: ${aimRange.toFixed(1)}u | ${sideTag} [${fireState}] [${mouseAim.hitType}${faceTag}]` +
-      (mismatch ? ` ⚠3D:${mouseAim.side3d.toUpperCase()}` : '');
-    aimDbgLabel.style.display = 'block';
-  } else {
-    aimDbgLine.visible = false;
-    aimDbgDot.visible = false;
-    aimDbgLabel.style.left = `${Math.round(mouseAim.clientX)}px`;
-    aimDbgLabel.style.top = `${Math.round(mouseAim.clientY)}px`;
-    aimDbgLabel.style.borderColor = '#facc15';
-    aimDbgLabel.textContent = `RAY: MISS | ${mouseAim.side === 'port' ? 'PORT(L)' : 'STBD(R)'} [none]`;
-    aimDbgLabel.style.display = 'block';
-  }
 }
 
 function getAimForClientPoint(clientX, clientY) {
-  if (!player) return { side: 'port', side3d: 'port', power: 0.5, cancel: false, hitType: 'none', rayDist: 0, landDist: 0 };
+  if (!player) return { side: 'port', power: 0.5, cancel: false };
   const rect = renderer.domElement.getBoundingClientRect();
   _mouseNdc.set(
     ((clientX - rect.left) / rect.width) * 2 - 1,
@@ -982,20 +1168,15 @@ function getAimForClientPoint(clientX, clientY) {
 
   _raycaster.setFromCamera(_mouseNdc, camera);
   let hit = false;
-  let hitType = 'none';
 
   if (isBoardMode()) {
     hit = Boolean(_raycaster.ray.intersectPlane(_waterPlane, _planeHit));
-    if (hit) hitType = 'board';
   } else {
     _planetSphere.radius = getPlanetRadius();
     hit = Boolean(_raycaster.ray.intersectSphere(_planetSphere, _planeHit));
-    if (hit) {
-      hitType = 'sphere';
-    } else {
+    if (!hit) {
       _shipPlane.setFromNormalAndCoplanarPoint(player.up, player.position);
       hit = Boolean(_raycaster.ray.intersectPlane(_shipPlane, _planeHit));
-      if (hit) hitType = 'plane';
     }
   }
 
@@ -1005,20 +1186,10 @@ function getAimForClientPoint(clientX, clientY) {
 
   // Click on (or right next to) our own ship -> cancel the shot
   if (hit && rayDist < 4.0) {
-    return {
-      side: mouseAim.side || 'port',
-      side3d: mouseAim.side || 'port',
-      power: 0,
-      cancel: true,
-      hitType,
-      rayDist,
-      landDist: 0,
-      hitPoint: _planeHit,
-    };
+    return { side: mouseAim.side || 'port', power: 0, cancel: true };
   }
 
-  // Port (left) vs Starboard (right): decided on screen against the ship's visible bow line,
-  // which is exactly how the player judges "left/right of my ship".
+  // Port (left) vs Starboard (right): decided on screen against the ship's visible bow line
   _projOrigin.copy(player.position).project(camera);
   _projFwd.copy(player.position).addScaledVector(player.forward, 4).project(camera);
   _projPort.copy(player.position).addScaledVector(player.getPortDir(), 4).project(camera);
@@ -1039,14 +1210,9 @@ function getAimForClientPoint(clientX, clientY) {
         ? 'port'
         : 'starboard';
 
-  if (!hit) return { side, side3d: side, power: 1.0, cancel: false, hitType: 'none', rayDist: 0, landDist: maxR };
+  if (!hit) return { side, power: 1.0, cancel: false };
 
-  // Range = distance to the point on the broadside line CLOSEST to the click (perpendicular foot),
-  // NOT the straight-line distance to the click. Using the raw click distance meant a click far
-  // ahead/behind the bow fired that whole distance sideways, which on the small planet often sent
-  // the shot over the horizon onto the hidden far side of the sphere.
   const portDir = player.getPortDir();
-  const side3d = _relVec.subVectors(_planeHit, player.position).dot(portDir) >= 0 ? 'port' : 'starboard';
   let landDist;
   if (isBoardMode()) {
     _relVec.subVectors(_planeHit, player.position);
@@ -1056,9 +1222,8 @@ function getAimForClientPoint(clientX, clientY) {
     _relVec.copy(_planeHit).normalize();
     landDist = Math.atan2(Math.abs(_relVec.dot(portDir)), _relVec.dot(player.up)) * R;
   }
-  // Landing ring sits at 1.55 (broadside offset) + aimRange(power)
   const power = Math.max(0, Math.min(1, (landDist - 1.55 - minR) / Math.max(1, maxR - minR)));
-  return { side, side3d, power, cancel: false, hitType, rayDist, landDist, hitPoint: _planeHit };
+  return { side, power, cancel: false };
 }
 
 renderer.domElement.addEventListener('mousedown', (e) => {
@@ -1131,6 +1296,13 @@ renderer.domElement.addEventListener('contextmenu', (e) => {
 window.addEventListener(
   'wheel',
   (e) => {
+    if (
+      e.target?.closest?.(
+        '#debug-panel, #curves-floating-panel, #harbor-shop-modal, #tutorial-modal, #menu-overlay, #gameover-overlay'
+      )
+    ) {
+      return;
+    }
     cameraZoom = Math.max(0.45, Math.min(2.8, cameraZoom + e.deltaY * 0.0009));
   },
   { passive: true }
@@ -1151,6 +1323,7 @@ document.querySelectorAll('.mode-btn').forEach((btn) => {
     const nextMode = btn.dataset.mode;
     if (nextMode !== mode) {
       mode = nextMode;
+      refreshMenuLeaderboard();
       if (phase === 'menu') {
         startBackgroundDemo();
       }
@@ -1158,8 +1331,110 @@ document.querySelectorAll('.mode-btn').forEach((btn) => {
   });
 });
 
-document.getElementById('btn-start').addEventListener('click', startNewGame);
+document.getElementById('btn-leaderboard')?.addEventListener('click', () => {
+  const panel = document.getElementById('menu-leaderboard');
+  if (!panel) return;
+  panel.classList.toggle('hidden');
+  if (!panel.classList.contains('hidden')) {
+    refreshMenuLeaderboard();
+  }
+});
+
+document.getElementById('btn-lb-clear')?.addEventListener('click', () => {
+  saveLeaderboard(mode, []);
+  refreshMenuLeaderboard();
+});
+
+refreshMenuLeaderboard();
+
+const TUTORIAL_SEEN_KEY = 'broadside_uber_tutorial_seen_v1';
+const tutorialModal = document.getElementById('tutorial-modal');
+const tutorialVideo = document.getElementById('tutorial-video');
+const tutorialCloseBtn = document.getElementById('btn-tutorial-close');
+const tutorialSkipChk = document.getElementById('chk-tutorial-skip');
+let tutorialStartOnClose = false;
+let tutorialResumeOnClose = false;
+
+function openTutorialModal({ startOnClose = false, resumeOnClose = false } = {}) {
+  if (!tutorialModal) {
+    if (startOnClose) startNewGame();
+    return;
+  }
+  tutorialStartOnClose = startOnClose;
+  tutorialResumeOnClose = resumeOnClose;
+  if (tutorialCloseBtn) {
+    tutorialCloseBtn.textContent = startOnClose
+      ? '⛵ GOT IT — SET SAIL!'
+      : resumeOnClose
+        ? '▶ RESUME GAME'
+        : '✕ CLOSE';
+  }
+  tutorialModal.classList.remove('hidden');
+  if (tutorialVideo) {
+    tutorialVideo.currentTime = 0;
+    tutorialVideo.play().catch(() => {});
+  }
+}
+
+function closeTutorialModal() {
+  if (!tutorialModal) return;
+  tutorialModal.classList.add('hidden');
+  if (tutorialVideo) {
+    tutorialVideo.pause();
+  }
+  try {
+    if (tutorialSkipChk?.checked) {
+      localStorage.setItem(TUTORIAL_SEEN_KEY, '1');
+    } else {
+      localStorage.removeItem(TUTORIAL_SEEN_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+  const shouldStart = tutorialStartOnClose;
+  const shouldResume = tutorialResumeOnClose;
+  tutorialStartOnClose = false;
+  tutorialResumeOnClose = false;
+  if (shouldStart) {
+    startNewGame();
+  } else if (shouldResume && phase === 'paused') {
+    phase = 'playing';
+    if (pauseBtn) pauseBtn.textContent = '⏸';
+  }
+}
+
+document.getElementById('btn-tutorial-close')?.addEventListener('click', closeTutorialModal);
+document.getElementById('btn-tutorial-x')?.addEventListener('click', closeTutorialModal);
+document.getElementById('btn-menu-tutorial')?.addEventListener('click', () => {
+  openTutorialModal({ startOnClose: false, resumeOnClose: false });
+});
+document.getElementById('btn-hud-tutorial')?.addEventListener('click', () => {
+  const wasPlaying = phase === 'playing';
+  if (wasPlaying) phase = 'paused';
+  openTutorialModal({ startOnClose: false, resumeOnClose: wasPlaying });
+});
+
+document.getElementById('btn-start').addEventListener('click', () => {
+  let seen = false;
+  try {
+    seen = localStorage.getItem(TUTORIAL_SEEN_KEY) === '1';
+  } catch {
+    seen = false;
+  }
+  if (mode === 'uber' && !seen) {
+    openTutorialModal({ startOnClose: true, resumeOnClose: false });
+  } else {
+    startNewGame();
+  }
+});
 document.getElementById('btn-restart').addEventListener('click', startNewGame);
+document.getElementById('btn-gameover-menu')?.addEventListener('click', () => {
+  document.getElementById('gameover-overlay').classList.add('hidden');
+  hud.setVisible(false);
+  document.getElementById('menu-overlay').classList.remove('hidden');
+  startBackgroundDemo();
+  refreshMenuLeaderboard();
+});
 
 const saveCamBtn = document.getElementById('btn-save-cam');
 saveCamBtn.addEventListener('click', () => {
@@ -1190,6 +1465,7 @@ muteBtn.addEventListener('click', () => {
 
 const pauseBtn = document.getElementById('btn-pause');
 function togglePause() {
+  if (deliveryManager.shopOpen) return;
   if (phase === 'playing') {
     phase = 'paused';
     pauseBtn.textContent = '▶';
@@ -1219,6 +1495,14 @@ const debugSliderKeys = [
   'enemyCount',
   'enemyBaseHp',
   'enemyHpPerWave',
+  'ironcladSpeed',
+  'ironcladReloadTime',
+  'ironcladHp',
+  'ironcladBallSpeed',
+  'ironcladCannonMin',
+  'ironcladCannonMax',
+  'ironcladPatternSpread',
+  'ironcladFanSpread',
   'shipSpeed',
   'enemySpeed',
   'octopusDelay',
@@ -1245,6 +1529,7 @@ const debugSliderKeys = [
   'damage',
   'chargeSpeed',
   'uberCargoCount',
+  'uberMaxCargo',
   'uberCargoSpacing',
   'uberCargoDrag',
   'uberWaveInterval',
@@ -1283,22 +1568,118 @@ if (curvesTabContainer) {
     container: curvesTabContainer,
     curveDefs: DIFFICULTY_CURVE_DEFS,
     getCurves: () => BASE_SHIP_STATS.difficultyCurves,
+    enemyUnlockDefs: ENEMY_UNLOCK_DEFS,
+    getEnemyUnlocks: () => BASE_SHIP_STATS.enemyUnlockStage,
+    getEnemyIntervals: () => BASE_SHIP_STATS.enemySpawnInterval,
     getActiveStage: () => getDifficultyStage(),
     getStageLabel: () => (mode === 'uber' ? 'DELIVERY' : 'WAVE'),
     onChange: () => applyDifficultyCurvesLive(),
+    onEnemySpawn: (enemyId) => {
+      if (phase !== 'playing' || !player) {
+        hud.showToast('Start a game first to spawn enemies', '#fb923c');
+        return;
+      }
+      const near = player.position;
+      if (enemyId === 'enemyShip') {
+        spawnSingleEnemy(wave, false);
+        hud.showToast('⛵ PIRATE SHIP SPAWNED!', '#facc15');
+      } else if (enemyId === 'ironclad') {
+        spawnSingleEnemy(wave, true);
+        hud.showToast('🛡 IRONCLAD GALLEON SPAWNED!', '#fbbf24');
+      } else if (enemyId === 'smallBombFish') {
+        monsters.spawnBombFish(findSafeSpawnDir(near, 24, 46), false);
+        hud.showToast('💣 SMALL BOMB FISH SPAWNED!', '#fb923c');
+      } else if (enemyId === 'largeBombFish') {
+        monsters.spawnBombFish(findSafeSpawnDir(near, 24, 46), true);
+        hud.showToast('💥 LARGE BOMB FISH SPAWNED!', '#f87171');
+      } else if (enemyId === 'fishSchool') {
+        monsters.spawnFishSchool(findSafeSpawnDir(near, 28, 52), near);
+        hud.showToast('🐟 FISH SCHOOL SPAWNED!', '#38bdf8');
+      } else if (enemyId === 'octopus') {
+        monsters.spawnOctopus(findSafeSpawnDir(near, 26, 48));
+        hud.showToast('🐙 OCTOPUS SPAWNED!', '#c084fc');
+      }
+    },
   });
+}
+
+const curvesFloatPanel = document.getElementById('curves-floating-panel');
+const curvesFloatHeader = document.getElementById('curves-float-header');
+const curvesScaleReadout = document.getElementById('curves-scale-readout');
+let curvesUiScale = 1.0;
+
+function applyCurvesUiScale(next) {
+  curvesUiScale = Math.max(0.75, Math.min(1.6, Number(next.toFixed(2))));
+  if (curvesFloatPanel) {
+    curvesFloatPanel.style.zoom = String(curvesUiScale);
+  }
+  if (curvesScaleReadout) {
+    curvesScaleReadout.textContent = `${Math.round(curvesUiScale * 100)}%`;
+  }
+  curveEditor?.refresh();
+}
+
+document.getElementById('btn-curves-scale-down')?.addEventListener('click', () => {
+  applyCurvesUiScale(curvesUiScale - 0.1);
+});
+document.getElementById('btn-curves-scale-up')?.addEventListener('click', () => {
+  applyCurvesUiScale(curvesUiScale + 0.1);
+});
+document.getElementById('btn-curves-close')?.addEventListener('click', () => {
+  curvesFloatPanel?.classList.add('hidden');
+});
+
+if (curvesFloatPanel && curvesFloatHeader) {
+  let dragWin = false;
+  let winOffX = 0;
+  let winOffY = 0;
+  curvesFloatHeader.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('button')) return;
+    dragWin = true;
+    const rect = curvesFloatPanel.getBoundingClientRect();
+    curvesFloatPanel.style.left = `${rect.left}px`;
+    curvesFloatPanel.style.top = `${rect.top}px`;
+    curvesFloatPanel.style.right = 'auto';
+    winOffX = e.clientX - rect.left;
+    winOffY = e.clientY - rect.top;
+    curvesFloatHeader.setPointerCapture(e.pointerId);
+  });
+  curvesFloatHeader.addEventListener('pointermove', (e) => {
+    if (!dragWin) return;
+    const x = Math.max(8, Math.min(window.innerWidth - 120, e.clientX - winOffX));
+    const y = Math.max(8, Math.min(window.innerHeight - 60, e.clientY - winOffY));
+    curvesFloatPanel.style.left = `${x}px`;
+    curvesFloatPanel.style.top = `${y}px`;
+  });
+  const stopWinDrag = (e) => {
+    if (!dragWin) return;
+    dragWin = false;
+    if (curvesFloatHeader.hasPointerCapture?.(e.pointerId)) {
+      curvesFloatHeader.releasePointerCapture(e.pointerId);
+    }
+  };
+  curvesFloatHeader.addEventListener('pointerup', stopWinDrag);
+  curvesFloatHeader.addEventListener('pointercancel', stopWinDrag);
 }
 
 document.querySelectorAll('.dbg-tab').forEach((tabBtn) => {
   tabBtn.addEventListener('click', () => {
     const target = tabBtn.dataset.tab;
-    document.querySelectorAll('.dbg-tab').forEach((b) => b.classList.toggle('active', b === tabBtn));
+    if (target === 'curves') {
+      curvesFloatPanel?.classList.toggle('hidden');
+      if (!curvesFloatPanel?.classList.contains('hidden')) {
+        curveEditor?.refresh();
+      }
+      return;
+    }
+    document.querySelectorAll('.dbg-tab').forEach((b) => {
+      if (b.dataset.tab !== 'curves') b.classList.toggle('active', b === tabBtn);
+    });
     document.getElementById('dbg-tab-general')?.classList.toggle('hidden', target !== 'general');
     document.getElementById('dbg-tab-ship')?.classList.toggle('hidden', target !== 'ship');
     document.getElementById('dbg-tab-enemies')?.classList.toggle('hidden', target !== 'enemies');
     document.getElementById('dbg-tab-items')?.classList.toggle('hidden', target !== 'items');
-    document.getElementById('dbg-tab-curves')?.classList.toggle('hidden', target !== 'curves');
-    if (target === 'curves') curveEditor?.refresh();
+    document.getElementById('dbg-tab-ironclad')?.classList.toggle('hidden', target !== 'ironclad');
   });
 });
 
@@ -1342,7 +1723,9 @@ function formatDebugVal(key, val) {
     key === 'uberBoostMult' ||
     key === 'uberTimeBufferMult' ||
     key === 'weightRepair' ||
-    key === 'weightWaveBomb'
+    key === 'weightWaveBomb' ||
+    key === 'ironcladPatternSpread' ||
+    key === 'ironcladFanSpread'
   ) {
     return val.toFixed(2);
   }
@@ -1406,6 +1789,8 @@ function syncDebugInputs() {
     const el = document.getElementById(`dbg-${key}`);
     if (el) el.checked = BASE_SHIP_STATS[key] !== false;
   }
+  const shotPatEl = document.getElementById('dbg-ironcladShotPattern');
+  if (shotPatEl) shotPatEl.value = BASE_SHIP_STATS.ironcladShotPattern || 'linear';
   curveEditor?.refresh();
 }
 
@@ -1428,7 +1813,21 @@ for (const key of debugSliderKeys) {
         BASE_SHIP_STATS.enemyBaseHp + (wave - 1) * BASE_SHIP_STATS.enemyHpPerWave
       );
       for (const s of ships) {
-        if (s.alive && s.team === 'yellow') {
+        if (s.alive && s.team === 'yellow' && !s.isIronclad) {
+          const ratio = s.maxHp > 0 ? s.hp / s.maxHp : 1;
+          s.maxHp = targetMaxHp;
+          s.hp = Math.max(1, targetMaxHp * ratio);
+          s._updateHealthBar();
+          s._updateEnergyRing?.();
+        }
+      }
+    } else if (key === 'ironcladHp' && phase === 'playing') {
+      const targetMaxHp = Math.max(
+        10,
+        Math.round(val * getDifficultyCurveValue('enemyHp', getDifficultyStage()))
+      );
+      for (const s of ships) {
+        if (s.alive && s.isIronclad) {
           const ratio = s.maxHp > 0 ? s.hp / s.maxHp : 1;
           s.maxHp = targetMaxHp;
           s.hp = Math.max(1, targetMaxHp * ratio);
@@ -1440,6 +1839,8 @@ for (const key of debugSliderKeys) {
       applyTurtleCountLive();
     } else if (key === 'icebergCount') {
       applyIcebergCountLive();
+    } else if (key === 'uberMaxCargo' && phase === 'playing' && mode === 'uber' && deliveryManager.active) {
+      deliveryManager.requiredQuota = Math.max(1, deliveryManager.getMaxCargo() - 4);
     } else if (key === 'cannonScale') {
       for (const s of ships) {
         if (s.alive) s._rebuildCannons();
@@ -1464,6 +1865,16 @@ document.getElementById('dbg-godMode')?.addEventListener('change', (e) => {
 
 document.getElementById('dbg-debugBlastGrid')?.addEventListener('change', (e) => {
   BASE_SHIP_STATS.debugBlastGrid = e.target.checked;
+});
+
+document.getElementById('dbg-ironcladShotPattern')?.addEventListener('change', (e) => {
+  BASE_SHIP_STATS.ironcladShotPattern = e.target.value;
+});
+
+document.getElementById('btn-spawn-ironclad')?.addEventListener('click', () => {
+  if (phase !== 'playing') return;
+  spawnSingleEnemy(wave, true);
+  hud.showToast('🛡 IRONCLAD GALLEON SPAWNED!', '#fbbf24');
 });
 
 function applyEnemyToggleLive(key, enabled) {
@@ -1523,8 +1934,16 @@ document.getElementById('dbg-save')?.addEventListener('click', () => {
 document.getElementById('dbg-heal')?.addEventListener('click', () => {
   if (player && player.alive) {
     player.hp = player.maxHp;
+    player.boostGauge = 1.0;
     player._updateEnergyRing?.();
-    hud.showToast('✚ HULL RESTORED', '#8edbd6');
+    if (mode === 'uber' && deliveryManager.active) {
+      deliveryManager.orderTimeLeft = deliveryManager.orderTimeLimit;
+      deliveryManager.timeUpTriggered = false;
+      hud.pulseMetric('time');
+      hud.showToast('✚ HULL, BOOST & TIME RESTORED', '#8edbd6');
+    } else {
+      hud.showToast('✚ HULL & BOOST RESTORED', '#8edbd6');
+    }
   }
 });
 
@@ -1621,59 +2040,72 @@ function animate(now) {
       phase === 'playing' && player && !board ? camUp : new THREE.Vector3(0, 1, 0)
     );
 
-    if (phase === 'playing') {
-      updatePlayerControls(dt);
-    }
-
-    coverManager.update(dt, elapsed, combat, findSafeSpawnDir, player ? player.position : null);
-
-    for (const ship of ships) {
-      if (!ship.isPlayer) {
-        updateShipAI(ship, dt, ships, itemManager.items, combat, coverManager);
+    if (phase === 'playing' && deliveryManager.shopOpen) {
+      deliveryManager.updatePausedEffects(dt, elapsed, player);
+    } else {
+      if (phase === 'playing') {
+        if (tutorialRecorder?.active) {
+          tutorialRecorder.update(dt);
+        } else {
+          updatePlayerControls(dt);
+        }
       }
-      ship.update(dt, elapsed, ships);
-    }
 
-    coverManager.resolveShipCollisions(ships, dt);
+      coverManager.update(dt, elapsed, combat, findSafeSpawnDir, player ? player.position : null);
 
-    for (let i = ships.length - 1; i >= 0; i--) {
-      if (ships[i].sinking && ships[i].sinkTimer > 3.2) {
-        ships[i].dispose();
-        ships.splice(i, 1);
+      for (const ship of ships) {
+        if (!ship.isPlayer) {
+          updateShipAI(ship, dt, ships, itemManager.items, combat, coverManager);
+        }
+        ship.update(dt, elapsed, ships);
       }
-    }
 
-    combat.update(dt, ships, monsters);
-    monsters.update(
-      dt,
-      elapsed,
-      player,
-      ships,
-      combat,
-      findSafeSpawnDir,
-      phase === 'playing',
-      getUberSpawnScale()
-    );
-    itemManager.update(dt, elapsed, ships);
-    deliveryManager.update(dt, elapsed, player, ships, findSafeSpawnDir, phase === 'playing');
+      coverManager.resolveShipCollisions(ships, dt);
 
-    if (phase === 'playing') {
-      if (mode !== 'uber') {
-        const anyWaveEnemyEnabled =
-          BASE_SHIP_STATS.enableEnemyShips || BASE_SHIP_STATS.enableOctopus;
-        const enemiesLeft =
-          ships.filter((s) => s.alive && s.team === 'yellow').length +
-          monsters.octopuses.filter((o) => o.alive).length;
-        if (anyWaveEnemyEnabled && enemiesLeft === 0) {
-          waveBannerTimer += dt;
-          if (waveBannerTimer > 1.8) {
-            waveBannerTimer = 0;
-            wave += 1;
-            spawnWave(wave);
-            hud.showToast(`WAVE ${wave} — REINFORCEMENTS INBOUND!`, '#facc15');
+      for (let i = ships.length - 1; i >= 0; i--) {
+        if (ships[i].sinking && ships[i].sinkTimer > 3.2) {
+          ships[i].dispose();
+          ships.splice(i, 1);
+        }
+      }
+
+      combat.update(dt, ships, monsters);
+      monsters.update(
+        dt,
+        elapsed,
+        player,
+        ships,
+        combat,
+        findSafeSpawnDir,
+        phase === 'playing',
+        getUberSpawnScale(),
+        getDifficultyCurveValue('spawnTiming', getDifficultyStage()),
+        getDifficultyStage()
+      );
+      itemManager.update(dt, elapsed, ships);
+      deliveryManager.update(dt, elapsed, player, ships, findSafeSpawnDir, phase === 'playing', camera);
+
+      if (phase === 'playing') {
+        if (mode !== 'uber') {
+          const anyWaveEnemyEnabled =
+            BASE_SHIP_STATS.enableEnemyShips || BASE_SHIP_STATS.enableOctopus;
+          const enemiesLeft =
+            ships.filter((s) => s.alive && s.team === 'yellow').length +
+            monsters.octopuses.filter((o) => o.alive).length;
+          if (anyWaveEnemyEnabled && enemiesLeft === 0) {
+            waveBannerTimer += dt;
+            if (waveBannerTimer > 1.8) {
+              waveBannerTimer = 0;
+              wave += 1;
+              spawnWave(wave);
+              hud.showToast(`WAVE ${wave} — REINFORCEMENTS INBOUND!`, '#facc15');
+            }
           }
         }
       }
+    }
+
+    if (phase === 'playing') {
       // Pass current screen-up compass north into minimap
       const radarNorth = camRefFwd.clone().applyAxisAngle(camUp, cameraYaw);
       const hudCharge = {
@@ -1812,11 +2244,44 @@ function animate(now) {
     camera.lookAt(_lookTarget);
   }
   if (board || phase !== 'menu') _focusPoint.copy(_lookTarget);
-  updateAimDebugVisual();
 
   // Keep the lens focused on whatever the camera is framing (miniature depth of field)
   post.render(scene, camera, camera.position.distanceTo(_focusPoint), elapsed);
+  tutorialRecorder?.captureFrame(renderer.domElement);
 }
 
-startBackgroundDemo();
+let tutorialRecorder = null;
+const urlParams = new URLSearchParams(window.location.search);
+if (urlParams.get('recordTutorial') === '1') {
+  mode = 'uber';
+  import('./tutorialRecorder.js').then(({ TutorialVideoRecorder }) => {
+    startNewGame();
+    tutorialRecorder = new TutorialVideoRecorder({
+      scene,
+      ships,
+      combat,
+      monsters,
+      deliveryManager,
+      getPlayer: () => player,
+      setCameraZoom: (z) => {
+        cameraZoom = z;
+      },
+      setGodMode: (v) => {
+        BASE_SHIP_STATS.godMode = v;
+      },
+      clearNonPlayerThreats: () => {
+        for (let i = ships.length - 1; i >= 0; i--) {
+          if (!ships[i].isPlayer) {
+            ships[i].dispose();
+            ships.splice(i, 1);
+          }
+        }
+        monsters.clear();
+      },
+    });
+    tutorialRecorder.start();
+  });
+} else {
+  startBackgroundDemo();
+}
 requestAnimationFrame(animate);

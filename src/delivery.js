@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BASE_SHIP_STATS, ISLANDS } from './config.js';
+import { BASE_SHIP_STATS, ISLANDS, getDifficultyCurveValue } from './config.js';
 import {
   getBoardHalfSize,
   getPlanetRadius,
@@ -88,8 +88,55 @@ function buildCargoCrateMesh(isVip = false) {
   ring.scale.setScalar(2.15);
   g.add(ring);
 
+  // Floating bonus badge above carried cargo (hidden until towed as extra or VIP)
+  const bc = document.createElement('canvas');
+  bc.width = 160;
+  bc.height = 64;
+  const bctx = bc.getContext('2d');
+  const bonusTex = new THREE.CanvasTexture(bc);
+  const bonusMat = new THREE.SpriteMaterial({
+    map: bonusTex,
+    transparent: true,
+    depthTest: false,
+    toneMapped: false,
+  });
+  const bonusSprite = new THREE.Sprite(bonusMat);
+  bonusSprite.position.set(0, 4.75, 0);
+  bonusSprite.scale.set(3.8, 1.52, 1);
+  bonusSprite.visible = false;
+  g.add(bonusSprite);
+
+  let lastBonusKey = '';
+  const setBonusLabel = (text, color = '#fde047') => {
+    if (!text) {
+      if (bonusSprite.visible) bonusSprite.visible = false;
+      lastBonusKey = '';
+      return;
+    }
+    const key = `${text}|${color}`;
+    bonusSprite.visible = true;
+    if (key === lastBonusKey) return;
+    lastBonusKey = key;
+
+    bctx.clearRect(0, 0, bc.width, bc.height);
+    bctx.fillStyle = 'rgba(10, 22, 26, 0.88)';
+    bctx.strokeStyle = color;
+    bctx.lineWidth = 4;
+    bctx.beginPath();
+    bctx.roundRect(6, 6, bc.width - 12, bc.height - 12, 16);
+    bctx.fill();
+    bctx.stroke();
+
+    bctx.font = 'bold 30px Consolas, monospace';
+    bctx.textAlign = 'center';
+    bctx.textBaseline = 'middle';
+    bctx.fillStyle = color;
+    bctx.fillText(text, bc.width / 2, bc.height / 2 + 1);
+    bonusTex.needsUpdate = true;
+  };
+
   g.scale.setScalar(1.5);
-  return { group: g, flag, flagMat, ring, ringMat };
+  return { group: g, flag, flagMat, ring, ringMat, bonusSprite, setBonusLabel };
 }
 
 function buildSpeedBoostMesh() {
@@ -383,15 +430,19 @@ function buildHarborZoneMesh(radius) {
 }
 
 export class DeliveryManager {
-  constructor(scene, onToast, onHardWave, onTimeUp = null, onUiPulse = null) {
+  constructor(scene, onToast, onHardWave, onTimeUp = null, onUiPulse = null, onStatPulse = null) {
     this.scene = scene;
     this.onToast = onToast;
     this.onHardWave = onHardWave;
     this.onTimeUp = onTimeUp;
     this.onUiPulse = onUiPulse;
+    this.onStatPulse = onStatPulse;
 
     this.active = false;
     this.score = 0;
+    this.cash = 0;
+    this.shopOpen = false;
+    this.permLevels = this._createDefaultPermLevels();
     this.deliveredTotal = 0;
     this.bestCombo = 0;
     this.turn = 1;
@@ -401,6 +452,7 @@ export class DeliveryManager {
     this.orderTimeLeft = 45;
     this.timeUpTriggered = false;
     this.shortWarnCooldown = 0;
+    this.fullWarnCooldown = 0;
     this.waveTimer = 45;
 
     this.harborUp = new THREE.Vector3(0, 1, 0);
@@ -410,7 +462,9 @@ export class DeliveryManager {
 
     this.freeCrates = [];
     this.train = [];
+    this.overflowCrates = [];
     this.deliveringCrates = [];
+    this.cashingUpgrades = [];
     this.floatingTexts = [];
     this.boostPickups = [];
     this.timePickups = [];
@@ -559,17 +613,43 @@ export class DeliveryManager {
     }
   }
 
+  _createDefaultPermLevels() {
+    return {
+      shipSpeed: 1,
+      fireRate: 1,
+      ballSpeed: 1,
+      cannonCount: Math.max(1, Math.round(BASE_SHIP_STATS.cannonCount || 2)),
+      blastRadius: 1,
+      cannonRange: 1,
+      damage: 1,
+      maxHp: 1,
+      splashShield: 1,
+      maxCargo: 1,
+    };
+  }
+
+  getMaxCargo() {
+    const base = Math.max(5, Math.round(BASE_SHIP_STATS.uberMaxCargo || 7));
+    const bonus = Math.max(0, (this.permLevels?.maxCargo || 1) - 1);
+    return base + bonus;
+  }
+
   start(findSafeSpawnDir, playerPos) {
     this.clear();
     this.active = true;
     this.score = 0;
+    this.cash = 0;
+    this.shopOpen = false;
+    this.permLevels = this._createDefaultPermLevels();
     this.deliveredTotal = 0;
     this.bestCombo = 0;
     this.turn = 1;
-    this.requiredQuota = 3;
+    this.requiredQuota = Math.max(1, this.getMaxCargo() - 4);
     this.requiredVipQuota = 0;
     this.shortWarnCooldown = 0;
-    this.waveTimer = Math.max(10, BASE_SHIP_STATS.uberWaveInterval || 45);
+    this.fullWarnCooldown = 0;
+    const timingMult = getDifficultyCurveValue('spawnTiming', this.turn);
+    this.waveTimer = Math.max(8, (BASE_SHIP_STATS.uberWaveInterval || 45) * timingMult);
     this.cargoSpawnTimer = 0;
     this.boostSpawnTimer = 0;
 
@@ -589,7 +669,7 @@ export class DeliveryManager {
     this._resetOrderTimer(null, playerPos);
   }
 
-  _computeOrderTimeLimit(player = null, startPosOverride = null) {
+  _computeOrderTimeLimit(player = null, startPosOverride = null, speedLvlOverride = null) {
     const startPos = startPosOverride || (player ? player.position : this.harborPos);
     const needed = Math.max(1, this.requiredQuota);
     const remaining = this.freeCrates.filter((c) => !c.isVip).map((c) => c.position);
@@ -618,7 +698,12 @@ export class DeliveryManager {
     }
     routeDist += worldSurfaceDistance(cur, this.harborPos);
 
-    const speedLvl = player && player.levels ? player.levels.shipSpeed || 1 : 1;
+    const speedLvl =
+      speedLvlOverride != null
+        ? speedLvlOverride
+        : player && player.levels
+          ? player.levels.shipSpeed || 1
+          : 1;
     const shipSpeed = Math.max(1.0, (BASE_SHIP_STATS.shipSpeed || 7.2) * (1 + (speedLvl - 1) * 0.14));
     const travelSec = routeDist / shipSpeed;
 
@@ -628,8 +713,8 @@ export class DeliveryManager {
     return Math.max(10, Math.ceil(travelSec * mult + this.requiredVipQuota * vipSec + flat));
   }
 
-  _resetOrderTimer(player = null, startPosOverride = null) {
-    this.orderTimeLimit = this._computeOrderTimeLimit(player, startPosOverride);
+  _resetOrderTimer(player = null, startPosOverride = null, speedLvlOverride = null) {
+    this.orderTimeLimit = this._computeOrderTimeLimit(player, startPosOverride, speedLvlOverride);
     this.orderTimeLeft = this.orderTimeLimit;
     this.timeUpTriggered = false;
   }
@@ -659,6 +744,7 @@ export class DeliveryManager {
 
     for (const c of this.freeCrates) this.scene.remove(c.visual.group);
     for (const c of this.train) this.scene.remove(c.visual.group);
+    for (const oc of this.overflowCrates) this.scene.remove(oc.crate.visual.group);
     for (const dc of this.deliveringCrates) this.scene.remove(dc.crate.visual.group);
     for (const ft of this.floatingTexts) {
       this.scene.remove(ft.sprite);
@@ -677,7 +763,9 @@ export class DeliveryManager {
     }
     this.freeCrates = [];
     this.train = [];
+    this.overflowCrates = [];
     this.deliveringCrates = [];
+    this.cashingUpgrades = [];
     this.floatingTexts = [];
     this.boostPickups = [];
     this.timePickups = [];
@@ -692,29 +780,37 @@ export class DeliveryManager {
   }
 
   _rollNextOrder(turn) {
-    if (turn <= 1) return { quota: 3, vipQuota: 0 };
-    const pool = turn <= 3 ? [3, 5] : turn <= 5 ? [5, 7] : [5, 7, 7, 9, 9];
-    const quota = pool[Math.floor(Math.random() * pool.length)];
+    const quota = Math.max(1, this.getMaxCargo() - 4);
+    if (turn <= 1) return { quota, vipQuota: 0 };
 
     let vipQuota = 0;
     const maxEnemies = Math.max(0, Math.round(BASE_SHIP_STATS.enemyCount || 0));
     if (BASE_SHIP_STATS.enableEnemyShips && maxEnemies > 0 && Math.random() < 0.55) {
-      vipQuota = turn >= 5 && quota >= 7 && Math.random() < 0.45 ? 2 : 1;
-      vipQuota = Math.min(vipQuota, maxEnemies);
+      vipQuota = turn >= 5 && quota >= 6 && Math.random() < 0.45 ? 2 : 1;
+      vipQuota = Math.min(vipQuota, maxEnemies, quota);
     }
     return { quota, vipQuota };
   }
 
   getBasePoints(quota = this.requiredQuota) {
-    const table = { 3: 10, 5: 30, 7: 60, 9: 100 };
-    return table[quota] ?? 10;
+    const table = { 1: 5, 2: 10, 3: 15, 4: 26, 5: 40, 6: 60, 7: 85, 8: 115, 9: 150 };
+    if (table[quota] != null) return table[quota];
+    return quota > 9 ? 150 + (quota - 9) * 40 : Math.max(5, quota * 5);
   }
 
-  getExtraBonusPct(extra) {
-    if (extra <= 0) return 0;
-    const table = [0, 0.1, 0.15, 0.25, 0.35];
-    if (extra <= 4) return table[extra];
-    return 0.35 + 0.15 * (extra - 4);
+  getExtraCargoMultiplier(extraIndex) {
+    if (extraIndex <= 1) return 1.5;
+    if (extraIndex === 2) return 1.75;
+    return 2.0;
+  }
+
+  getExtraCompoundedTotal(base, extra) {
+    let total = base;
+    for (let k = 1; k <= extra; k++) {
+      const add = Math.floor(total * this.getExtraCargoMultiplier(k));
+      total += add;
+    }
+    return total;
   }
 
   getTowedVipCount() {
@@ -730,18 +826,26 @@ export class DeliveryManager {
   calculatePayout(carriedCount = this.train.length, vipCount = this.getTowedVipCount()) {
     if (!this.isOrderReady(carriedCount, vipCount)) return 0;
     const base = this.getBasePoints(this.requiredQuota);
-    const extraPct = this.getExtraBonusPct(carriedCount - this.requiredQuota);
+    const extra = Math.max(0, carriedCount - this.requiredQuota);
+    const totalWithExtra = this.getExtraCompoundedTotal(base, extra);
     const vipBonus = BASE_SHIP_STATS.uberVipBonus ?? 0.3;
-    return Math.round(base * (1 + extraPct + vipCount * vipBonus));
+    const vipMult = 1 + vipCount * vipBonus;
+    return Math.round(totalWithExtra * vipMult);
   }
 
   flushPendingScore() {
-    if (!this.active || this.deliveringCrates.length === 0) return;
+    if (!this.active) return;
     for (const dc of this.deliveringCrates) {
       this.score += dc.pts;
+      this.cash += dc.pts;
       this.scene.remove(dc.crate.visual.group);
     }
     this.deliveringCrates = [];
+    for (const cu of this.cashingUpgrades) {
+      this.score += cu.pts;
+      this.cash += cu.cash;
+    }
+    this.cashingUpgrades = [];
   }
 
   _spawnFloatingPoint(pos, pts, isVip = false) {
@@ -789,6 +893,53 @@ export class DeliveryManager {
       up,
       age: 0,
       maxAge: 1.15,
+    });
+  }
+
+  _spawnFloatingLabel(pos, text, color = '#facc15') {
+    const c = document.createElement('canvas');
+    c.width = 300;
+    c.height = 96;
+    const ctx = c.getContext('2d');
+    ctx.clearRect(0, 0, c.width, c.height);
+
+    ctx.font = 'bold 44px Consolas, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = 10;
+    ctx.strokeStyle = 'rgba(6, 24, 34, 0.94)';
+    ctx.strokeText(text, c.width / 2, c.height / 2);
+    ctx.fillStyle = color;
+    ctx.fillText(text, c.width / 2, c.height / 2);
+
+    const tex = new THREE.CanvasTexture(c);
+    const mat = new THREE.SpriteMaterial({
+      map: tex,
+      transparent: true,
+      depthTest: false,
+      toneMapped: false,
+    });
+    const sprite = new THREE.Sprite(mat);
+    const up = isBoardMode() ? UP_Y.clone() : pos.clone().normalize();
+    const t1 = arbitraryTangent(up);
+    const t2 = new THREE.Vector3().crossVectors(up, t1).normalize();
+    const basePos = pos
+      .clone()
+      .addScaledVector(up, 5.2)
+      .addScaledVector(t1, (Math.random() - 0.5) * 4.2)
+      .addScaledVector(t2, (Math.random() - 0.5) * 4.2);
+    sprite.position.copy(basePos);
+    sprite.scale.set(13.5, 4.4, 1);
+    this.scene.add(sprite);
+
+    this.floatingTexts.push({
+      sprite,
+      tex,
+      mat,
+      basePos,
+      up,
+      age: 0,
+      maxAge: 1.25,
     });
   }
 
@@ -847,6 +998,33 @@ export class DeliveryManager {
     this.timePickups.push(item);
   }
 
+  /**
+   * Disconnects the last regular (non-VIP) crate from the train so a VIP crate can take its slot.
+   * Returns true if a regular crate was released, false if the train has no regular crates.
+   */
+  _releaseLastRegularCrate() {
+    let regIdx = -1;
+    for (let j = this.train.length - 1; j >= 0; j--) {
+      if (!this.train[j].isVip) {
+        regIdx = j;
+        break;
+      }
+    }
+    if (regIdx === -1) return false;
+    const dropped = this.train.splice(regIdx, 1)[0];
+    dropped.visual.ringMat.color.setHex(0xfde047);
+    dropped.visual.flagMat.color.setHex(0xfacc15);
+    dropped.visual.setBonusLabel?.('');
+    dropped.rejectCooldown = 2.6;
+    dropped.sinkTimer = 0;
+    dropped.sinkMaxTime = 0;
+    dropped.scatterSpeed = 0;
+    dropped.scatterDir = null;
+    this.freeCrates.push(dropped);
+    this._spawnBurstParticles(dropped.position, 0xfde047, 8);
+    return true;
+  }
+
   onEnemySunk(sunkShip, byPlayer = false) {
     if (!this.active || !sunkShip) return;
     if (byPlayer) {
@@ -860,13 +1038,22 @@ export class DeliveryManager {
       tow.ropeGeo.dispose();
       tow.ropeMat.dispose();
 
+      let vipAttached = false;
+      let swappedOut = false;
       if (byPlayer) {
-        tow.crate.visual.ringMat.color.setHex(0xfbbf24);
-        tow.crate.visual.flagMat.color.setHex(0xfbbf24);
-        this.train.push(tow.crate);
-        this.onUiPulse?.('cargo');
-        this._spawnBurstParticles(tow.crate.position, 0xfef08a, 12);
-      } else {
+        if (this.train.length >= this.getMaxCargo()) {
+          swappedOut = this._releaseLastRegularCrate();
+        }
+        if (this.train.length < this.getMaxCargo()) {
+          tow.crate.visual.ringMat.color.setHex(0xfbbf24);
+          tow.crate.visual.flagMat.color.setHex(0xfbbf24);
+          this.train.push(tow.crate);
+          this.onUiPulse?.('cargo');
+          this._spawnBurstParticles(tow.crate.position, 0xfef08a, 12);
+          vipAttached = true;
+        }
+      }
+      if (!vipAttached) {
         const vipFreeCount = this.freeCrates.filter((c) => c.isVip).length;
         if (vipFreeCount < 8) {
           this.freeCrates.push(tow.crate);
@@ -875,9 +1062,18 @@ export class DeliveryManager {
           this.scene.remove(tow.crate.visual.group);
         }
       }
-    }
-    if (byPlayer) {
-      this.onToast?.('🏴‍☠️ ENEMY SUNK! +5 PTS · ★ VIP CARGO ATTACHED!', '#fde047');
+      if (byPlayer) {
+        this.onToast?.(
+          swappedOut
+            ? '🏴‍☠️ ENEMY SUNK! +5 PTS · ★ VIP SWAPPED IN (1 REGULAR RELEASED)!'
+            : vipAttached
+              ? '🏴‍☠️ ENEMY SUNK! +5 PTS · ★ VIP CARGO ATTACHED!'
+              : `🏴‍☠️ ENEMY SUNK! +5 PTS · CARGO FULL (${this.train.length}/${this.getMaxCargo()}) — ★ VIP DROPPED!`,
+          '#fde047'
+        );
+      }
+    } else if (byPlayer) {
+      this.onToast?.('🏴‍☠️ ENEMY SUNK! +5 PTS', '#fde047');
     }
   }
 
@@ -903,7 +1099,7 @@ export class DeliveryManager {
     rescaleList(Array.from(this.enemyTows.values(), (t) => t.crate), true);
   }
 
-  _spawnFreeCargo(findSafeSpawnDir, playerPos) {
+  _spawnFreeCargo(findSafeSpawnDir, playerPos, isVip = false) {
     const board = isBoardMode();
     const maxDist = board ? getBoardHalfSize() * 1.45 : Math.max(70, getPlanetRadius() * 2.2);
     for (let attempt = 0; attempt < 24; attempt++) {
@@ -920,14 +1116,14 @@ export class DeliveryManager {
       }
       if (tooClose) continue;
 
-      const visual = buildCargoCrateMesh();
+      const visual = buildCargoCrateMesh(isVip);
       const crate = {
         up,
         position: pos,
         forward: fwd,
         radius: 1.5,
         phase: Math.random() * Math.PI * 2,
-        isVip: false,
+        isVip: Boolean(isVip),
         visual,
       };
       this._syncSurfaceItem(crate, 0, true);
@@ -1014,19 +1210,62 @@ export class DeliveryManager {
 
     if (hitIdx === -1) return 0;
 
-    const lost = this.train.splice(hitIdx);
-    for (const c of lost) {
-      this._spawnBurstParticles(c.position, 0xd97706, 10);
-      this._spawnBurstParticles(c.position, 0xe0f2fe, 6);
-      this.scene.remove(c.visual.group);
+    return this._breakTrainAt(hitIdx, impactPos);
+  }
+
+  /**
+   * Destroy ONLY crate `hitIdx`, and scatter all crates behind it with a sinking countdown timer.
+   */
+  _breakTrainAt(hitIdx, impactPos) {
+    if (hitIdx < 0 || hitIdx >= this.train.length) return 0;
+    const severed = this.train.splice(hitIdx);
+    const destroyed = severed.shift();
+
+    // 1. Destroy only the struck crate
+    if (destroyed) {
+      this._spawnBurstParticles(destroyed.position, 0xd97706, 12);
+      this._spawnBurstParticles(destroyed.position, 0xe0f2fe, 8);
+      this.scene.remove(destroyed.visual.group);
     }
 
+    // 2. Scatter all crates behind it into the sea with a rescue timer before they sink
+    const SCATTER_TIME = 14.0;
+    for (let k = 0; k < severed.length; k++) {
+      const c = severed[k];
+      const up = isBoardMode() ? UP_Y.clone() : c.up.clone().normalize();
+      let dir = impactPos
+        ? worldTangentDirection(impactPos, up, c.position, new THREE.Vector3())
+        : null;
+      if (!dir || dir.lengthSq() < 1e-4) dir = arbitraryTangent(up);
+      // Fan scattered crates out in varied directions
+      const spreadAngle = (k % 2 === 0 ? 1 : -1) * (0.45 + Math.random() * 0.75) + (Math.random() - 0.5) * 0.4;
+      rotateAroundUp(dir, up, spreadAngle);
+
+      c.scatterDir = dir.normalize();
+      c.scatterSpeed = 18.5 + Math.random() * 9.5;
+      c.sinkTimer = SCATTER_TIME;
+      c.sinkMaxTime = SCATTER_TIME;
+      c.sinking = false;
+      c.sinkAnim = 0;
+      c.rejectCooldown = 0.65;
+      c.visual.ringMat.color.setHex(0xfb923c);
+      c.visual.flagMat.color.setHex(c.isVip ? 0xf43f5e : 0xfb923c);
+      c.visual.setBonusLabel?.(`${Math.ceil(SCATTER_TIME)}s`, '#fde047');
+      this.freeCrates.push(c);
+      this._spawnBurstParticles(c.position, 0xe0f2fe, 6);
+    }
+
+    this.onUiPulse?.('cargo');
     sound.playHit();
-    this.onToast?.(
-      `💥 ${lost.length} CARGO CRATE${lost.length > 1 ? 'S' : ''} LOST AT SEA!`,
-      '#f87171'
-    );
-    return lost.length;
+    if (severed.length > 0) {
+      this.onToast?.(
+        `💥 1 CARGO DESTROYED · ${severed.length} SCATTERED (${SCATTER_TIME}s TO RESCUE)!`,
+        '#fb923c'
+      );
+    } else {
+      this.onToast?.('💥 CARGO CRATE DESTROYED!', '#f87171');
+    }
+    return 1;
   }
 
   _isProtectedBySplash(blastPos, targetPos, playerShip) {
@@ -1064,7 +1303,7 @@ export class DeliveryManager {
     return false;
   }
 
-  update(dt, time, player, ships, findSafeSpawnDir, isPlaying) {
+  update(dt, time, player, ships, findSafeSpawnDir, isPlaying, camera = null) {
     if (!this.active) return;
 
     // 1. Update splash/celebration particles
@@ -1089,59 +1328,7 @@ export class DeliveryManager {
     // 1b. Animate crates flying into Harbor & awarding per-cargo points
     const board = isBoardMode();
     const R = getPlanetRadius();
-    for (let i = this.deliveringCrates.length - 1; i >= 0; i--) {
-      const dc = this.deliveringCrates[i];
-      if (dc.delay > 0) {
-        dc.delay -= dt;
-        const bob = Math.sin(time * 4.5 + dc.crate.phase) * 0.18;
-        this._syncSurfaceItem(dc.crate, bob, true);
-        continue;
-      }
-      dc.age += dt;
-      const t = Math.min(1, dc.age / dc.duration);
-      const ease = 1 - Math.pow(1 - t, 2.2);
-      const arcH = Math.sin(t * Math.PI) * 4.8;
-      if (board) {
-        const x = dc.startPos.x + (this.harborPos.x - dc.startPos.x) * ease;
-        const z = dc.startPos.z + (this.harborPos.z - dc.startPos.z) * ease;
-        dc.crate.visual.group.position.set(x, arcH, z);
-        dc.crate.visual.group.rotation.y += dt * 7.5;
-      } else {
-        _tmpVec.copy(dc.crate.up).lerp(this.harborUp, ease).normalize();
-        dc.crate.visual.group.position.copy(_tmpVec).multiplyScalar(R + arcH);
-        dc.crate.visual.group.quaternion.setFromUnitVectors(UP_Y, _tmpVec);
-        dc.crate.visual.group.rotateY(dc.age * 7.5);
-      }
-      dc.crate.visual.group.scale.setScalar(1.5 * (1.0 - t * 0.35));
-
-      if (t >= 1) {
-        this.scene.remove(dc.crate.visual.group);
-        this.deliveringCrates.splice(i, 1);
-        this.score += dc.pts;
-        this.onUiPulse?.('points');
-        this._spawnBurstParticles(this.harborPos, dc.crate.isVip ? 0xfde047 : 0x4ade80, 9);
-        this._spawnFloatingPoint(this.harborPos, dc.pts, dc.crate.isVip);
-        sound.playPickup();
-      }
-    }
-
-    // 1c. Animate rising per-cargo point popups
-    for (let i = this.floatingTexts.length - 1; i >= 0; i--) {
-      const ft = this.floatingTexts[i];
-      ft.age += dt;
-      if (ft.age >= ft.maxAge) {
-        this.scene.remove(ft.sprite);
-        ft.tex.dispose();
-        ft.mat.dispose();
-        this.floatingTexts.splice(i, 1);
-      } else {
-        const t = ft.age / ft.maxAge;
-        ft.sprite.position.copy(ft.basePos).addScaledVector(ft.up, t * 7.5);
-        const pop = t < 0.15 ? 0.65 + (t / 0.15) * 0.5 : 1.15 - (t - 0.15) * 0.15;
-        ft.sprite.scale.set(11.5 * pop, 4.6 * pop, 1);
-        ft.mat.opacity = t > 0.65 ? Math.max(0, 1 - (t - 0.65) / 0.35) : 1;
-      }
-    }
+    this._updateDeliveringEffects(dt, time, player);
 
     // 2. Animate Fixed Harbor Delivery Zone (Orange when unmet, Glowing Green when met)
     if (this.harborVisual) {
@@ -1196,6 +1383,11 @@ export class DeliveryManager {
       hv.sign.sprite.position.y = (ready ? 12.8 : 11.8) + Math.sin(time * 3.4) * 0.65;
       const signScale = ready ? 1.06 + pulse * 0.1 : 1.0;
       hv.sign.sprite.scale.set(31.8 * signScale, 10.2 * signScale, 1);
+      if (!board && camera) {
+        hv.sign.sprite.visible = this.harborPos.dot(camera.position) > R * R * 0.995;
+      } else {
+        hv.sign.sprite.visible = true;
+      }
 
       for (let i = 0; i < hv.buoys.length; i++) {
         hv.buoys[i].position.y = Math.sin(time * 2.8 + i * 1.4) * 0.25;
@@ -1215,7 +1407,8 @@ export class DeliveryManager {
     }
 
     // 3. Hard wave countdown timer
-    const interval = Math.max(10, BASE_SHIP_STATS.uberWaveInterval || 45);
+    const timingMult = getDifficultyCurveValue('spawnTiming', this.turn);
+    const interval = Math.max(8, (BASE_SHIP_STATS.uberWaveInterval || 45) * timingMult);
     if (this.waveTimer > interval) this.waveTimer = interval;
     this.waveTimer -= dt;
     if (this.waveTimer <= 0) {
@@ -1309,18 +1502,109 @@ export class DeliveryManager {
       }
     }
 
-    // 5. Animate free cargo crates & check player pickup
+    // 4c. Guarantee required VIP quota is always achievable (e.g. if a VIP crate was destroyed/sunk with no enemies left)
+    if (this.requiredVipQuota > 0) {
+      const freeVipCount = this.freeCrates.filter((c) => c.isVip && !c.sinking).length;
+      const totalAvailVip = this.getTowedVipCount() + freeVipCount + this.enemyTows.size;
+      if (totalAvailVip < this.requiredVipQuota) {
+        this._spawnFreeCargo(findSafeSpawnDir, player ? player.position : null, true);
+      }
+    }
+
+    if (this.fullWarnCooldown > 0) {
+      this.fullWarnCooldown = Math.max(0, this.fullWarnCooldown - dt);
+    }
+
+    // 5. Animate free cargo crates (including scattered crates with rescue timer) & check player pickup
     for (let i = this.freeCrates.length - 1; i >= 0; i--) {
       const c = this.freeCrates[i];
-      const bob = Math.sin(time * 2.6 + c.phase) * 0.2;
+
+      // Sinking animation after rescue timer expires
+      if (c.sinking) {
+        c.sinkAnim += dt;
+        const t = Math.min(1, c.sinkAnim / 0.85);
+        this._syncSurfaceItem(c, -t * 3.2, true);
+        c.visual.group.scale.setScalar(1.5 * Math.max(0.05, 1 - t * 0.85));
+        c.visual.group.rotation.z += dt * 2.2;
+        if (t >= 1) {
+          this.scene.remove(c.visual.group);
+          this.freeCrates.splice(i, 1);
+        }
+        continue;
+      }
+
+      if (c.rejectCooldown > 0) {
+        c.rejectCooldown = Math.max(0, c.rejectCooldown - dt);
+      }
+
+      // Outward scatter impulse that smoothly damps on the ocean surface
+      if (c.scatterSpeed > 0.15 && c.scatterDir) {
+        const step = c.scatterSpeed * dt;
+        if (board) {
+          const bound = getBoardHalfSize() - 5.0;
+          c.position.x = Math.max(-bound, Math.min(bound, c.position.x + c.scatterDir.x * step));
+          c.position.z = Math.max(-bound, Math.min(bound, c.position.z + c.scatterDir.z * step));
+        } else {
+          c.up.addScaledVector(c.scatterDir, step / R).normalize();
+          c.position.copy(c.up).multiplyScalar(R);
+        }
+        c.scatterSpeed *= Math.exp(-2.2 * dt);
+      }
+
+      // Rescue countdown timer for scattered crates
+      if (c.sinkTimer > 0) {
+        c.sinkTimer -= dt;
+        const secs = Math.max(0, Math.ceil(c.sinkTimer));
+        const urgent = c.sinkTimer <= 4.0;
+        const blink = urgent && Math.sin(time * 22) > 0;
+        c.visual.ringMat.color.setHex(blink ? 0xef4444 : urgent ? 0xfb923c : 0xfde047);
+        c.visual.setBonusLabel?.(
+          c.isVip ? `★ ${secs}s` : `${secs}s`,
+          urgent ? '#f87171' : '#fde047'
+        );
+        if (c.sinkTimer <= 0) {
+          c.sinking = true;
+          c.sinkAnim = 0;
+          c.visual.setBonusLabel?.('');
+          this._spawnBurstParticles(c.position, 0x38bdf8, 10);
+          continue;
+        }
+      }
+
+      const bob = Math.sin(time * (c.sinkTimer > 0 && c.sinkTimer <= 4 ? 7.5 : 2.6) + c.phase) * 0.2;
       rotateAroundUp(c.forward, c.up, dt * 0.55);
       this._syncSurfaceItem(c, bob, true);
       c.visual.ring.scale.setScalar(2.0 + Math.sin(time * 3.8 + c.phase) * 0.22);
 
-      if (player && player.alive) {
+      if (player && player.alive && !(c.rejectCooldown > 0)) {
         const dist = worldSurfaceDistance(player.position, c.position);
         if (dist <= player.radius + c.radius * 1.15 + 1.78) {
+          const maxC = this.getMaxCargo();
+          let swappedForVip = false;
+          if (this.train.length >= maxC) {
+            if (c.isVip && this._releaseLastRegularCrate()) {
+              swappedForVip = true;
+            } else {
+              // Attach briefly to end of train, flash red with "MAX!", then detach!
+              this.freeCrates.splice(i, 1);
+              c.visual.ringMat.color.setHex(0xf87171);
+              c.visual.flagMat.color.setHex(0xf87171);
+              c.visual.setBonusLabel?.('MAX!', '#f87171');
+              this.overflowCrates.push({ crate: c, timer: 0.9, age: 0 });
+              this.onUiPulse?.('cargo');
+              sound.playHit();
+              if (this.fullWarnCooldown <= 0) {
+                this.fullWarnCooldown = 2.2;
+                this.onToast?.(`📦 CARGO FULL (${this.train.length}/${maxC}) — DELIVER AT HARBOR!`, '#f87171');
+              }
+              continue;
+            }
+          }
           this.freeCrates.splice(i, 1);
+          c.sinkTimer = 0;
+          c.sinkMaxTime = 0;
+          c.scatterSpeed = 0;
+          c.scatterDir = null;
           const towedColor = c.isVip ? 0xfbbf24 : 0x34d399;
           c.visual.ringMat.color.setHex(towedColor);
           c.visual.flagMat.color.setHex(towedColor);
@@ -1330,7 +1614,12 @@ export class DeliveryManager {
           const vip = this.getTowedVipCount();
           sound.playPickup();
           const vipLabel = c.isVip ? '★ VIP ' : '';
-          if (this.isOrderReady(n, vip)) {
+          if (swappedForVip) {
+            this.onToast?.(
+              `★ VIP SWAPPED IN! (1 REGULAR RELEASED · ${n}/${this.requiredQuota})`,
+              '#fbbf24'
+            );
+          } else if (this.isOrderReady(n, vip)) {
             this.onToast?.(
               `📦 ${vipLabel}CARGO ${n}/${this.requiredQuota} READY! (+${this.calculatePayout(n, vip)} PTS)`,
               '#4ade80'
@@ -1437,6 +1726,9 @@ export class DeliveryManager {
         );
       }
 
+      const basePts = this.getBasePoints(this.requiredQuota);
+      const vipBonus = BASE_SHIP_STATS.uberVipBonus ?? 0.3;
+      let runningVip = 0;
       for (let i = 0; i < this.train.length; i++) {
         const c = this.train[i];
         const leader = i === 0 ? player : this.train[i - 1];
@@ -1447,7 +1739,70 @@ export class DeliveryManager {
         this._syncSurfaceItem(c, bob, true);
         c.visual.ring.scale.setScalar(1.8 + Math.sin(time * 4.2 + i) * 0.14);
 
+        const prevVip = runningVip;
+        if (c.isVip) runningVip += 1;
+        if (i >= this.requiredQuota) {
+          const prevSub = this.getExtraCompoundedTotal(basePts, i - this.requiredQuota);
+          const nextSub = this.getExtraCompoundedTotal(basePts, i + 1 - this.requiredQuota);
+          const prevVal = Math.round(prevSub * (1 + prevVip * vipBonus));
+          const nextVal = Math.round(nextSub * (1 + runningVip * vipBonus));
+          const bonusPts = Math.max(1, nextVal - prevVal);
+          c.visual.setBonusLabel?.(
+            c.isVip ? `+${bonusPts}★` : `+${bonusPts}`,
+            c.isVip ? '#fda4af' : '#4ade80'
+          );
+        } else if (c.isVip) {
+          c.visual.setBonusLabel?.(`★+${Math.round(vipBonus * 100)}%`, '#fda4af');
+        } else {
+          c.visual.setBonusLabel?.('');
+        }
+
         ropePoints.push(c.position.clone().addScaledVector(c.up, 0.75));
+      }
+
+      // 7b. Animate over-limit cargo attached briefly to the tail: flash red/white, then detach!
+      for (let i = this.overflowCrates.length - 1; i >= 0; i--) {
+        const oc = this.overflowCrates[i];
+        const c = oc.crate;
+        oc.age += dt;
+        oc.timer -= dt;
+        const leader =
+          i === 0
+            ? this.train.length > 0
+              ? this.train[this.train.length - 1]
+              : player
+            : this.overflowCrates[i - 1].crate;
+        this._updateTrailerFollow(c, leader.position, leader.up, baseSpacing, dt);
+
+        const blink = Math.sin(oc.age * 28) > 0;
+        const flashHex = blink ? 0xef4444 : 0xffffff;
+        c.visual.ringMat.color.setHex(flashHex);
+        c.visual.flagMat.color.setHex(flashHex);
+        c.visual.group.scale.setScalar(blink ? 1.68 : 1.42);
+        c.visual.setBonusLabel?.('MAX!', blink ? '#f87171' : '#fef08a');
+
+        const bob = Math.sin(time * 6.0 + c.phase) * 0.22;
+        this._syncSurfaceItem(c, bob, true);
+        ropePoints.push(c.position.clone().addScaledVector(c.up, 0.75));
+
+        if (oc.timer <= 0) {
+          this.overflowCrates.splice(i, 1);
+          c.visual.group.scale.setScalar(1.5);
+          c.visual.ringMat.color.setHex(c.isVip ? 0xf43f5e : 0xfde047);
+          c.visual.flagMat.color.setHex(c.isVip ? 0xf43f5e : 0xfacc15);
+          c.visual.setBonusLabel?.('');
+          c.rejectCooldown = 2.8;
+          this.freeCrates.push(c);
+          this._spawnBurstParticles(c.position, 0xf87171, 10);
+          sound.playHit();
+        }
+      }
+
+      if (this.overflowCrates.length > 0) {
+        const ropeBlink = Math.sin(time * 26) > 0;
+        this.ropeMat.color.setHex(ropeBlink ? 0xf87171 : 0xfde68a);
+      } else {
+        this.ropeMat.color.setHex(0xfde68a);
       }
 
       if (ropePoints.length >= 2) {
@@ -1455,6 +1810,30 @@ export class DeliveryManager {
         this.ropeLine.visible = true;
       } else {
         this.ropeLine.visible = false;
+      }
+
+      // 7c. Check if an enemy ship physically crashes into any towed cargo crate
+      if (this.train.length > 0 && ships) {
+        for (const s of ships) {
+          if (!s.alive || s.team !== 'yellow') continue;
+          if (s._cargoRamCooldown > 0) {
+            s._cargoRamCooldown = Math.max(0, s._cargoRamCooldown - dt);
+            continue;
+          }
+          let ramIdx = -1;
+          for (let i = 0; i < this.train.length; i++) {
+            const c = this.train[i];
+            if (worldSurfaceDistance(s.position, c.position) <= s.radius + c.radius * 0.85) {
+              ramIdx = i;
+              break;
+            }
+          }
+          if (ramIdx !== -1) {
+            s._cargoRamCooldown = 1.6;
+            this._breakTrainAt(ramIdx, s.position);
+            break;
+          }
+        }
       }
 
       // 8. Check Harbor Delivery Zone!
@@ -1499,6 +1878,7 @@ export class DeliveryManager {
 
           for (let i = 0; i < this.train.length; i++) {
             const c = this.train[i];
+            c.visual.setBonusLabel?.('');
             this.deliveringCrates.push({
               crate: c,
               startPos: c.position.clone(),
@@ -1515,17 +1895,155 @@ export class DeliveryManager {
           const next = this._rollNextOrder(this.turn);
           this.requiredQuota = next.quota;
           this.requiredVipQuota = next.vipQuota;
-          this._resetOrderTimer(player);
+
+          // Queue each temporary sea upgrade to cash out one-by-one into Cash + Points
+          const upgradeMeta = [
+            { key: 'shipSpeed', icon: '⛵', color: '#38bdf8' },
+            { key: 'fireRate', icon: '⚡', color: '#facc15' },
+            { key: 'ballSpeed', icon: '☄', color: '#fb923c' },
+            { key: 'cannonCount', icon: '💣', color: '#f87171' },
+            { key: 'blastRadius', icon: '💥', color: '#c084fc' },
+            { key: 'cannonRange', icon: '🎯', color: '#4ade80' },
+          ];
+          const crateFinishDelay = n * 0.15 + 0.42;
+          let tempLvls = 0;
+          for (const meta of upgradeMeta) {
+            const baseLv = this.permLevels[meta.key] || 1;
+            const alreadyQueued = this.cashingUpgrades.filter((cu) => cu.key === meta.key).length;
+            const extraLvls = Math.max(0, (player.levels[meta.key] || baseLv) - baseLv - alreadyQueued);
+            for (let k = 0; k < extraLvls; k++) {
+              this.cashingUpgrades.push({
+                key: meta.key,
+                icon: meta.icon,
+                color: meta.color,
+                cash: 25,
+                pts: 25,
+                delay: crateFinishDelay + tempLvls * 0.24,
+              });
+              tempLvls += 1;
+            }
+          }
+
+          this._resetOrderTimer(player, null, this.permLevels.shipSpeed || 1);
+
+          const tempNote = tempLvls > 0 ? ` · ${tempLvls} UPGRADE${tempLvls > 1 ? 'S' : ''} → +$${tempLvls * 25}` : '';
           const nextReqStr =
             next.vipQuota > 0 ? `${next.quota} (+★${next.vipQuota} VIP)` : `${next.quota}`;
           this.onToast?.(
-            `⚓ DELIVERED ${n} CARGO (+${pts} PTS TOTAL${extra > 0 ? `, +${extra} EXTRA` : ''}${vip > 0 ? `, ★${vip} VIP` : ''}) → NEXT: ${nextReqStr} (${this.orderTimeLimit}s)`,
+            `⚓ DELIVERED ${n} CARGO (+${pts} PTS · +$${pts}${tempNote})${extra > 0 ? ` · +${extra} EXTRA` : ''}${vip > 0 ? ` · ★${vip} VIP` : ''} → NEXT: ${nextReqStr} (${this.orderTimeLimit}s)`,
             '#4ade80'
           );
         }
       }
     } else {
       this.ropeLine.visible = false;
+    }
+  }
+
+  updatePausedEffects(dt, time, player = null) {
+    if (!this.active) return;
+    this._updateDeliveringEffects(dt, time, player);
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      const p = this.particles[i];
+      p.age += dt;
+      if (p.age >= p.maxAge) {
+        this.scene.remove(p.mesh);
+        p.mesh.material.dispose();
+        this.particles.splice(i, 1);
+      } else {
+        p.vel.addScaledVector(p.up, -15 * dt);
+        p.mesh.position.addScaledVector(p.vel, dt);
+        p.mesh.rotation.x += dt * 5;
+        p.mesh.rotation.y += dt * 4;
+        const fade = 1 - p.age / p.maxAge;
+        p.mesh.scale.setScalar(Math.max(0.05, fade));
+        p.mesh.material.opacity = fade;
+      }
+    }
+  }
+
+  _updateDeliveringEffects(dt, time, player = null) {
+    const board = isBoardMode();
+    const R = getPlanetRadius();
+    for (let i = this.deliveringCrates.length - 1; i >= 0; i--) {
+      const dc = this.deliveringCrates[i];
+      if (dc.delay > 0) {
+        dc.delay -= dt;
+        const bob = Math.sin(time * 4.5 + dc.crate.phase) * 0.18;
+        this._syncSurfaceItem(dc.crate, bob, true);
+        continue;
+      }
+      dc.age += dt;
+      const t = Math.min(1, dc.age / dc.duration);
+      const ease = 1 - Math.pow(1 - t, 2.2);
+      const arcH = Math.sin(t * Math.PI) * 4.8;
+      if (board) {
+        const x = dc.startPos.x + (this.harborPos.x - dc.startPos.x) * ease;
+        const z = dc.startPos.z + (this.harborPos.z - dc.startPos.z) * ease;
+        dc.crate.visual.group.position.set(x, arcH, z);
+        dc.crate.visual.group.rotation.y += dt * 7.5;
+      } else {
+        _tmpVec.copy(dc.crate.up).lerp(this.harborUp, ease).normalize();
+        dc.crate.visual.group.position.copy(_tmpVec).multiplyScalar(R + arcH);
+        dc.crate.visual.group.quaternion.setFromUnitVectors(UP_Y, _tmpVec);
+        dc.crate.visual.group.rotateY(dc.age * 7.5);
+      }
+      dc.crate.visual.group.scale.setScalar(1.5 * (1.0 - t * 0.35));
+
+      if (t >= 1) {
+        this.scene.remove(dc.crate.visual.group);
+        this.deliveringCrates.splice(i, 1);
+        this.score += dc.pts;
+        this.cash += dc.pts;
+        this.onUiPulse?.('points');
+        this.onUiPulse?.('cash');
+        this._spawnBurstParticles(this.harborPos, dc.crate.isVip ? 0xfde047 : 0x4ade80, 9);
+        this._spawnFloatingPoint(this.harborPos, dc.pts, dc.crate.isVip);
+        sound.playPickup();
+      }
+    }
+
+    // 1b-2. Cash out temporary upgrades one by one into Cash + Points
+    for (let i = this.cashingUpgrades.length - 1; i >= 0; i--) {
+      const cu = this.cashingUpgrades[i];
+      cu.delay -= dt;
+      if (cu.delay <= 0) {
+        this.cashingUpgrades.splice(i, 1);
+        if (player && player.levels) {
+          const minLv = this.permLevels[cu.key] || 1;
+          if ((player.levels[cu.key] || minLv) > minLv) {
+            player.levels[cu.key] -= 1;
+            if (cu.key === 'cannonCount') player._rebuildCannons?.();
+            if (cu.key === 'cannonRange' || cu.key === 'blastRadius') player._rebuildAimGuides?.();
+          }
+        }
+        this.cash += cu.cash;
+        this.score += cu.pts;
+        this.onUiPulse?.('cash');
+        this.onUiPulse?.('points');
+        this.onStatPulse?.(cu.key, cu.cash);
+        this._spawnBurstParticles(this.harborPos, 0xfacc15, 7);
+        this._spawnFloatingLabel(this.harborPos, `${cu.icon} +$${cu.cash}`, cu.color);
+        sound.playPickup();
+      }
+    }
+
+    // 1c. Animate rising per-cargo point popups
+    for (let i = this.floatingTexts.length - 1; i >= 0; i--) {
+      const ft = this.floatingTexts[i];
+      ft.age += dt;
+      if (ft.age >= ft.maxAge) {
+        this.scene.remove(ft.sprite);
+        ft.tex.dispose();
+        ft.mat.dispose();
+        this.floatingTexts.splice(i, 1);
+      } else {
+        const t = ft.age / ft.maxAge;
+        ft.sprite.position.copy(ft.basePos).addScaledVector(ft.up, t * 7.5);
+        const pop = t < 0.15 ? 0.65 + (t / 0.15) * 0.5 : 1.15 - (t - 0.15) * 0.15;
+        ft.sprite.scale.set(11.5 * pop, 4.6 * pop, 1);
+        ft.mat.opacity = t > 0.65 ? Math.max(0, 1 - (t - 0.65) / 0.35) : 1;
+      }
     }
   }
 

@@ -449,26 +449,27 @@ class SeaStackPillar {
     const midStone = toonMat(0x6c726f, { surface: 'stone' });
     const trimStone = toonMat(0x9a9383, { surface: 'stone' });
 
-    // Square/octagonal stone bastion pedestal + glowing fire brazier on top!
-    const col1 = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 3.45, 4.6, 8), darkStone);
+  // Tapered cobblestone bastion pedestal + glowing fire brazier on top
+    const col1 = new THREE.Mesh(new THREE.CylinderGeometry(2.35, 3.65, 4.3, 8), midStone);
     col1.position.y = 2.0;
     col1.castShadow = true;
+    col1.receiveShadow = true;
     addInkEdges(col1, 24);
     g.add(col1);
 
-    const cap = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.65, 3.8), trimStone);
-    cap.position.y = 4.55;
-    cap.castShadow = true;
-    addInkEdges(cap);
-    g.add(cap);
+    const rim = new THREE.Mesh(new THREE.CylinderGeometry(2.75, 2.45, 0.65, 8), trimStone);
+    rim.position.y = 4.35;
+    rim.castShadow = true;
+    addInkEdges(rim, 24);
+    g.add(rim);
 
-    const col2 = new THREE.Mesh(new THREE.DodecahedronGeometry(1.45, 0), midStone);
-    col2.position.set(1.6, 1.1, 1.2);
+    const col2 = new THREE.Mesh(new THREE.DodecahedronGeometry(1.35, 0), darkStone);
+    col2.position.set(1.75, 0.9, 1.35);
     addInkEdges(col2, 24);
     g.add(col2);
 
-    this.brazier = buildFireBrazier(1.18);
-    this.brazier.group.position.y = 4.88;
+    this.brazier = buildFireBrazier(1.22);
+    this.brazier.group.position.y = 4.65;
     g.add(this.brazier.group);
 
     const ringGeo = new THREE.RingGeometry(3.65, 4.1, 24);

@@ -30,6 +30,7 @@ export class HudController {
     this.scoreboardClassic = document.getElementById('scoreboard-classic');
     this.scoreboardUber = document.getElementById('scoreboard-uber');
     this.scorePoints = document.getElementById('score-points');
+    this.scoreCash = document.getElementById('score-cash');
     this.scoreCargo = document.getElementById('score-cargo');
     this.scoreOrderTime = document.getElementById('score-ordertime');
     this.scoreNextWave = document.getElementById('score-nextwave');
@@ -64,6 +65,10 @@ export class HudController {
     this.bomberStatRows = Array.from(document.querySelectorAll('.bomber-stat'));
 
     this.toastContainer = document.getElementById('toast-container');
+    this.upgradeTray = document.getElementById('uber-upgrade-tray');
+    this.displayedCash = 0;
+    this.upgradePopTimers = new Map();
+    this.upgradePillEls = new Map();
     this.minimapCanvas = document.getElementById('minimap');
     this.minimapCtx = this.minimapCanvas.getContext('2d');
     this.edgeCanvas = document.getElementById('edge-indicators');
@@ -100,6 +105,7 @@ export class HudController {
       time: this.scoreOrderTime,
       cargo: this.scoreCargo,
       points: this.scorePoints,
+      cash: this.scoreCash,
       sunk: this.scoreSunk,
     };
     const el = map[metric];
@@ -107,6 +113,83 @@ export class HudController {
     el.classList.remove('hud-pulse');
     void el.offsetWidth;
     el.classList.add('hud-pulse');
+  }
+
+  showUpgradeCashOutPop(statKey, cashAmount = 25) {
+    this.upgradePopTimers.set(statKey, performance.now() + 450);
+    const pill = this.upgradePillEls.get(statKey);
+    if (!pill) return;
+    pill.classList.remove('cash-pop');
+    void pill.offsetWidth;
+    pill.classList.add('cash-pop');
+    setTimeout(() => pill.classList.remove('cash-pop'), 240);
+
+    const pop = document.createElement('span');
+    pop.className = 'cash-float-pop';
+    pop.textContent = `+$${cashAmount}`;
+    pill.appendChild(pop);
+    setTimeout(() => pop.remove(), 780);
+  }
+
+  _updateUberUpgradeTray(player, dm) {
+    if (!this.upgradeTray) return;
+    const defs = [
+      { key: 'shipSpeed', icon: '⛵', color: '#38bdf8' },
+      { key: 'fireRate', icon: '⚡', color: '#facc15' },
+      { key: 'ballSpeed', icon: '☄', color: '#fb923c' },
+      { key: 'cannonCount', icon: '💣', color: '#f87171' },
+      { key: 'blastRadius', icon: '💥', color: '#c084fc' },
+      { key: 'cannonRange', icon: '🎯', color: '#4ade80' },
+    ];
+    const now = performance.now();
+    let totalTemp = 0;
+    let visibleCount = 0;
+
+    if (!this.upgradeTray.dataset.init) {
+      this.upgradeTray.dataset.init = '1';
+      const lbl = document.createElement('span');
+      lbl.className = 'upgrade-tray-label';
+      lbl.textContent = 'UPGRADES';
+      this.upgradeTray.appendChild(lbl);
+
+      for (const d of defs) {
+        const pill = document.createElement('span');
+        pill.className = 'upgrade-pill hidden';
+        pill.style.borderColor = `${d.color}66`;
+        pill.innerHTML = `<span class="upgrade-pill-icon">${d.icon}</span><span class="upgrade-pill-count">×0</span>`;
+        this.upgradeTray.appendChild(pill);
+        this.upgradePillEls.set(d.key, pill);
+      }
+
+      const tot = document.createElement('span');
+      tot.className = 'upgrade-tray-total';
+      tot.id = 'upgrade-tray-total';
+      tot.textContent = '→ +$0';
+      this.upgradeTray.appendChild(tot);
+      this.upgradeTrayTotalEl = tot;
+    }
+
+    for (const d of defs) {
+      const baseLv = dm.permLevels?.[d.key] || 1;
+      const curLv = player.levels?.[d.key] || baseLv;
+      const tempCount = Math.max(0, curLv - baseLv);
+      totalTemp += tempCount;
+      const lingerUntil = this.upgradePopTimers.get(d.key) || 0;
+      const show = tempCount > 0 || now < lingerUntil;
+      const pill = this.upgradePillEls.get(d.key);
+      if (!pill) continue;
+      pill.classList.toggle('hidden', !show);
+      if (show) {
+        visibleCount += 1;
+        const countEl = pill.querySelector('.upgrade-pill-count');
+        if (countEl) countEl.textContent = `×${tempCount}`;
+      }
+    }
+
+    this.upgradeTray.classList.toggle('hidden', visibleCount === 0);
+    if (this.upgradeTrayTotalEl) {
+      this.upgradeTrayTotalEl.textContent = totalTemp > 0 ? `→ +$${totalTemp * 25}` : 'CASHED!';
+    }
   }
 
   update(player, ships, items, state) {
@@ -138,10 +221,20 @@ export class HudController {
       const vipTag = vipReq > 0 ? ` ★${vip}/${vipReq}` : vip > 0 ? ` ★${vip}` : '';
       const ready = dm.isOrderReady(n, vip);
       if (this.scorePoints) this.scorePoints.textContent = String(dm.score);
+      const targetCash = Math.max(0, Math.round(dm.cash || 0));
+      if (targetCash < this.displayedCash) {
+        this.displayedCash = targetCash;
+      } else if (targetCash > this.displayedCash) {
+        const step = Math.max(1, Math.ceil((targetCash - this.displayedCash) * 0.22));
+        this.displayedCash = Math.min(targetCash, this.displayedCash + step);
+      }
+      if (this.scoreCash) this.scoreCash.textContent = `$${this.displayedCash}`;
+      this._updateUberUpgradeTray(player, dm);
       if (this.scoreCargo) {
+        const maxC = dm.getMaxCargo ? dm.getMaxCargo() : 7;
         this.scoreCargo.textContent = ready
-          ? `${n}/${q}${vipTag} (+${dm.calculatePayout(n, vip)})`
-          : `${n}/${q}${vipTag}`;
+          ? `${n}/${q} (max ${maxC})${vipTag} (+${dm.calculatePayout(n, vip)})`
+          : `${n}/${q} (max ${maxC})${vipTag}`;
       }
       const urgent = dm.isReturnTimeUrgent(player);
       if (this.scoreOrderTime) {
@@ -166,6 +259,9 @@ export class HudController {
       this.scoreWave.textContent = String(state.wave);
       if (this.timeUrgentVignette) {
         this.timeUrgentVignette.classList.add('hidden');
+      }
+      if (this.upgradeTray) {
+        this.upgradeTray.classList.add('hidden');
       }
     }
 
@@ -816,7 +912,7 @@ export class HudController {
 
     // 2. Enemy-towed VIP cargo
     for (const s of ships) {
-      if (s.alive && s.team === 'yellow' && s.hasVipCargo) {
+      if (s.alive && s.team === 'yellow' && delivery.enemyTows?.has(s.id)) {
         targets.push({
           kind: 'cargo',
           pos: s.position,
@@ -836,9 +932,9 @@ export class HudController {
       });
     }
 
-    const padX = 46;
-    const padTop = 82;
-    const padBottom = 78;
+    const padX = 48;
+    const padTop = 84;
+    const padBottom = 116;
 
     for (const t of targets) {
       // Hide arrow once the item itself is visible on screen
@@ -897,6 +993,14 @@ export class HudController {
       const distNorm = Math.max(0, Math.min(1, t.dist / Math.max(1, maxDist)));
       const size = t.kind === 'harbor' ? 18 + distNorm * 12 : 9 + distNorm * 9;
 
+      // Fade distant cargo arrows past the threshold (~48% of max world distance) so nearby crates stand out
+      const fadeThreshold = maxDist * 0.48;
+      let arrowAlpha = 1.0;
+      if (t.kind === 'cargo' && t.dist > fadeThreshold) {
+        const over = Math.min(1, (t.dist - fadeThreshold) / Math.max(1, maxDist * 0.14));
+        arrowAlpha = 1.0 - over * 0.68; // 1.0 -> 0.32 semi-transparent
+      }
+
       const fill =
         t.kind === 'harbor'
           ? t.ready
@@ -907,6 +1011,7 @@ export class HudController {
             : '#facc15';
 
       ctx.save();
+      ctx.globalAlpha = arrowAlpha;
       ctx.translate(ax, ay);
       ctx.rotate(angle);
 
@@ -929,6 +1034,7 @@ export class HudController {
         const lx = ax - dx * (size + 12);
         const ly = ay - dy * (size + 12);
         ctx.save();
+        ctx.globalAlpha = arrowAlpha;
         ctx.font = t.kind === 'harbor' ? '700 11px Consolas, monospace' : '700 10px Consolas, monospace';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';

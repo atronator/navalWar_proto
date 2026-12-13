@@ -13,22 +13,33 @@ export class DifficultyCurveEditor {
     container,
     curveDefs,
     getCurves,
+    enemyUnlockDefs = [],
+    getEnemyUnlocks = () => ({}),
+    getEnemyIntervals = () => ({}),
     getActiveStage = () => 1,
     getStageLabel = () => 'WAVE',
     onChange = null,
+    onEnemySpawn = null,
   }) {
     this.container = container;
     this.curveDefs = curveDefs;
     this.getCurves = getCurves;
+    this.enemyUnlockDefs = enemyUnlockDefs;
+    this.getEnemyUnlocks = getEnemyUnlocks;
+    this.getEnemyIntervals = getEnemyIntervals;
     this.getActiveStage = getActiveStage;
     this.getStageLabel = getStageLabel;
     this.onChange = onChange;
+    this.onEnemySpawn = onEnemySpawn;
 
     this.activeId = curveDefs[0]?.id || 'spawnRate';
     this.toolMode = 'edit'; // 'edit' | 'range'
     this.selectedIndex = 0;
     this.dragIndex = -1;
     this.hoverIndex = -1;
+    this.dragEnemyId = null;
+    this.hoverEnemyId = null;
+    this.hoverSpawnIconId = null;
     this.isSelectingRange = false;
     this.dragHandle = null; // null | 'start' | 'end'
     this.hoverHandle = null;
@@ -44,9 +55,15 @@ export class DifficultyCurveEditor {
     this.panStartX = 0;
     this.panStartView = 0;
 
-    this.cssWidth = 252;
-    this.cssHeight = 152;
-    this.pad = { left: 32, right: 10, top: 14, bottom: 20 };
+    this.cssWidth = 380;
+    this.hasEnemyTrack = enemyUnlockDefs.length > 0;
+    this.laneHeight = 18;
+    const enemyAreaH = this.hasEnemyTrack ? enemyUnlockDefs.length * this.laneHeight + 6 : 0;
+    this.cssHeight = 175 + enemyAreaH;
+    this.pad = { left: 36, right: 12, top: 14, bottom: 22 + enemyAreaH };
+    this.undoStack = [];
+    this.redoStack = [];
+    this._pendingInputSnapshot = null;
     this.dupMenuEl = null;
     this._onDocPointerDown = (e) => {
       if (this.dupMenuEl && !this.dupMenuEl.contains(e.target)) {
@@ -56,7 +73,26 @@ export class DifficultyCurveEditor {
 
     this._buildDom();
     this._bindEvents();
+    this._observeResize();
     this.refresh();
+  }
+
+  _observeResize() {
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const w = Math.round(entry.contentRect.width);
+        const h = Math.round(entry.contentRect.height);
+        if (w > 60 && h > 80 && (w !== this.cssWidth || h !== this.cssHeight)) {
+          this.cssWidth = w;
+          this.cssHeight = h;
+          this.canvas.width = w * 2;
+          this.canvas.height = h * 2;
+          this.refresh();
+        }
+      }
+    });
+    ro.observe(this.canvas);
   }
 
   _buildDom() {
@@ -92,6 +128,9 @@ export class DifficultyCurveEditor {
     this.nodeValueInput.type = 'number';
     this.nodeValueInput.className = 'curve-node-input';
     this.nodeValueInput.title = 'Edit selected stage value (%)';
+    this.nodeValueInput.addEventListener('focus', () => {
+      this._pendingInputSnapshot = this._captureSnapshot();
+    });
     this.nodeValueInput.addEventListener('input', () => {
       const def = this._getActiveDef();
       const curves = this.getCurves();
@@ -99,6 +138,10 @@ export class DifficultyCurveEditor {
       if (!arr) return;
       const pct = parseFloat(this.nodeValueInput.value);
       if (!Number.isFinite(pct)) return;
+      if (this._pendingInputSnapshot) {
+        this._pushSnapshot(this._pendingInputSnapshot);
+        this._pendingInputSnapshot = null;
+      }
       const val = Math.max(def.min, Math.min(def.max, Number((pct / 100).toFixed(3))));
       arr[this.selectedIndex] = val;
       this.refresh(true);
@@ -177,6 +220,22 @@ export class DifficultyCurveEditor {
       this.refresh();
     });
 
+    const undoBtn = document.createElement('button');
+    undoBtn.type = 'button';
+    undoBtn.className = 'curve-tool-btn';
+    undoBtn.textContent = '↶';
+    undoBtn.title = 'Undo (Ctrl+Z)';
+    undoBtn.addEventListener('click', () => this.undo());
+    this.undoBtn = undoBtn;
+
+    const redoBtn = document.createElement('button');
+    redoBtn.type = 'button';
+    redoBtn.className = 'curve-tool-btn';
+    redoBtn.textContent = '↷';
+    redoBtn.title = 'Redo (Ctrl+Y)';
+    redoBtn.addEventListener('click', () => this.redo());
+    this.redoBtn = redoBtn;
+
     toolbar.append(
       this.modeEditBtn,
       this.modeRangeBtn,
@@ -184,7 +243,9 @@ export class DifficultyCurveEditor {
       panRightBtn,
       zoomOutBtn,
       zoomInBtn,
-      zoomFitBtn
+      zoomFitBtn,
+      undoBtn,
+      redoBtn
     );
     this.container.appendChild(toolbar);
 
@@ -266,6 +327,14 @@ export class DifficultyCurveEditor {
       this._openDuplicateMenu(e.clientX, e.clientY);
     });
 
+    this.canvas.addEventListener('dblclick', (e) => {
+      const pos = getLocalPos(e);
+      const enemyHit = this._hitTestEnemyMarker(pos.x, pos.y);
+      if (enemyHit) {
+        this._openIntervalMenu(enemyHit, e.clientX, e.clientY);
+      }
+    });
+
     this.canvas.addEventListener(
       'wheel',
       (e) => {
@@ -290,6 +359,22 @@ export class DifficultyCurveEditor {
       }
       if (e.button === 2) return;
 
+      const spawnIconHit = this._hitTestEnemyIcon(pos.x, pos.y);
+      if (spawnIconHit) {
+        this.onEnemySpawn?.(spawnIconHit);
+        return;
+      }
+
+      const enemyHit = this._hitTestEnemyMarker(pos.x, pos.y);
+      if (enemyHit) {
+        this._pushHistory();
+        this.dragEnemyId = enemyHit;
+        this.hoverEnemyId = enemyHit;
+        this.canvas.setPointerCapture(e.pointerId);
+        this.refresh();
+        return;
+      }
+
       const handle = this._hitTestRangeHandle(pos.x, pos.y);
       if (handle) {
         this.dragHandle = handle;
@@ -311,6 +396,7 @@ export class DifficultyCurveEditor {
         this.selEnd = idx;
         this.refresh();
       } else {
+        this._pushHistory();
         this.dragIndex = idx;
         this._updatePointFromY(this.dragIndex, pos.y);
       }
@@ -327,7 +413,15 @@ export class DifficultyCurveEditor {
       }
 
       const idx = this._nearestIndex(pos.x);
-      if (this.dragHandle === 'start') {
+      if (this.dragEnemyId) {
+        const unlocks = this.getEnemyUnlocks();
+        if (unlocks) {
+          unlocks[this.dragEnemyId] = idx + 1;
+          this.hoverIndex = idx;
+          this.refresh();
+          this.onChange?.('enemyUnlock', idx, this.dragEnemyId);
+        }
+      } else if (this.dragHandle === 'start') {
         this.selStart = Math.max(0, Math.min(this.selEnd, idx));
         this.hoverIndex = this.selStart;
         this.refresh();
@@ -343,20 +437,36 @@ export class DifficultyCurveEditor {
       } else if (this.dragIndex >= 0) {
         this._updatePointFromY(this.dragIndex, pos.y);
       } else {
-        const nextHandle = this._hitTestRangeHandle(pos.x, pos.y);
-        if (idx !== this.hoverIndex || nextHandle !== this.hoverHandle) {
+        const nextSpawnIcon = this._hitTestEnemyIcon(pos.x, pos.y);
+        const nextEnemy = nextSpawnIcon ? null : this._hitTestEnemyMarker(pos.x, pos.y);
+        const nextHandle = nextSpawnIcon || nextEnemy ? null : this._hitTestRangeHandle(pos.x, pos.y);
+        if (
+          idx !== this.hoverIndex ||
+          nextHandle !== this.hoverHandle ||
+          nextEnemy !== this.hoverEnemyId ||
+          nextSpawnIcon !== this.hoverSpawnIconId
+        ) {
           this.hoverIndex = idx;
           this.hoverHandle = nextHandle;
+          this.hoverEnemyId = nextEnemy;
+          this.hoverSpawnIconId = nextSpawnIcon;
           this.refresh();
         }
       }
     });
 
     const endDrag = (e) => {
-      if (this.isPanning || this.isSelectingRange || this.dragIndex >= 0 || this.dragHandle) {
+      if (
+        this.isPanning ||
+        this.isSelectingRange ||
+        this.dragIndex >= 0 ||
+        this.dragHandle ||
+        this.dragEnemyId
+      ) {
         this.isPanning = false;
         this.isSelectingRange = false;
         this.dragHandle = null;
+        this.dragEnemyId = null;
         this.dragIndex = -1;
         if (this.canvas.hasPointerCapture?.(e.pointerId)) {
           this.canvas.releasePointerCapture(e.pointerId);
@@ -372,10 +482,12 @@ export class DifficultyCurveEditor {
         !this.isSelectingRange &&
         !this.isPanning &&
         !this.dragHandle &&
-        (this.hoverIndex >= 0 || this.hoverHandle)
+        !this.dragEnemyId &&
+        (this.hoverIndex >= 0 || this.hoverHandle || this.hoverEnemyId)
       ) {
         this.hoverIndex = -1;
         this.hoverHandle = null;
+        this.hoverEnemyId = null;
         this.refresh();
       }
     });
@@ -447,6 +559,7 @@ export class DifficultyCurveEditor {
         this._closeDuplicateMenu();
         return;
       }
+      this._pushHistory();
       for (const { cb, def } of checkboxes) {
         if (!cb.checked) continue;
         const dstArr = curves[def.id];
@@ -478,6 +591,156 @@ export class DifficultyCurveEditor {
     menu.style.top = `${Math.max(8, Math.min(window.innerHeight - mh - 8, clientY))}px`;
 
     this.dupMenuEl = menu;
+    setTimeout(() => document.addEventListener('pointerdown', this._onDocPointerDown), 0);
+  }
+
+  _captureSnapshot() {
+    const curves = this.getCurves() || {};
+    const unlocks = this.getEnemyUnlocks() || {};
+    const intervals = this.getEnemyIntervals() || {};
+    const snapCurves = {};
+    for (const k of Object.keys(curves)) {
+      snapCurves[k] = Array.isArray(curves[k]) ? curves[k].slice() : curves[k];
+    }
+    return { curves: snapCurves, unlocks: { ...unlocks }, intervals: { ...intervals } };
+  }
+
+  _restoreSnapshot(snap) {
+    if (!snap) return;
+    const curves = this.getCurves();
+    if (curves && snap.curves) {
+      for (const k of Object.keys(snap.curves)) {
+        if (Array.isArray(curves[k]) && Array.isArray(snap.curves[k])) {
+          curves[k].splice(0, curves[k].length, ...snap.curves[k]);
+        }
+      }
+    }
+    const unlocks = this.getEnemyUnlocks();
+    if (unlocks && snap.unlocks) {
+      Object.assign(unlocks, snap.unlocks);
+    }
+    const intervals = this.getEnemyIntervals();
+    if (intervals && snap.intervals) {
+      Object.assign(intervals, snap.intervals);
+    }
+    this.refresh();
+    this.onChange?.('undo', -1, null);
+  }
+
+  _pushSnapshot(snap) {
+    if (!snap) return;
+    this.undoStack.push(snap);
+    if (this.undoStack.length > 40) this.undoStack.shift();
+    this.redoStack.length = 0;
+    if (this.undoBtn) this.undoBtn.disabled = false;
+    if (this.redoBtn) this.redoBtn.disabled = true;
+  }
+
+  _pushHistory() {
+    this._pushSnapshot(this._captureSnapshot());
+  }
+
+  undo() {
+    if (this.undoStack.length === 0) return false;
+    const current = this._captureSnapshot();
+    const prev = this.undoStack.pop();
+    this.redoStack.push(current);
+    this._restoreSnapshot(prev);
+    return true;
+  }
+
+  redo() {
+    if (this.redoStack.length === 0) return false;
+    const current = this._captureSnapshot();
+    const next = this.redoStack.pop();
+    this.undoStack.push(current);
+    this._restoreSnapshot(next);
+    return true;
+  }
+
+  _openIntervalMenu(enemyId, clientX, clientY) {
+    this._closeDuplicateMenu();
+    const def = this.enemyUnlockDefs.find((d) => d.id === enemyId);
+    if (!def) return;
+    const intervals = this.getEnemyIntervals() || {};
+    const curVal = intervals[enemyId] ?? -1;
+
+    const menu = document.createElement('div');
+    menu.className = 'curve-dup-menu';
+
+    const title = document.createElement('div');
+    title.className = 'curve-dup-title';
+    title.textContent = `${def.icon} ${def.label} Interval`;
+    title.style.color = def.color;
+    menu.appendChild(title);
+
+    const hint = document.createElement('div');
+    hint.className = 'curve-interval-hint';
+    hint.textContent = '-1 = every stage · N = every N stages';
+    menu.appendChild(hint);
+
+    const inputRow = document.createElement('div');
+    inputRow.className = 'curve-interval-row';
+    const numInput = document.createElement('input');
+    numInput.type = 'number';
+    numInput.className = 'curve-offset-input';
+    numInput.min = '-1';
+    numInput.max = '20';
+    numInput.step = '1';
+    numInput.value = String(curVal);
+    numInput.style.width = '64px';
+
+    const applyVal = (rawVal) => {
+      const n = Math.round(rawVal);
+      const finalVal = !Number.isFinite(n) || n <= 0 ? -1 : Math.min(20, n);
+      this._pushHistory();
+      intervals[enemyId] = finalVal;
+      this.refresh();
+      this.onChange?.('enemyInterval', finalVal, enemyId);
+      this._closeDuplicateMenu();
+    };
+
+    const everyBtn = document.createElement('button');
+    everyBtn.type = 'button';
+    everyBtn.className = 'curve-tool-btn';
+    everyBtn.textContent = 'Every (-1)';
+    everyBtn.addEventListener('click', () => applyVal(-1));
+
+    inputRow.append(numInput, everyBtn);
+    menu.appendChild(inputRow);
+
+    const actions = document.createElement('div');
+    actions.className = 'curve-dup-actions';
+    actions.style.gridTemplateColumns = '1.5fr 0.9fr';
+
+    const applyBtn = document.createElement('button');
+    applyBtn.type = 'button';
+    applyBtn.className = 'curve-repeat-btn';
+    applyBtn.textContent = 'Apply';
+    applyBtn.addEventListener('click', () => applyVal(parseFloat(numInput.value)));
+
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'curve-tool-btn';
+    cancelBtn.textContent = '✕';
+    cancelBtn.addEventListener('click', () => this._closeDuplicateMenu());
+
+    actions.append(applyBtn, cancelBtn);
+    menu.appendChild(actions);
+
+    document.body.appendChild(menu);
+    const mw = menu.offsetWidth || 195;
+    const mh = menu.offsetHeight || 135;
+    menu.style.left = `${Math.max(8, Math.min(window.innerWidth - mw - 8, clientX))}px`;
+    menu.style.top = `${Math.max(8, Math.min(window.innerHeight - mh - 8, clientY - mh * 0.5))}px`;
+
+    this.dupMenuEl = menu;
+    numInput.focus();
+    numInput.select();
+    numInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') applyVal(parseFloat(numInput.value));
+      else if (e.key === 'Escape') this._closeDuplicateMenu();
+    });
     setTimeout(() => document.addEventListener('pointerdown', this._onDocPointerDown), 0);
   }
 
@@ -527,6 +790,67 @@ export class DifficultyCurveEditor {
     const step = def.step || 0.05;
     const snapped = Math.round(raw / step) * step;
     return Math.max(def.min, Math.min(def.max, Number(snapped.toFixed(3))));
+  }
+
+  _getEnemyMarkerPositions() {
+    if (!this.hasEnemyTrack) return [];
+    const unlocks = this.getEnemyUnlocks() || {};
+    const intervals = this.getEnemyIntervals() || {};
+    const plotB = this.cssHeight - this.pad.bottom;
+    const firstLaneY = plotB + 26;
+    const list = [];
+    this.enemyUnlockDefs.forEach((def, laneIdx) => {
+      const stage = Math.max(1, Math.min(DIFFICULTY_CURVE_STEPS, Math.round(unlocks[def.id] ?? 1)));
+      const interval = intervals[def.id] ?? -1;
+      const idx = stage - 1;
+      const y = firstLaneY + laneIdx * this.laneHeight;
+      const visible = idx >= this.viewStart && idx <= this.viewEnd;
+      const rawX = this._xForIndex(idx);
+      const x = Math.max(this.pad.left + 8, Math.min(this.cssWidth - this.pad.right - 8, rawX));
+
+      const repeats = [];
+      if (interval > 0) {
+        for (let rs = stage + interval; rs <= DIFFICULTY_CURVE_STEPS; rs += interval) {
+          const rIdx = rs - 1;
+          if (rIdx >= this.viewStart && rIdx <= this.viewEnd) {
+            const rx = Math.max(
+              this.pad.left + 8,
+              Math.min(this.cssWidth - this.pad.right - 8, this._xForIndex(rIdx))
+            );
+            repeats.push({ stage: rs, idx: rIdx, x: rx });
+          }
+        }
+      }
+
+      list.push({ def, stage, interval, idx, laneIdx, x, y, visible, repeats });
+    });
+    return list;
+  }
+
+  _hitTestEnemyIcon(x, y) {
+    if (!this.hasEnemyTrack) return null;
+    const plotB = this.cssHeight - this.pad.bottom;
+    if (y < plotB + 14 || x > this.pad.left - 2) return null;
+    const markers = this._getEnemyMarkerPositions();
+    for (const m of markers) {
+      if (Math.abs(y - m.y) <= this.laneHeight * 0.52) {
+        return m.def.id;
+      }
+    }
+    return null;
+  }
+
+  _hitTestEnemyMarker(x, y) {
+    if (!this.hasEnemyTrack) return null;
+    const plotB = this.cssHeight - this.pad.bottom;
+    if (y < plotB + 14 || x <= this.pad.left - 2) return null;
+    const markers = this._getEnemyMarkerPositions();
+    for (const m of markers) {
+      if (Math.abs(y - m.y) <= this.laneHeight * 0.52) {
+        return m.def.id;
+      }
+    }
+    return null;
   }
 
   _getRangeBandBounds() {
@@ -589,6 +913,7 @@ export class DifficultyCurveEditor {
 
     const start = Math.max(0, Math.min(arr.length - 1, this.selStart));
     const end = Math.max(start, Math.min(arr.length - 1, this.selEnd));
+    this._pushHistory();
     const len = end - start + 1;
     const stepOffset = (this.yOffsetPct || 0) / 100;
     const snapStep = def.step || 0.05;
@@ -611,6 +936,7 @@ export class DifficultyCurveEditor {
     const curves = this.getCurves();
     const arr = curves?.[def.id];
     if (!arr) return;
+    this._pushHistory();
     const step = def.step || 0.05;
     const snap = (v) =>
       Math.max(def.min, Math.min(def.max, Number((Math.round(v / step) * step).toFixed(3))));
@@ -644,22 +970,42 @@ export class DifficultyCurveEditor {
     for (const [id, btn] of this.pillEls.entries()) {
       btn.classList.toggle('active', id === def.id);
     }
+    if (this.undoBtn) this.undoBtn.disabled = this.undoStack.length === 0;
+    if (this.redoBtn) this.redoBtn.disabled = this.redoStack.length === 0;
     this.modeEditBtn.classList.toggle('active', this.toolMode === 'edit');
     this.modeRangeBtn.classList.toggle('active', this.toolMode === 'range');
     this.canvas.style.cursor =
-      this.dragHandle || this.hoverHandle || this.toolMode === 'range' ? 'ew-resize' : 'ns-resize';
+      this.dragEnemyId || this.hoverEnemyId
+        ? 'grabbing'
+        : this.dragHandle || this.hoverHandle || this.toolMode === 'range'
+          ? 'ew-resize'
+          : 'ns-resize';
 
+    const activeEnemyId = this.dragEnemyId || this.hoverEnemyId;
+    if (activeEnemyId) {
+      const eDef = this.enemyUnlockDefs.find((d) => d.id === activeEnemyId);
+      const eStage = this.getEnemyUnlocks()?.[activeEnemyId] ?? 1;
+      const eInt = this.getEnemyIntervals()?.[activeEnemyId] ?? -1;
+      if (eDef) {
+        const intText = eInt > 0 ? ` · every ${eInt}` : ' · every';
+        this.titleEl.textContent = `${eDef.icon} ${eDef.label} @ #${eStage}${intText}`;
+        this.titleEl.style.color = eDef.color;
+      }
+    } else {
+      const focusIdx =
+        this.dragIndex >= 0 ? this.dragIndex : this.hoverIndex >= 0 ? this.hoverIndex : this.selectedIndex;
+      const focusVal = activeArr[focusIdx] ?? 1.0;
+      this.titleEl.textContent = `${def.label} #${focusIdx + 1}:`;
+      this.titleEl.style.color = def.color;
+      this.nodeValueInput.min = String(Math.round(def.min * 100));
+      this.nodeValueInput.max = String(Math.round(def.max * 100));
+      this.nodeValueInput.step = String(Math.round((def.step || 0.05) * 100));
+      if (!preserveInput && document.activeElement !== this.nodeValueInput) {
+        this.nodeValueInput.value = String(Math.round(focusVal * 100));
+      }
+    }
     const focusIdx =
       this.dragIndex >= 0 ? this.dragIndex : this.hoverIndex >= 0 ? this.hoverIndex : this.selectedIndex;
-    const focusVal = activeArr[focusIdx] ?? 1.0;
-    this.titleEl.textContent = `${def.label} #${focusIdx + 1}:`;
-    this.titleEl.style.color = def.color;
-    this.nodeValueInput.min = String(Math.round(def.min * 100));
-    this.nodeValueInput.max = String(Math.round(def.max * 100));
-    this.nodeValueInput.step = String(Math.round((def.step || 0.05) * 100));
-    if (!preserveInput && document.activeElement !== this.nodeValueInput) {
-      this.nodeValueInput.value = String(Math.round(focusVal * 100));
-    }
     this.stageEl.textContent = `NOW ${this.getStageLabel()} #${activeStage}`;
     this.rangeBadgeEl.textContent = `SEL #${this.selStart + 1}–#${this.selEnd + 1}`;
 
@@ -847,6 +1193,98 @@ export class DifficultyCurveEditor {
       const x = this._xForIndex(i);
       ctx.fillStyle = i === focusIdx ? def.color : '#7b9490';
       ctx.fillText(i === DIFFICULTY_CURVE_STEPS - 1 ? `${i + 1}+` : String(i + 1), x, plotB + 4);
+    }
+
+    // Bottom per-enemy dedicated Spawn Unlock Tracks
+    if (this.hasEnemyTrack) {
+      const markers = this._getEnemyMarkerPositions();
+      for (const m of markers) {
+        const isActive = m.def.id === this.dragEnemyId || m.def.id === this.hoverEnemyId;
+
+        // Individual lane background & horizontal rail
+        ctx.fillStyle = isActive ? 'rgba(243, 235, 209, 0.08)' : 'rgba(10, 20, 22, 0.45)';
+        ctx.fillRect(plotL, m.y - this.laneHeight * 0.44, plotW, this.laneHeight * 0.88);
+        ctx.strokeStyle = isActive ? m.def.color : 'rgba(243, 235, 209, 0.14)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(plotL, m.y);
+        ctx.lineTo(plotR, m.y);
+        ctx.stroke();
+
+        // Clickable enemy spawn icon button on the left margin of its own lane
+        const isIconHover = m.def.id === this.hoverSpawnIconId;
+        const btnW = Math.min(26, plotL - 8);
+        const btnH = this.laneHeight - 3;
+        const btnX = (plotL - btnW) * 0.5 - 1;
+        const btnY = m.y - btnH * 0.5;
+        ctx.fillStyle = isIconHover ? 'rgba(250, 204, 21, 0.25)' : 'rgba(18, 36, 40, 0.85)';
+        ctx.beginPath();
+        ctx.roundRect(btnX, btnY, btnW, btnH, 4);
+        ctx.fill();
+        ctx.lineWidth = isIconHover ? 1.5 : 1;
+        ctx.strokeStyle = isIconHover ? '#facc15' : 'rgba(243, 235, 209, 0.22)';
+        ctx.stroke();
+
+        ctx.font = '11px Segoe UI Emoji, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(m.def.icon, btnX + btnW * 0.5, m.y + 0.5);
+
+        // Repeated interval occurrences (semi-transparent)
+        for (const rep of m.repeats) {
+          ctx.save();
+          ctx.globalAlpha = 0.42;
+          const pillW = 22;
+          const pillH = 13;
+          ctx.fillStyle = 'rgba(14, 26, 29, 0.95)';
+          ctx.beginPath();
+          ctx.roundRect(rep.x - pillW * 0.5, m.y - pillH * 0.5, pillW, pillH, 5);
+          ctx.fill();
+          ctx.lineWidth = 1.2;
+          ctx.strokeStyle = m.def.color;
+          ctx.stroke();
+
+          ctx.font = 'bold 8.5px Consolas, monospace';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = '#f5efe0';
+          ctx.fillText(`#${rep.stage}`, rep.x, m.y + 0.5);
+          ctx.restore();
+        }
+
+        if (!m.visible) continue;
+
+        if (isActive) {
+          const lineX = this._xForIndex(m.idx);
+          ctx.strokeStyle = m.def.color;
+          ctx.globalAlpha = 0.65;
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath();
+          ctx.moveTo(lineX, plotT);
+          ctx.lineTo(lineX, m.y - 7);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.globalAlpha = 1.0;
+        }
+
+        // Draggable pill marker on the lane showing stage number
+        const pillW = 24;
+        const pillH = 14;
+        ctx.fillStyle = isActive ? m.def.color : 'rgba(14, 26, 29, 0.95)';
+        ctx.beginPath();
+        ctx.roundRect(m.x - pillW * 0.5, m.y - pillH * 0.5, pillW, pillH, 5);
+        ctx.fill();
+        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = m.def.color;
+        ctx.stroke();
+
+        ctx.font = 'bold 9px Consolas, monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = isActive ? '#0f1c1e' : '#f5efe0';
+        ctx.fillText(`#${m.stage}`, m.x, m.y + 0.5);
+      }
     }
 
     ctx.restore();
