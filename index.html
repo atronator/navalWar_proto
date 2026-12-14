@@ -85,7 +85,7 @@
             <span class="score-label">CASH</span>
             <span id="score-cash" class="score-val yellow">$0</span>
           </div>
-          <button id="btn-open-shop" class="shop-hud-btn" type="button" title="Open Harbor Upgrade Shop">🛒 SHOP</button>
+          <button id="btn-open-shop" class="shop-hud-btn" type="button" title="Upgrade Harbor Island">🏝️ ISLAND</button>
           <div class="divider"></div>
           <div class="score-block">
             <span class="score-label">CARGO</span>
@@ -200,6 +200,14 @@
             <span>Blast Debug Grid</span>
           </label>
           <div class="dbg-section-title" data-modes="uber">UBER DELIVERY</div>
+          <div class="dbg-row dbg-cash-row" data-modes="uber">
+            <span>Cash ($)</span>
+            <input type="number" id="dbg-uberCash" class="dbg-num-input" min="0" step="10" value="0" />
+            <div class="dbg-cash-btns">
+              <button type="button" id="btn-dbg-add-cash" class="dbg-mini-btn" title="Add $250">+$250</button>
+              <button type="button" id="btn-dbg-reset-cash" class="dbg-mini-btn" title="Reset Cash to $0">$0</button>
+            </div>
+          </div>
           <label class="dbg-row" data-modes="uber">
             <span>Cargo Count</span>
             <input type="range" id="dbg-uberCargoCount" min="2" max="18" step="1" value="8" />
@@ -219,6 +227,11 @@
             <span>Cargo Drag</span>
             <input type="range" id="dbg-uberCargoDrag" min="0" max="0.1" step="0.005" value="0.035" />
             <span class="dbg-val" id="val-uberCargoDrag">4%</span>
+          </label>
+          <label class="dbg-row" data-modes="uber">
+            <span>Cargo Elastic</span>
+            <input type="range" id="dbg-uberCargoElasticity" min="0" max="1" step="0.05" value="0.35" />
+            <span class="dbg-val" id="val-uberCargoElasticity">35%</span>
           </label>
           <label class="dbg-row">
             <span>Boost Tank (s)</span>
@@ -742,25 +755,52 @@
       </div>
     </div>
 
-    <!-- Harbor Shop Modal (Uber Delivery) -->
-    <div id="harbor-shop-modal" class="shop-overlay hidden">
-      <div class="shop-card">
-        <div class="shop-header">
-          <div>
-            <div class="menu-badge" id="shop-badge">⚓ HARBOR DOCKED</div>
-            <h2 id="shop-title">HARBOR UPGRADE SHOP</h2>
-          </div>
+    <!-- 3D Harbor Island Upgrade Overlay (Uber Delivery) -->
+    <div id="harbor-shop-modal" class="island-view-overlay hidden">
+      <div class="island-topbar">
+        <div class="island-topbar-left">
+          <div class="menu-badge" id="shop-badge">⚓ HAMLET · TIER 1 · DELIVERY #1</div>
+          <span id="shop-next-order" class="shop-next-order">Current Order: 3 Cargo</span>
+        </div>
+        <div id="island-building-pills" class="island-building-pills"></div>
+        <div class="island-topbar-right">
           <div class="shop-wallet">
             <span class="shop-wallet-label">CASH</span>
             <strong id="shop-cash-balance" class="shop-wallet-val">$0</strong>
           </div>
+          <button id="btn-shop-sail" class="primary-btn island-sail-btn" type="button">⛵ SET SAIL</button>
         </div>
-        <div id="shop-summary" class="shop-summary"></div>
-        <div id="harbor-shop-grid" class="shop-grid"></div>
-        <div class="shop-footer">
-          <span id="shop-next-order" class="shop-next-order">Next Order: 3 Cargo</span>
-          <button id="btn-shop-sail" class="primary-btn" type="button">⛵ SET SAIL</button>
+      </div>
+
+      <div class="island-body">
+        <div class="island-hint-pill">Drag to orbit · Scroll to zoom · Click any building or glowing plot</div>
+
+        <aside id="island-inspector" class="island-inspector">
+        <div id="island-inspector-empty" class="island-inspector-empty">
+          <div class="island-empty-icon">🏝️</div>
+          <div class="island-empty-title">HARBOR ISLAND</div>
+          <p class="island-empty-sub">Click any <strong>building</strong> or <strong>glowing plot</strong> on the island (or a district above) to construct buildings and unlock ship upgrades.</p>
         </div>
+        <div id="island-inspector-content" class="hidden">
+          <div class="inspector-head">
+            <div>
+              <div id="inspector-category" class="inspector-category">HARBOR INDUSTRY</div>
+              <h2 id="inspector-title" class="inspector-title">⚓ Shipyard</h2>
+            </div>
+            <span id="inspector-level" class="shop-item-lvl">Not Built</span>
+          </div>
+          <p id="inspector-desc" class="inspector-desc"></p>
+          <button id="btn-build-upgrade" class="shop-buy-btn inspector-build-btn" type="button">BUILD · $70</button>
+          <div id="inspector-upgrades-section">
+            <div class="inspector-section-label">BUILDING UPGRADES</div>
+            <div id="harbor-shop-grid" class="inspector-upgrades-grid"></div>
+          </div>
+          <div id="inspector-eco-note" class="inspector-eco-note hidden">
+            <strong>🌿 Island Ecosystem</strong>
+            <span>Does not alter ship stats. Grows Harbor Island life &amp; Town Tier, with future ecosystem hooks planned.</span>
+          </div>
+        </div>
+      </aside>
       </div>
     </div>
 

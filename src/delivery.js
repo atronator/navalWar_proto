@@ -16,6 +16,7 @@ import { toonMat, addInkEdges } from './toon.js';
 import { sound } from './audio.js';
 
 const UP_Y = new THREE.Vector3(0, 1, 0);
+const UBER_CASH_STORAGE_KEY = 'broadside_uber_cash_v1';
 const _tmpVec = new THREE.Vector3();
 const _awayVec = new THREE.Vector3();
 const _tmpQuat = new THREE.Quaternion();
@@ -430,19 +431,29 @@ function buildHarborZoneMesh(radius) {
 }
 
 export class DeliveryManager {
-  constructor(scene, onToast, onHardWave, onTimeUp = null, onUiPulse = null, onStatPulse = null) {
+  constructor(
+    scene,
+    onToast,
+    onHardWave,
+    onTimeUp = null,
+    onUiPulse = null,
+    onStatPulse = null,
+    onOrderComplete = null
+  ) {
     this.scene = scene;
     this.onToast = onToast;
     this.onHardWave = onHardWave;
     this.onTimeUp = onTimeUp;
     this.onUiPulse = onUiPulse;
     this.onStatPulse = onStatPulse;
+    this.onOrderComplete = onOrderComplete;
 
     this.active = false;
     this.score = 0;
-    this.cash = 0;
+    this.cash = this._loadStoredCash();
     this.shopOpen = false;
     this.permLevels = this._createDefaultPermLevels();
+    this.buildingLevels = this._createDefaultBuildingLevels();
     this.deliveredTotal = 0;
     this.bestCombo = 0;
     this.turn = 1;
@@ -554,18 +565,56 @@ export class DeliveryManager {
     const d = worldSurfaceDistance(leaderPos, c.position);
     const away = worldTangentDirection(leaderPos, leaderUp, c.position, _awayVec);
 
+    const elasticity = Math.max(0, Math.min(1, BASE_SHIP_STATS.uberCargoElasticity ?? 0.35));
     if (away && d > 0.01) {
-      if (d > targetDist) {
-        const desiredX = leaderPos.x + away.x * targetDist;
-        const desiredY = leaderPos.y + away.y * targetDist;
-        const desiredZ = leaderPos.z + away.z * targetDist;
-        const pull = Math.min(1, dt * 15);
-        c.position.x += (desiredX - c.position.x) * pull;
-        c.position.y += (desiredY - c.position.y) * pull;
-        c.position.z += (desiredZ - c.position.z) * pull;
-      } else if (d < targetDist * 0.72) {
-        const push = (targetDist * 0.72 - d) * Math.min(1, dt * 6);
-        c.position.addScaledVector(away, push);
+      if (elasticity <= 0.001) {
+        if (c.vel) c.vel.set(0, 0, 0);
+        if (d > targetDist) {
+          const desiredX = leaderPos.x + away.x * targetDist;
+          const desiredY = leaderPos.y + away.y * targetDist;
+          const desiredZ = leaderPos.z + away.z * targetDist;
+          const pull = Math.min(1, dt * 15);
+          c.position.x += (desiredX - c.position.x) * pull;
+          c.position.y += (desiredY - c.position.y) * pull;
+          c.position.z += (desiredZ - c.position.z) * pull;
+        } else if (d < targetDist * 0.72) {
+          const push = (targetDist * 0.72 - d) * Math.min(1, dt * 6);
+          c.position.addScaledVector(away, push);
+        }
+      } else {
+        if (!c.vel) c.vel = new THREE.Vector3();
+        // Damped spring toward targetDist behind leader (higher elasticity = softer spring + lower damping)
+        const stiffness = 85 - elasticity * 69;
+        const damping = 14 - elasticity * 10.2;
+        const stepDt = Math.min(0.05, dt);
+
+        if (d > targetDist) {
+          const desiredX = leaderPos.x + away.x * targetDist;
+          const desiredY = leaderPos.y + away.y * targetDist;
+          const desiredZ = leaderPos.z + away.z * targetDist;
+          c.vel.x += (desiredX - c.position.x) * stiffness * stepDt;
+          c.vel.y += (desiredY - c.position.y) * stiffness * stepDt;
+          c.vel.z += (desiredZ - c.position.z) * stiffness * stepDt;
+        } else if (d < targetDist * 0.72) {
+          const pushDist = targetDist * 0.72 - d;
+          c.vel.addScaledVector(away, pushDist * stiffness * 0.55 * stepDt);
+        }
+
+        const dampFactor = Math.exp(-damping * stepDt);
+        c.vel.multiplyScalar(dampFactor);
+
+        // Keep velocity tangent to surface and clamp to avoid slingshot spikes
+        if (board) {
+          c.vel.y = 0;
+        } else {
+          const radial = c.vel.dot(c.up);
+          c.vel.addScaledVector(c.up, -radial);
+        }
+        const maxSpd = 65;
+        if (c.vel.lengthSq() > maxSpd * maxSpd) {
+          c.vel.setLength(maxSpd);
+        }
+        c.position.addScaledVector(c.vel, stepDt);
       }
     }
 
@@ -613,6 +662,50 @@ export class DeliveryManager {
     }
   }
 
+  _loadStoredCash() {
+    try {
+      const raw = window.localStorage.getItem(UBER_CASH_STORAGE_KEY);
+      if (raw === null) return 0;
+      const parsed = Math.floor(Number(raw));
+      return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  _saveStoredCash() {
+    try {
+      window.localStorage.setItem(
+        UBER_CASH_STORAGE_KEY,
+        String(Math.max(0, Math.floor(this.cash || 0)))
+      );
+    } catch {
+      // Ignore storage quota/privacy mode errors
+    }
+  }
+
+  setCash(amount) {
+    const val = Math.floor(Number(amount) || 0);
+    this.cash = Number.isFinite(val) ? Math.max(0, val) : 0;
+    this._saveStoredCash();
+    return this.cash;
+  }
+
+  addCash(delta) {
+    return this.setCash((this.cash || 0) + (Number(delta) || 0));
+  }
+
+  _createDefaultBuildingLevels() {
+    return {
+      shipyard: 0,
+      foundry: 0,
+      sailmaker: 0,
+      defense: 0,
+      eco_market: 0,
+      eco_garden: 0,
+    };
+  }
+
   _createDefaultPermLevels() {
     return {
       shipSpeed: 1,
@@ -638,9 +731,10 @@ export class DeliveryManager {
     this.clear();
     this.active = true;
     this.score = 0;
-    this.cash = 0;
+    this.cash = this._loadStoredCash();
     this.shopOpen = false;
     this.permLevels = this._createDefaultPermLevels();
+    this.buildingLevels = this._createDefaultBuildingLevels();
     this.deliveredTotal = 0;
     this.bestCombo = 0;
     this.turn = 1;
@@ -837,13 +931,13 @@ export class DeliveryManager {
     if (!this.active) return;
     for (const dc of this.deliveringCrates) {
       this.score += dc.pts;
-      this.cash += dc.pts;
+      this.addCash(dc.pts);
       this.scene.remove(dc.crate.visual.group);
     }
     this.deliveringCrates = [];
     for (const cu of this.cashingUpgrades) {
       this.score += cu.pts;
-      this.cash += cu.cash;
+      this.addCash(cu.cash);
     }
     this.cashingUpgrades = [];
   }
@@ -1892,6 +1986,11 @@ export class DeliveryManager {
           this.ropeLine.visible = false;
 
           this.turn += 1;
+          this.onOrderComplete?.(
+            this.permLevels,
+            Math.max(0, this.turn - 1),
+            this.buildingLevels
+          );
           const next = this._rollNextOrder(this.turn);
           this.requiredQuota = next.quota;
           this.requiredVipQuota = next.vipQuota;
@@ -1994,7 +2093,7 @@ export class DeliveryManager {
         this.scene.remove(dc.crate.visual.group);
         this.deliveringCrates.splice(i, 1);
         this.score += dc.pts;
-        this.cash += dc.pts;
+        this.addCash(dc.pts);
         this.onUiPulse?.('points');
         this.onUiPulse?.('cash');
         this._spawnBurstParticles(this.harborPos, dc.crate.isVip ? 0xfde047 : 0x4ade80, 9);
@@ -2017,7 +2116,7 @@ export class DeliveryManager {
             if (cu.key === 'cannonRange' || cu.key === 'blastRadius') player._rebuildAimGuides?.();
           }
         }
-        this.cash += cu.cash;
+        this.addCash(cu.cash);
         this.score += cu.pts;
         this.onUiPulse?.('cash');
         this.onUiPulse?.('points');

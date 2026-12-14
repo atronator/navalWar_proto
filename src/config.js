@@ -69,6 +69,7 @@ export const DEFAULT_SHIP_STATS = {
   uberMaxCargo: 7,        // Base max cargo capacity player can tow (mission = maxCargo - 4)
   uberCargoSpacing: 4.6,  // Follow distance between towed cargo trailers
   uberCargoDrag: 0.035,   // Speed penalty per towed crate (0 - 0.12)
+  uberCargoElasticity: 0.35, // Spring elasticity of towed cargo chain (0 = rigid, 1 = bouncy)
   uberWaveInterval: 45,   // Seconds between hard enemy waves in Uber Delivery
   uberBoostDuration: 6.0, // Duration of Speed Boost pickup (seconds)
   uberBoostMult: 1.55,    // Speed multiplier while Speed Boost is active

@@ -24,6 +24,7 @@ import {
   randomSphereDir,
 } from './planet.js';
 import { createEnvironment } from './environment.js';
+import { BUILDING_HUBS, BUILDING_HUB_MAP } from './islandTown.js';
 import { createPostPipeline } from './post.js';
 import { enableRealShadows } from './toon.js';
 import { Ship } from './ship.js';
@@ -335,17 +336,35 @@ const deliveryManager = new DeliveryManager(
   (statKey, cashAmount) => {
     hud.pulseStat(statKey);
     if (cashAmount) hud.showUpgradeCashOutPop(statKey, cashAmount);
+  },
+  (permLevels, completedDeliveries, buildingLevels) => {
+    environment.syncHarborTown(permLevels, completedDeliveries, true, buildingLevels);
   }
 );
 combat.setDeliveryManager(deliveryManager);
 
-// ---- Harbor Upgrade Shop (Uber Delivery) ----
+// ---- Harbor Island Upgrade View (Uber Delivery) ----
 const harborShopModal = document.getElementById('harbor-shop-modal');
 const harborShopGrid = document.getElementById('harbor-shop-grid');
 const shopCashBalanceEl = document.getElementById('shop-cash-balance');
-const shopSummaryEl = document.getElementById('shop-summary');
 const shopNextOrderEl = document.getElementById('shop-next-order');
 const shopBadgeEl = document.getElementById('shop-badge');
+const islandPillsEl = document.getElementById('island-building-pills');
+const islandInspectorEmptyEl = document.getElementById('island-inspector-empty');
+const islandInspectorContentEl = document.getElementById('island-inspector-content');
+const inspectorCategoryEl = document.getElementById('inspector-category');
+const inspectorTitleEl = document.getElementById('inspector-title');
+const inspectorLevelEl = document.getElementById('inspector-level');
+const inspectorDescEl = document.getElementById('inspector-desc');
+const btnBuildUpgradeEl = document.getElementById('btn-build-upgrade');
+const inspectorUpgradesSectionEl = document.getElementById('inspector-upgrades-section');
+const inspectorEcoNoteEl = document.getElementById('inspector-eco-note');
+
+let selectedBuildingId = null;
+let islandViewYaw = 0.35;
+let islandViewPitch = 0.56;
+let islandViewDist = 44;
+let islandDragState = null;
 
 const HARBOR_SHOP_ITEMS = [
   { key: 'cannonCount', icon: '🔫', name: 'Extra Cannon', desc: '+1 cannon per broadside', baseCost: 90, stepCost: 70, maxLv: 8 },
@@ -370,31 +389,137 @@ function getShopItemCost(item) {
   return item.baseCost + bought * item.stepCost;
 }
 
+function updateHarborShopBadge() {
+  if (!shopBadgeEl) return;
+  const town = environment.getHarborTownTier();
+  shopBadgeEl.textContent = `⚓ ${town.label.toUpperCase()} · TIER ${town.tier} · DELIVERY #${deliveryManager.turn}`;
+}
+
+function getBuildingCost(hub, curLv) {
+  return hub.buildCost + curLv * hub.stepCost;
+}
+
+function selectIslandBuilding(buildingId) {
+  selectedBuildingId = buildingId && BUILDING_HUB_MAP[buildingId] ? buildingId : null;
+  environment.getIslandTown()?.setSelectedBuilding(selectedBuildingId);
+  renderHarborShop();
+}
+
+function pickIslandBuildingAt(clientX, clientY) {
+  const town = environment.getIslandTown();
+  if (!town) return null;
+  const meshes = town.getInteractiveMeshes();
+  if (!meshes.length) return null;
+  const rect = renderer.domElement.getBoundingClientRect();
+  _mouseNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+  _mouseNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+  _raycaster.setFromCamera(_mouseNdc, camera);
+  const hits = _raycaster.intersectObjects(meshes, false);
+  for (const hit of hits) {
+    const id = hit.object?.userData?.buildingId;
+    if (id && BUILDING_HUB_MAP[id]) return id;
+  }
+  return null;
+}
+
 function renderHarborShop() {
   if (!harborShopGrid || !player) return;
+  updateHarborShopBadge();
   if (shopCashBalanceEl) shopCashBalanceEl.textContent = `$${deliveryManager.cash || 0}`;
+
+  if (islandPillsEl) {
+    islandPillsEl.innerHTML = '';
+    for (const hub of BUILDING_HUBS) {
+      const lv = deliveryManager.buildingLevels?.[hub.id] || 0;
+      const pill = document.createElement('button');
+      pill.type = 'button';
+      pill.className = `island-pill-btn${hub.isEcosystem ? ' eco' : ''}${selectedBuildingId === hub.id ? ' active' : ''}`;
+      pill.textContent = `${hub.icon} ${hub.name} ${lv > 0 ? `Lv.${lv}` : 'Plot'}`;
+      pill.addEventListener('click', () => selectIslandBuilding(hub.id));
+      islandPillsEl.appendChild(pill);
+    }
+  }
+
+  const hub = selectedBuildingId ? BUILDING_HUB_MAP[selectedBuildingId] : null;
+  if (!hub) {
+    islandInspectorEmptyEl?.classList.remove('hidden');
+    islandInspectorContentEl?.classList.add('hidden');
+    return;
+  }
+
+  islandInspectorEmptyEl?.classList.add('hidden');
+  islandInspectorContentEl?.classList.remove('hidden');
+
+  const bLv = deliveryManager.buildingLevels?.[hub.id] || 0;
+  if (inspectorCategoryEl) inspectorCategoryEl.textContent = hub.category;
+  if (inspectorTitleEl) inspectorTitleEl.textContent = `${hub.icon} ${hub.name}`;
+  if (inspectorLevelEl) {
+    inspectorLevelEl.textContent = bLv > 0 ? `Lv.${bLv}/${hub.maxLv}` : 'Not Built';
+  }
+  if (inspectorDescEl) inspectorDescEl.textContent = hub.desc;
+
+  if (btnBuildUpgradeEl) {
+    const bCost = getBuildingCost(hub, bLv);
+    const isMax = bLv >= hub.maxLv;
+    btnBuildUpgradeEl.disabled = isMax || (deliveryManager.cash || 0) < bCost;
+    btnBuildUpgradeEl.textContent = isMax
+      ? 'MAX BUILDING LEVEL'
+      : bLv === 0
+        ? `BUILD ${hub.name.toUpperCase()} · $${bCost}`
+        : `UPGRADE TO LV.${bLv + 1} · $${bCost}`;
+    btnBuildUpgradeEl.onclick = () => {
+      if (bLv >= hub.maxLv || (deliveryManager.cash || 0) < bCost) return;
+      deliveryManager.addCash(-bCost);
+      deliveryManager.buildingLevels[hub.id] = bLv + 1;
+      environment.syncHarborTown(
+        deliveryManager.permLevels,
+        Math.max(0, deliveryManager.turn - 1),
+        true,
+        deliveryManager.buildingLevels
+      );
+      sound.playPickup();
+      hud.pulseMetric('cash');
+      renderHarborShop();
+    };
+  }
+
+  if (hub.isEcosystem) {
+    inspectorUpgradesSectionEl?.classList.add('hidden');
+    inspectorEcoNoteEl?.classList.remove('hidden');
+    harborShopGrid.innerHTML = '';
+    return;
+  }
+
+  inspectorUpgradesSectionEl?.classList.remove('hidden');
+  inspectorEcoNoteEl?.classList.add('hidden');
   harborShopGrid.innerHTML = '';
 
-  for (const item of HARBOR_SHOP_ITEMS) {
+  const visibleItems = HARBOR_SHOP_ITEMS.filter((it) => hub.shipUpgrades.includes(it.key));
+  for (const item of visibleItems) {
     const card = document.createElement('div');
     card.className = 'shop-item';
 
     const cost = getShopItemCost(item);
     let lvText = 'INSTANT';
-    let disabled = (deliveryManager.cash || 0) < cost;
-    let btnText = `BUY · $${cost}`;
+    let disabled = bLv === 0 || (deliveryManager.cash || 0) < cost;
+    let btnText = bLv === 0 ? `LOCKED · BUILD LV.1` : `BUY · $${cost}`;
 
     if (!item.instant) {
       const curLv = deliveryManager.permLevels[item.key] || 1;
+      const allowedMax =
+        bLv <= 0 ? 0 : bLv >= hub.maxLv ? item.maxLv : Math.min(item.maxLv, bLv * 3);
       lvText = `Lv.${curLv}/${item.maxLv}`;
-      if (curLv >= item.maxLv) {
+      if (bLv > 0 && curLv >= item.maxLv) {
         disabled = true;
         btnText = 'MAXED';
+      } else if (bLv > 0 && curLv >= allowedMax) {
+        disabled = true;
+        btnText = `NEED ${hub.name.toUpperCase()} LV.${bLv + 1}`;
       }
-    } else if (item.key === 'repairInstant' && player.hp >= player.maxHp - 0.5) {
+    } else if (bLv > 0 && item.key === 'repairInstant' && player.hp >= player.maxHp - 0.5) {
       disabled = true;
       btnText = 'FULL HP';
-    } else if (item.key === 'boostInstant' && (player.boostGauge ?? 0) >= 0.995) {
+    } else if (bLv > 0 && item.key === 'boostInstant' && (player.boostGauge ?? 0) >= 0.995) {
       disabled = true;
       btnText = 'FULL BOOST';
     }
@@ -415,21 +540,22 @@ function renderHarborShop() {
     btn.disabled = disabled;
     btn.textContent = btnText;
     btn.addEventListener('click', () => {
-      if ((deliveryManager.cash || 0) < cost) return;
+      if (bLv <= 0 || (deliveryManager.cash || 0) < cost) return;
       if (item.key === 'repairInstant') {
         if (player.hp >= player.maxHp - 0.5) return;
-        deliveryManager.cash -= cost;
+        deliveryManager.addCash(-cost);
         player.hp = Math.min(player.maxHp, player.hp + 40);
         player._updateHealthBar?.();
         player._updateEnergyRing?.();
       } else if (item.key === 'boostInstant') {
         if ((player.boostGauge ?? 0) >= 0.995) return;
-        deliveryManager.cash -= cost;
+        deliveryManager.addCash(-cost);
         player.boostGauge = 1.0;
       } else {
         const curLv = deliveryManager.permLevels[item.key] || 1;
-        if (curLv >= item.maxLv) return;
-        deliveryManager.cash -= cost;
+        const allowedMax = bLv >= hub.maxLv ? item.maxLv : Math.min(item.maxLv, bLv * 3);
+        if (curLv >= item.maxLv || curLv >= allowedMax) return;
+        deliveryManager.addCash(-cost);
         deliveryManager.permLevels[item.key] = curLv + 1;
         player.levels[item.key] = Math.min(item.maxLv, Math.max(curLv + 1, (player.levels[item.key] || 1) + 1));
         if (item.key === 'cannonCount') player._rebuildCannons?.();
@@ -443,6 +569,12 @@ function renderHarborShop() {
           player._updateHealthBar?.();
           player._updateEnergyRing?.();
         }
+        environment.syncHarborTown(
+          deliveryManager.permLevels,
+          Math.max(0, deliveryManager.turn - 1),
+          true,
+          deliveryManager.buildingLevels
+        );
       }
       sound.playPickup();
       hud.pulseMetric('cash');
@@ -458,22 +590,34 @@ function openHarborShop() {
   if (!harborShopModal || phase !== 'playing' || mode !== 'uber' || !deliveryManager.active) return;
   resetChargeState();
   deliveryManager.shopOpen = true;
-  if (shopBadgeEl) shopBadgeEl.textContent = `⚓ HARBOR SHOP · DELIVERY #${deliveryManager.turn}`;
-  if (shopSummaryEl) {
-    shopSummaryEl.innerHTML = `Spend earned <strong style="color:#facc15">Cash</strong> on permanent ship upgrades. Temporary sea pickups automatically convert into Cash &amp; Points when you dock.`;
-  }
+  selectedBuildingId = null;
+  islandViewYaw = 0.35;
+  islandViewPitch = 0.56;
+  islandViewDist = 44;
+  environment.getIslandTown()?.setSelectedBuilding(null);
+  environment.getIslandTown()?.setHoveredBuilding(null);
+  updateHarborShopBadge();
   if (shopNextOrderEl) {
     const vipTxt = deliveryManager.requiredVipQuota > 0 ? ` (+★${deliveryManager.requiredVipQuota} VIP)` : '';
     shopNextOrderEl.textContent = `Current Order: ${deliveryManager.requiredQuota} Cargo${vipTxt}`;
   }
   renderHarborShop();
+  document.getElementById('hud')?.classList.add('hidden');
   harborShopModal.classList.remove('hidden');
 }
 
 function closeHarborShop(resumeOrderTimer = false) {
   if (!harborShopModal) return;
   harborShopModal.classList.add('hidden');
+  if (phase === 'playing') {
+    document.getElementById('hud')?.classList.remove('hidden');
+  }
   deliveryManager.shopOpen = false;
+  selectedBuildingId = null;
+  islandDragState = null;
+  environment.getIslandTown()?.setSelectedBuilding(null);
+  environment.getIslandTown()?.setHoveredBuilding(null);
+  renderer.domElement.style.cursor = 'default';
   if (resumeOrderTimer && player && mode === 'uber' && deliveryManager.active) {
     player.resetLevelsToBaseline?.(deliveryManager.permLevels);
   }
@@ -778,6 +922,7 @@ function startBackgroundDemo() {
 
 function startNewGame() {
   closeHarborShop(false);
+  environment.resetHarborTown();
   sound.init();
   applyModeTopology();
   clearEntities();
@@ -1227,6 +1372,19 @@ function getAimForClientPoint(clientX, clientY) {
 }
 
 renderer.domElement.addEventListener('mousedown', (e) => {
+  if (deliveryManager.shopOpen) {
+    e.preventDefault();
+    islandDragState = {
+      startX: e.clientX,
+      startY: e.clientY,
+      lastX: e.clientX,
+      lastY: e.clientY,
+      dragged: false,
+      button: e.button,
+    };
+    return;
+  }
+
   if (e.altKey || e.button === 1) {
     e.preventDefault();
     isOrbiting = true;
@@ -1255,6 +1413,27 @@ renderer.domElement.addEventListener('mousedown', (e) => {
 });
 
 window.addEventListener('mousemove', (e) => {
+  if (deliveryManager.shopOpen) {
+    if (islandDragState) {
+      const totalMove = Math.hypot(e.clientX - islandDragState.startX, e.clientY - islandDragState.startY);
+      if (totalMove > 4) islandDragState.dragged = true;
+      if (islandDragState.dragged) {
+        const dx = e.clientX - islandDragState.lastX;
+        const dy = e.clientY - islandDragState.lastY;
+        islandViewYaw -= dx * 0.007;
+        islandViewPitch = Math.max(0.28, Math.min(1.28, islandViewPitch + dy * 0.0055));
+        renderer.domElement.style.cursor = 'grabbing';
+      }
+      islandDragState.lastX = e.clientX;
+      islandDragState.lastY = e.clientY;
+    } else if (!e.target?.closest?.('.island-inspector, .island-topbar')) {
+      const hovered = pickIslandBuildingAt(e.clientX, e.clientY);
+      environment.getIslandTown()?.setHoveredBuilding(hovered);
+      renderer.domElement.style.cursor = hovered ? 'pointer' : 'grab';
+    }
+    return;
+  }
+
   if (!isOrbiting) {
     renderer.domElement.style.cursor = e.altKey ? 'grab' : 'default';
     if (phase === 'playing' && player && player.alive && mouseAim.active) {
@@ -1276,6 +1455,21 @@ window.addEventListener('mousemove', (e) => {
 });
 
 window.addEventListener('mouseup', (e) => {
+  if (deliveryManager.shopOpen && islandDragState) {
+    const wasClick = !islandDragState.dragged && islandDragState.button === 0;
+    islandDragState = null;
+    if (wasClick && !e.target?.closest?.('.island-inspector, .island-topbar')) {
+      const picked = pickIslandBuildingAt(e.clientX, e.clientY);
+      if (picked) {
+        sound.init();
+        selectIslandBuilding(picked);
+      }
+    }
+    const hovered = pickIslandBuildingAt(e.clientX, e.clientY);
+    renderer.domElement.style.cursor = hovered ? 'pointer' : 'grab';
+    return;
+  }
+
   if (isOrbiting) {
     isOrbiting = false;
     renderer.domElement.style.cursor = 'default';
@@ -1298,9 +1492,13 @@ window.addEventListener(
   (e) => {
     if (
       e.target?.closest?.(
-        '#debug-panel, #curves-floating-panel, #harbor-shop-modal, #tutorial-modal, #menu-overlay, #gameover-overlay'
+        '#debug-panel, #curves-floating-panel, .island-inspector, .island-topbar, #tutorial-modal, #menu-overlay, #gameover-overlay'
       )
     ) {
+      return;
+    }
+    if (deliveryManager.shopOpen) {
+      islandViewDist = Math.max(24, Math.min(72, islandViewDist + e.deltaY * 0.035));
       return;
     }
     cameraZoom = Math.max(0.45, Math.min(2.8, cameraZoom + e.deltaY * 0.0009));
@@ -1485,6 +1683,10 @@ const debugCloseBtn = document.getElementById('btn-debug-close');
 function toggleDebugPanel() {
   const isHidden = debugPanel.classList.toggle('hidden');
   debugBtn.classList.toggle('active', !isHidden);
+  if (!isHidden) {
+    const uberCashEl = document.getElementById('dbg-uberCash');
+    if (uberCashEl) uberCashEl.value = String(deliveryManager.cash || 0);
+  }
 }
 debugBtn.addEventListener('click', toggleDebugPanel);
 debugCloseBtn.addEventListener('click', toggleDebugPanel);
@@ -1532,6 +1734,7 @@ const debugSliderKeys = [
   'uberMaxCargo',
   'uberCargoSpacing',
   'uberCargoDrag',
+  'uberCargoElasticity',
   'uberWaveInterval',
   'uberBoostDuration',
   'uberBoostMult',
@@ -1729,7 +1932,12 @@ function formatDebugVal(key, val) {
   ) {
     return val.toFixed(2);
   }
-  if (key === 'uberCargoDrag' || key === 'uberVipBonus' || key === 'enemyDropChance') {
+  if (
+    key === 'uberCargoDrag' ||
+    key === 'uberCargoElasticity' ||
+    key === 'uberVipBonus' ||
+    key === 'enemyDropChance'
+  ) {
     return `${Math.round(val * 100)}%`;
   }
   return val.toFixed(1);
@@ -1791,6 +1999,8 @@ function syncDebugInputs() {
   }
   const shotPatEl = document.getElementById('dbg-ironcladShotPattern');
   if (shotPatEl) shotPatEl.value = BASE_SHIP_STATS.ironcladShotPattern || 'linear';
+  const uberCashEl = document.getElementById('dbg-uberCash');
+  if (uberCashEl) uberCashEl.value = String(deliveryManager.cash || 0);
   curveEditor?.refresh();
 }
 
@@ -1854,6 +2064,37 @@ for (const key of debugSliderKeys) {
     }
   });
 }
+
+function applyDebugCash(amount) {
+  const next = deliveryManager.setCash(amount);
+  const uberCashEl = document.getElementById('dbg-uberCash');
+  if (uberCashEl && document.activeElement !== uberCashEl) {
+    uberCashEl.value = String(next);
+  }
+  hud.pulseMetric('cash');
+  if (deliveryManager.shopOpen) renderHarborShop();
+}
+
+const dbgUberCashEl = document.getElementById('dbg-uberCash');
+dbgUberCashEl?.addEventListener('input', () => {
+  const raw = Number(dbgUberCashEl.value);
+  if (!Number.isFinite(raw)) return;
+  applyDebugCash(raw);
+});
+dbgUberCashEl?.addEventListener('change', () => {
+  const next = deliveryManager.setCash(dbgUberCashEl.value);
+  dbgUberCashEl.value = String(next);
+  hud.pulseMetric('cash');
+  if (deliveryManager.shopOpen) renderHarborShop();
+});
+document.getElementById('btn-dbg-add-cash')?.addEventListener('click', () => {
+  applyDebugCash((deliveryManager.cash || 0) + 250);
+  if (dbgUberCashEl) dbgUberCashEl.value = String(deliveryManager.cash || 0);
+});
+document.getElementById('btn-dbg-reset-cash')?.addEventListener('click', () => {
+  applyDebugCash(0);
+  if (dbgUberCashEl) dbgUberCashEl.value = '0';
+});
 
 document.getElementById('dbg-rainEnabled')?.addEventListener('change', (e) => {
   BASE_SHIP_STATS.rainEnabled = e.target.checked;
@@ -2173,7 +2414,25 @@ function animate(now) {
         .addScaledVector(_orbitBack, Math.cos(0.62) * dist);
       camera.up.set(0, 1, 0);
       camera.lookAt(_lookTarget);
-    } else if (player) {
+    } else if (deliveryManager.shopOpen && environment.getHarborIslandEntry()) {
+    const islEntry = environment.getHarborIslandEntry();
+    _prevCamUp.copy(camUp);
+    camUp.lerp(islEntry.cfg.dir, Math.min(1, dt * 6.0)).normalize();
+    _deltaQuat.setFromUnitVectors(_prevCamUp, camUp);
+    camRefFwd.applyQuaternion(_deltaQuat);
+    camRefFwd.addScaledVector(camUp, -camRefFwd.dot(camUp)).normalize();
+
+    _orbitBack.copy(camRefFwd).negate().applyAxisAngle(camUp, islandViewYaw).normalize();
+    _lookTarget.copy(camUp).multiplyScalar(R + 3.2);
+
+    camera.position
+      .copy(_lookTarget)
+      .addScaledVector(camUp, Math.sin(islandViewPitch) * islandViewDist)
+      .addScaledVector(_orbitBack, Math.cos(islandViewPitch) * islandViewDist);
+
+    camera.up.copy(camUp);
+    camera.lookAt(_lookTarget);
+  } else if (player) {
       // Follow ship gently while keeping the cutaway geological edges, waterfall & fortress framed!
       const followWeight = cameraZoom < 0.85 ? 0.68 : cameraZoom > 1.25 ? 0.12 : 0.34;
       _desiredTarget.set(
@@ -2211,6 +2470,24 @@ function animate(now) {
     );
     camera.lookAt(0, 0, 0);
     _focusPoint.copy(camera.position).setLength(R);
+  } else if (deliveryManager.shopOpen && environment.getHarborIslandEntry()) {
+    const islEntry = environment.getHarborIslandEntry();
+    _prevCamUp.copy(camUp);
+    camUp.lerp(islEntry.cfg.dir, Math.min(1, dt * 6.0)).normalize();
+    _deltaQuat.setFromUnitVectors(_prevCamUp, camUp);
+    camRefFwd.applyQuaternion(_deltaQuat);
+    camRefFwd.addScaledVector(camUp, -camRefFwd.dot(camUp)).normalize();
+
+    _orbitBack.copy(camRefFwd).negate().applyAxisAngle(camUp, islandViewYaw).normalize();
+    _lookTarget.copy(camUp).multiplyScalar(R + 3.2);
+
+    camera.position
+      .copy(_lookTarget)
+      .addScaledVector(camUp, Math.sin(islandViewPitch) * islandViewDist)
+      .addScaledVector(_orbitBack, Math.cos(islandViewPitch) * islandViewDist);
+
+    camera.up.copy(camUp);
+    camera.lookAt(_lookTarget);
   } else if (player) {
     // Smoothly parallel-transport the camera tangent frame as player sails around the planet!
     _prevCamUp.copy(camUp);

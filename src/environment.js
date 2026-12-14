@@ -9,6 +9,7 @@ import {
 } from './planet.js';
 import { toonMat, glowMat, addInkEdges, enableRealShadows, setSurfaceWetLine } from './toon.js';
 import { createWaterMaterial } from './water.js';
+import { IslandTown, TOWN_SLOTS } from './islandTown.js';
 
 const SUN_DIR = new THREE.Vector3(140, 185, 110).normalize();
 // Cool back light opposite the default camera: rims silhouettes and lays a glitter path on the water
@@ -193,6 +194,7 @@ export function createEnvironment(scene, renderer) {
     rowboats: [],
     gulls: [],
     clouds: [],
+    islandTown: null,
   };
 
   const UP_Y = new THREE.Vector3(0, 1, 0);
@@ -256,6 +258,28 @@ export function createEnvironment(scene, renderer) {
     setTopology,
     setWaterPalette,
     updateWorldScale,
+    syncHarborTown(permLevels, completedDeliveries, animate = true, buildingLevels = {}) {
+      return (
+        animated.islandTown?.syncFromProgress(
+          permLevels,
+          completedDeliveries,
+          animate,
+          buildingLevels
+        ) || null
+      );
+    },
+    resetHarborTown() {
+      animated.islandTown?.reset();
+    },
+    getHarborTownTier() {
+      return animated.islandTown?.getTownTier() || { tier: 1, totalFloors: 2, label: 'Hamlet' };
+    },
+    getHarborIslandEntry() {
+      return islandEntries[0] || null;
+    },
+    getIslandTown() {
+      return animated.islandTown;
+    },
     update(time, dt) {
       const rainOn = Boolean(BASE_SHIP_STATS.rainEnabled);
 
@@ -326,6 +350,7 @@ export function createEnvironment(scene, renderer) {
       }
 
       rainSystem.update(dt, curR, rainOn);
+      animated.islandTown?.update(dt, time);
     },
   };
 }
@@ -450,13 +475,19 @@ function buildHarborIsland(cfg, seed, animated) {
 
   const deckY = plateauH + 0.32;
 
-  // Stylized coastal pines
+  // Stylized coastal pines (skip pines that would overlap Harbor Island town slots)
   const pineCount = cfg.palms + 2;
   for (let i = 0; i < pineCount; i++) {
     const a = (i / pineCount) * Math.PI * 2 + seed * 1.3;
     const dist = cfg.radius * (0.5 + ((i * 23) % 10) * 0.024);
+    const px = Math.cos(a) * dist;
+    const pz = Math.sin(a) * dist;
+    if (cfg.hasLighthouse) {
+      const overlapsSlot = TOWN_SLOTS.some((s) => Math.hypot(px - s.x, pz - s.z) < 2.4);
+      if (overlapsSlot) continue;
+    }
     const pine = buildPineTree(0.8 + ((i * 17) % 10) * 0.04);
-    pine.position.set(Math.cos(a) * dist, deckY, Math.sin(a) * dist);
+    pine.position.set(px, deckY, pz);
     group.add(pine);
   }
 
@@ -488,16 +519,9 @@ function buildHarborIsland(cfg, seed, animated) {
     lamp2.position.set(-cfg.radius * 0.28, deckY, cfg.radius * 0.35);
     group.add(lamp2);
 
-    const cottages = [
-      { x: -5.2, z: -4.2, rot: 0.45, roof: 0xc45f46, scale: 0.95 },
-      { x: 0.5, z: -6.2, rot: 0.42, roof: 0xc97352, scale: 0.88 },
-      { x: 3.4, z: -2.4, rot: 0.5, roof: 0x4b7683, scale: 0.84 },
-    ];
-    for (const c of cottages) {
-      const house = buildCottage(c.roof, c.scale);
-      house.position.set(c.x, deckY, c.z);
-      house.rotation.y = c.rot;
-      group.add(house);
+    const islandTown = new IslandTown(group, deckY);
+    if (!animated.islandTown) {
+      animated.islandTown = islandTown;
     }
 
     const pier = buildWoodenPier(9.0, animated.rowboats, seed);

@@ -41,6 +41,7 @@ flowchart LR
   main --> hud[hud.js]
   env --> water[water.js]
   env --> toon[toon.js]
+  env --> town[islandTown.js]
   main --> post[post.js]
   ships --> planet[planet.js]
   combat --> planet
@@ -93,6 +94,7 @@ The menu background is a live demo (`startBackgroundDemo`): AI ships sail with n
 | `src/hud.js` | `HudController`: DOM HUD, Cash & vertical left-side Upgrade Cash-Out Tray, off-screen directional edge arrows with distance fade, toasts, minimap canvas |
 | `src/audio.js` | `sound`: WebAudio one-shots, mute |
 | `src/environment.js` | Lights, studio IBL, both seas, islands, clouds, rain, lighthouse, braziers, cutaway slab |
+| `src/islandTown.js` | `IslandTown`, `TOWN_SLOTS`, `TOWN_PALETTES`, `DISTRICT_RULES`: data-driven Townscaper-style growing Harbor Island town synced to Uber Delivery upgrades and deliveries |
 | `src/water.js` | `createWaterMaterial`: lit ocean shader (foam web, shores, rain, waves) |
 | `src/toon.js` | `toonMat` (PBR surface presets), `glowMat`, wet-line band, faint edge lines, `enableRealShadows` |
 | `src/post.js` | `createPostPipeline`: MSAA HDR target, bloom, tilt-shift DOF, filmic grade |

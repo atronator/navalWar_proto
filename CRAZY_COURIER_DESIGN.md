@@ -1,36 +1,43 @@
-# Crazy Taxi Naval Courier — Future Mode Design
+# Crazy Delivery — Mode Design & Implementation Spec
 
-A future evolution of **Uber Delivery** (or a standalone 5th mode) inspired by *Crazy Taxi*: sail across a larger spherical ocean with multiple distinct port islands, pick up delivery contracts, locate/tow cargo at sea, fight pirates along the route to stack a live combat multiplier, and beat the countdown clock.
+A 5th game mode inspired by *Crazy Taxi*: sail across a large archipelago (default spherical globe `worldScale = 2.3`, toggleable to Flat Sea in Debug) with 7 themed islands, reef obstacles, pirates, and sea monsters.
 
 ---
 
 ## 1. Core Gameplay Loop
 
-1. **Dock & Accept Contract (Island A):**
-   - Sail into an active **Pickup Dock** zone beside any port island (marked with a beacon & color-coded ring).
-   - Accepting an order reveals:
-     - **Cargo Salvage Zone** (somewhere at sea along a route) *or* immediate dock load + target **Destination Island B**.
-     - **Base Payout** + **Time Limit / Time Extension** (`+Seconds` on completion).
-2. **Navigate with 3D Bow Arrow (*Crazy Taxi* style):**
-   - A large floating 3D directional arrow above/ahead of the player's flagship points tangentially along the sphere toward the current objective (Cargo Zone → Destination Island) so you can steer at full boost without staring at the minimap.
-3. **Find & Tow Cargo + Fight for Multiplier:**
-   - Collect the order's cargo crates at sea (towed behind your ship like trailers).
-   - Every enemy ship or monster destroyed during the active contract increases your live **Combat Multiplier** (e.g., `+0.25×` per enemy ship, `+0.10×` per bomb fish) and can drop bonus VIP crates.
-4. **Beat the Clock & Deliver (Island B):**
-   - Master arcade countdown timer (e.g. starts at `75s`).
-   - Delivering at Destination Island B awards **`Base × CombatMultiplier × SpeedBonus`** points, animates each crate into the dock with `+pts` popups, and grants **`+Time`** seconds onto the master clock.
-   - Run ends when either the **Timer hits `0`** or your **Flagship sinks**.
+1. **Sea-Chart Mission Dispatch (Uber-style Map Popup):**
+   - At match start and whenever docking at any island's Dispatch Ring (`pick_mission` state), a **Sea-Chart Mission Picker** opens (timers pause while choosing).
+   - **Left:** Interactive 2D Sea Chart showing all 7 islands, reef obstacles, your ship, and the `You → 📦 Pickup Island → 🏁 Delivery Island` route for the hovered/selected contract.
+   - **Right:** 3 color-coded Mission Cards:
+     - **🔴 Rush (Short):** Nearby pickup & drop-off, tight contract timer, quick payout + `+8s` Master Time.
+     - **🟡 Standard (Medium):** Mid-range relay across hazard waters, balanced payout + `+14s` Master Time.
+     - **🟢 Long Haul (Long):** Cross-ocean voyage through monster territory, huge payout + `+22s` Master Time.
+2. **3D Overhead Bow Arrow (*Crazy Taxi* style):**
+   - A large floating 3D arrow ahead of your bow points straight along the surface toward your current waypoint (Pickup Island → Delivery Island, or nearest Dispatch Island when idle), shifting Green → Yellow → Red as the contract timer gets urgent.
+3. **Non-Stop Elastic Pickup (`to_pickup` → `to_deliver`):**
+   - Sweeping through Pickup Island's glowing ring automatically hooks the order's cargo crates onto your elastic tow train without stopping your ship.
+4. **Monster Hunt Multiplier:**
+   - Destroying enemy ships (`+0.35×`) or monsters (`+0.15×`–`+0.50×`) while on an active contract stacks your live **Hunt Multiplier** (up to `3.5×`), multiplying your delivery payout.
+5. **Dual Timers & Speed Grades:**
+   - **Master Session Clock** (`90s` start; `0s` = Game Over).
+   - **Contract Fare Timer** (per order; `0s` cancels the current order and drops cargo for `$0` without ending the run).
+   - Delivering fast awards extra Master Time (`SPEEDY! +8s` / `NORMAL +3s` / `SLOW +0s`).
 
 ---
 
-## 2. Architecture & Codebase Readiness
+## 2. Obstacle-Aware Minimum Delivery Time Formula
 
-Most of the engine already supports this with minimal changes:
+$$T_{\min} = \frac{D_{A \to B} + \Delta_{\text{obs}}(A, B)}{v_{\text{ship}}} + \frac{D_{B \to C} + \Delta_{\text{obs}}(B, C)}{v_{\text{ship}} \cdot m_{\text{drag}}(N)} + T_{\text{turn}}$$
 
-| Feature | Difficulty | Current Support & Needed Changes |
-| --- | --- | --- |
-| **Larger Sea** | Very Easy | `BASE_SHIP_STATS.worldScale` in `src/planet.js` / `src/config.js` already scales planet radius, camera framing, shadows, and physics live. Raise slider max to `3.5` and set mode default `worldScale: 2.0–2.5`. |
-| **Multiple Islands (4–6 Ports)** | Easy–Medium | `src/ship.js`, `src/ai.js`, `src/monsters.js`, `src/items.js`, `src/delivery.js`, `src/hud.js`, and `src/main.js` already iterate over `ISLANDS`. **Changes needed:** update `uIslandDirs[1]` / `uIslandRadii[1]` in `src/water.js` (and `src/environment.js`) to support `N` islands for shoreline foam, and add distinct island landmarks/colors (e.g. Lighthouse, Fortress, Volcano Brazier, Palm Atoll) in `buildHarborIsland`. |
-| **Contract State Machine** | Medium | Extend `src/delivery.js` (or add a dedicated `CourierManager`): `state = 'pick_order' | 'collect_cargo' | 'deliver_to_island'`, per-island dock zones, and a 3D bow-mounted target arrow. |
-| **Countdown Timer & Combat Multiplier** | Easy | Add `timeLeft` + `+Xs` bonus on delivery in HUD (`src/hud.js` / `index.html`) and increment `combatMult` in `onEnemySunk` / `onMonsterKilled`. |
-| **Route Corridor Spawning** | Easy | On a `2.5×` larger globe, bias enemy/monster spawns into the great-circle corridor between `player`, `cargoZone`, and `destIsland` so action stays dense along your voyage. |
+$$T_{\text{limit}} = \left\lceil T_{\min} \cdot B_{\text{tier}} \cdot \frac{\text{crazyTimeMult}}{1.28} + B_{\text{flat}} \right\rceil$$
+
+- $\Delta_{\text{obs}}$ adds `0.65 × penetrationDepth` for every island/reef lying along the direct segment.
+- $m_{\text{drag}}(N) = \max(0.55, 1 - N \cdot \text{uberCargoDrag})$ accounts for loaded cargo drag on Leg 2.
+- $T_{\text{turn}} = 3.0\text{s}$ accounts for turning/maneuvering at Pickup Island B.
+
+---
+
+## 3. Future Mission Tiers & Special Gear Hooks
+
+Every mission card carries `{ tier: 1, requiredGear: null }`. Future updates can unlock **Action Gear** (`🌊 Wave Jump` to vault sandbars, `🪝 Grapple Hook` to capture live sea monsters & moving convoys, `⚡ Storm Ram` to smash blockades) to gate **Tier 2 / Tier 3** contracts on the exact same Dispatch Map.
