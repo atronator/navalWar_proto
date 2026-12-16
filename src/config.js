@@ -9,10 +9,55 @@ function norm(x, y, z) {
   return new THREE.Vector3(x, y, z).normalize();
 }
 
-export const ISLANDS = [
+const BASE_ISLANDS = [
   // Single cozy lighthouse harbor island on the ocean planet
-  { dir: norm(0.42, 0.78, -0.46), radius: 17, height: 12, hasLighthouse: true, palms: 7 },
+  { dir: norm(0.42, 0.78, -0.46), radius: 17, height: 12, hasLighthouse: true, palms: 7, name: 'Harbor Port', color: '#facc15', boardFrac: [0, 0] },
 ];
+
+export const ISLANDS = [...BASE_ISLANDS];
+
+function fibSphereDir(i, n, yawOffset = 0.4) {
+  const y = 1 - ((i + 0.5) / n) * 2;
+  const r = Math.sqrt(Math.max(0, 1 - y * y));
+  const phi = i * 2.399963229728653 + yawOffset;
+  return norm(Math.cos(phi) * r, y, Math.sin(phi) * r);
+}
+
+const CRAZY_ISLAND_DEFS = [
+  { radius: 17, height: 12, hasLighthouse: true, palms: 7, name: 'Harbor Port', theme: 'harbor', color: '#facc15', boardFrac: [-0.66, -0.62] },
+  { radius: 13, height: 10, hasLighthouse: false, palms: 5, name: 'Foundry Atoll', theme: 'foundry', color: '#fb923c', boardFrac: [0.64, -0.64] },
+  { radius: 12, height: 9, hasLighthouse: false, palms: 6, name: 'Coral Lagoon', theme: 'lagoon', color: '#38bdf8', boardFrac: [-0.70, 0.48] },
+  { radius: 11, height: 11, hasLighthouse: false, palms: 4, name: 'Watchtower Rock', theme: 'citadel', color: '#c084fc', boardFrac: [0.06, 0.72] },
+  { radius: 13, height: 9, hasLighthouse: false, palms: 8, name: 'Emerald Cay', theme: 'garden', color: '#4ade80', boardFrac: [0.68, 0.56] },
+  { radius: 12, height: 10, hasLighthouse: false, palms: 5, name: "Smuggler's Cove", theme: 'market', color: '#f472b6', boardFrac: [0.14, -0.14] },
+  { radius: 11, height: 10, hasLighthouse: false, palms: 5, name: 'Suncrest Bastion', theme: 'citadel', color: '#fbbf24', boardFrac: [-0.28, 0.28] },
+  { radius: 11, height: 9, hasLighthouse: false, palms: 6, name: 'Cobalt Shoals', theme: 'lagoon', color: '#60a5fa', boardFrac: [-0.14, -0.68] },
+  { radius: 12, height: 10, hasLighthouse: false, palms: 5, name: 'Saffron Bay', theme: 'market', color: '#f59e0b', boardFrac: [0.62, 0.04] },
+  { radius: 11, height: 11, hasLighthouse: false, palms: 4, name: 'Obsidian Reef', theme: 'foundry', color: '#f87171', boardFrac: [-0.54, 0.02] },
+  { radius: 12, height: 9, hasLighthouse: false, palms: 6, name: 'Ambergris Key', theme: 'garden', color: '#34d399', boardFrac: [-0.36, 0.68] },
+  { radius: 13, height: 11, hasLighthouse: false, palms: 7, name: 'Starlight Isle', theme: 'harbor', color: '#a78bfa', boardFrac: [0.36, -0.36] },
+  { radius: 12, height: 10, hasLighthouse: false, palms: 5, name: 'Crescent Atoll', theme: 'lagoon', color: '#22d3ee', boardFrac: [0.34, 0.28] },
+  { radius: 11, height: 11, hasLighthouse: false, palms: 4, name: 'Crimson Cliffs', theme: 'foundry', color: '#fb7185', boardFrac: [-0.38, -0.34] },
+  { radius: 12, height: 9, hasLighthouse: false, palms: 6, name: 'Driftwood Key', theme: 'garden', color: '#a3e635', boardFrac: [0.24, -0.66] },
+  { radius: 11, height: 10, hasLighthouse: false, palms: 5, name: 'Gale Point', theme: 'citadel', color: '#93c5fd', boardFrac: [-0.68, -0.26] },
+  { radius: 12, height: 10, hasLighthouse: false, palms: 6, name: 'Pearl Haven', theme: 'market', color: '#f9a8d4', boardFrac: [0.40, 0.66] },
+  { radius: 11, height: 11, hasLighthouse: false, palms: 4, name: 'Tempest Spire', theme: 'citadel', color: '#c4b5fd', boardFrac: [-0.06, 0.38] },
+];
+
+export const CRAZY_ISLANDS = CRAZY_ISLAND_DEFS.map((def, i) => ({
+  ...def,
+  dir: fibSphereDir(i, CRAZY_ISLAND_DEFS.length),
+}));
+
+export function setActiveIslandMode(mode = 'skirmish') {
+  const src = mode === 'crazy' ? CRAZY_ISLANDS : BASE_ISLANDS;
+  ISLANDS.length = 0;
+  ISLANDS.push(...src);
+}
+
+export function getActiveIslands(mode = 'skirmish') {
+  return mode === 'crazy' ? CRAZY_ISLANDS : BASE_ISLANDS;
+}
 
 // Deliberately slow naval movement and slow arcing cannonballs
 export const DEFAULT_SHIP_STATS = {
@@ -51,6 +96,19 @@ export const DEFAULT_SHIP_STATS = {
   ironcladFanSpread: 0.16,       // Lateral fan angle step per cannon (radians)
   chargeSpeed: 1.25,      // Power bar oscillation speed (sweeps/sec)
   octopusDelay: 2.0,      // Seconds red warning circle shows before octopus tentacle erupts
+  octopusHp: 95,          // Octopus base HP
+  octopusSpeed: 3.8,      // Octopus movement speed
+  octopusDamage: 28,      // Octopus tentacle slam damage
+  smallBombHp: 14,        // Small bomb fish HP
+  smallBombSpeed: 6.2,    // Small bomb fish speed
+  smallBombDamage: 28,    // Small bomb fish explosion damage
+  smallBombBlastRadius: 7.8, // Small bomb fish blast radius
+  largeBombHp: 52,        // Large bomb fish HP
+  largeBombSpeed: 4.4,    // Large bomb fish speed
+  largeBombDamage: 44,    // Large bomb fish explosion damage
+  largeBombBlastRadius: 12.5, // Large bomb fish blast radius
+  fishSchoolSpeed: 16.5,  // Fish school dart speed
+  fishSchoolDamage: 18,   // Fish school ram damage
   turtleCount: 5,         // Colossal sea turtles roaming the Bomber Sea arena
   turtleSpeed: 2.2,       // Base turtle swim speed (units/sec)
   icebergCount: 7,        // Drifting & fixed icebergs in the Bomber Sea arena
@@ -77,6 +135,13 @@ export const DEFAULT_SHIP_STATS = {
   uberVipTimeSec: 10,     // Extra time (s) granted per required VIP package
   uberTimeBufferMult: 1.25,// Multiplier on estimated route travel time
   uberTimeBufferFlat: 12, // Flat safety buffer (s) added to each shipment timer
+  crazyMasterTime: 60,    // Crazy Delivery starting unified clock (s)
+  crazyTimeMult: 1.28,    // Crazy Delivery contract timer multiplier
+  crazyFlatBuffer: 10,    // Crazy Delivery flat safety buffer (s)
+  crazyTopology: 'sphere',// Crazy Delivery topology ('sphere' | 'board')
+  crazySpecialEvery: 2,   // Spawn a Special Mission on the Sea Chart every N deliveries
+  crazyDefenseDuration: 28,// Island Defense siege duration (seconds)
+  crazyDefenseHarborHp: 100,// Island Defense harbor HP pool
   itemSpawnInterval: 4.5, // Seconds between item buoy spawns
   maxAmbientItems: 14,    // Max ambient item buoys on the ocean at once
   enemyDropChance: 1.0,   // Probability (0-1) a sunk enemy ship drops an item
@@ -102,6 +167,7 @@ export const MODE_LABELS = {
   solo: 'SOLO CAPTAIN',
   bomber: 'BOMBER SEA',
   uber: 'UBER DELIVERY',
+  crazy: 'CRAZY DELIVERY',
 };
 
 // Optional per-mode default overrides (add new modes here!)
@@ -112,6 +178,14 @@ export const MODE_DEFAULT_OVERRIDES = {
   uber: {
     enemyCount: 3,
     enableOctopus: false,
+  },
+  crazy: {
+    worldScale: 3.1,
+    shipSpeed: 9.6,
+    turnRate: 2.8,
+    enemyCount: 7,
+    uberCargoDrag: 0.025,
+    uberCargoElasticity: 0.45,
   },
 };
 

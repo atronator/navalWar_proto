@@ -193,12 +193,20 @@ class BombFish {
     this.surfaceQuat = new THREE.Quaternion();
     setSurfaceQuaternion(this.up, this.forward, this.surfaceQuat);
 
-    this.maxHp = isLarge ? 52 : 14;
+    this.maxHp = isLarge
+      ? (BASE_SHIP_STATS.largeBombHp ?? 52)
+      : (BASE_SHIP_STATS.smallBombHp ?? 14);
     this.hp = this.maxHp;
     this.radius = isLarge ? 2.4 : 1.45;
-    this.blastRadius = isLarge ? 12.5 : 7.8;
-    this.blastDamage = isLarge ? 44 : 28;
-    this.baseSpeed = isLarge ? 4.4 : 6.2;
+    this.blastRadius = isLarge
+      ? (BASE_SHIP_STATS.largeBombBlastRadius ?? 12.5)
+      : (BASE_SHIP_STATS.smallBombBlastRadius ?? 7.8);
+    this.blastDamage = isLarge
+      ? (BASE_SHIP_STATS.largeBombDamage ?? 44)
+      : (BASE_SHIP_STATS.smallBombDamage ?? 28);
+    this.baseSpeed = isLarge
+      ? (BASE_SHIP_STATS.largeBombSpeed ?? 4.4)
+      : (BASE_SHIP_STATS.smallBombSpeed ?? 6.2);
     this.turnRate = isLarge ? 1.15 : 1.75;
     this.alive = true;
     this.hitFlash = 0;
@@ -375,21 +383,28 @@ class BombFish {
       this.stunVisual.visible = false;
     }
 
-    // Steer toward player boat (or nearest blue ship)
-    let target = player && player.alive ? player : null;
-    if (!target) {
-      for (const s of ships) {
-        if (s.alive && s.team === 'blue') {
-          target = s;
-          break;
+    // Steer toward harbor siege target (unless player ship is nearby, then aggro player!)
+    const steer = new THREE.Vector3().copy(this.forward);
+    if (this.harborTarget) {
+      const chasePlayer =
+        player && player.alive && worldSurfaceDistance(this.position, player.position) <= 18;
+      const targetPos = chasePlayer ? player.position : this.harborTarget.pos;
+      const dir = worldTangentDirection(this.position, this.up, targetPos, _tmpTan);
+      if (dir) steer.copy(dir);
+    } else {
+      let target = player && player.alive ? player : null;
+      if (!target) {
+        for (const s of ships) {
+          if (s.alive && s.team === 'blue') {
+            target = s;
+            break;
+          }
         }
       }
-    }
-
-    const steer = new THREE.Vector3().copy(this.forward);
-    if (target) {
-      const dir = worldTangentDirection(this.position, this.up, target.position, _tmpTan);
-      if (dir) steer.copy(dir);
+      if (target) {
+        const dir = worldTangentDirection(this.position, this.up, target.position, _tmpTan);
+        if (dir) steer.copy(dir);
+      }
     }
 
     if (board) {
@@ -407,6 +422,7 @@ class BombFish {
     } else {
       const R = getPlanetRadius();
       for (const isl of ISLANDS) {
+        if (this.harborTarget?.islandDir && isl.dir === this.harborTarget.islandDir) continue;
         const dist = surfaceDistance(this.up, isl.dir, R);
         const safe = isl.radius + this.radius + 7;
         if (dist < safe && dist > 0.05) {
@@ -439,6 +455,18 @@ class BombFish {
     this.warnRing.scale.setScalar(ringScale);
 
     this._syncTransform(time);
+
+    // Detonate on contact with targeted siege harbor
+    if (
+      this.harborTarget &&
+      worldSurfaceDistance(this.position, this.harborTarget.pos) <=
+        this.harborTarget.radius + this.radius
+    ) {
+      this.alive = false;
+      this.harborTarget.onHit?.(this.isLarge ? 22 : 12);
+      onExplode(this);
+      return;
+    }
 
     // Detonate on contact with player or allied blue ship!
     for (const s of ships) {
@@ -485,7 +513,7 @@ class FishSchool {
       this.forward = tan ? tan.clone() : arbitraryTangent(this.centerUp);
     }
 
-    this.speed = 16.5; // Fast darting school!
+    this.speed = BASE_SHIP_STATS.fishSchoolSpeed ?? 16.5; // Fast darting school!
     this.age = 0;
     this.windupTime = 0.75;
     this.maxAge = 8.5;
@@ -716,9 +744,10 @@ class FishSchool {
  * Drops multiple upgrade buoys + Wave Bomb when defeated.
  */
 class Octopus {
-  constructor(scene, posOrDir) {
+  constructor(scene, posOrDir, opts = null) {
     this.scene = scene;
     this.type = 'octopus';
+    this.isAlpha = Boolean(opts?.isAlpha);
 
     if (isBoardMode()) {
       this.up = new THREE.Vector3(0, 1, 0);
@@ -734,10 +763,10 @@ class Octopus {
     this.surfaceQuat = new THREE.Quaternion();
     setSurfaceQuaternion(this.up, this.forward, this.surfaceQuat);
 
-    this.maxHp = 95;
+    this.maxHp = BASE_SHIP_STATS.octopusHp ?? 95;
     this.hp = this.maxHp;
     this.radius = 3.2;
-    this.baseSpeed = 3.8;
+    this.baseSpeed = BASE_SHIP_STATS.octopusSpeed ?? 3.8;
     this.alive = true;
     this.hitFlash = 0;
     this.stunTimer = 0;
@@ -748,6 +777,16 @@ class Octopus {
     this.slam = null;
 
     this.mesh = this._buildMesh();
+    if (this.isAlpha) {
+      const sc = opts?.scale ?? 1.55;
+      this.mesh.scale.setScalar(sc);
+      this.radius *= sc;
+      this.maxHp = Math.round(this.maxHp * (opts?.hpMult ?? 2.2));
+      this.hp = this.maxHp;
+      if (this.bodyMat) this.bodyMat.emissive.setHex(0x6b1d3a);
+      if (this.tentacleMat) this.tentacleMat.emissive.setHex(0x4a1228);
+      this.hpBar?.update(this.hp, this.maxHp);
+    }
     this._syncTransform(0);
     scene.add(this.mesh);
   }
@@ -1421,8 +1460,8 @@ export class MonsterManager {
     return school;
   }
 
-  spawnOctopus(posOrDir) {
-    const octo = new Octopus(this.scene, posOrDir);
+  spawnOctopus(posOrDir, opts = null) {
+    const octo = new Octopus(this.scene, posOrDir, opts);
     this.octopuses.push(octo);
     return octo;
   }
@@ -1625,7 +1664,7 @@ export class MonsterManager {
     this.onMonsterKilled?.('octopus', fromPlayer, octo.position);
   }
 
-  update(dt, time, player, ships, combat, findSafeSpawnPoint, isPlaying, spawnScale = 1.0, timingScale = 1.0, stage = 1) {
+  update(dt, time, player, ships, combat, findSafeSpawnPoint, isPlaying, spawnScale = 1.0, timingScale = 1.0, stage = 1, crazyHabitat = null) {
     if (isPlaying && player && player.alive) {
       const rateScale = Math.max(0.25, spawnScale);
       const maxSchools = Math.max(1, Math.round(2 * spawnScale));
@@ -1649,9 +1688,19 @@ export class MonsterManager {
         if (this.bombTimer <= 0) {
           this.bombTimer = ((9 + Math.random() * 5) / rateScale) * timingScale;
           if (this.bombFish.length < maxBombFish) {
-            const isLarge = canLarge && (!canSmall || Math.random() < 0.32);
+            const largeChance = crazyHabitat?.largeBombChance ?? 0.32;
+            const isLarge = canLarge && (!canSmall || Math.random() < largeChance);
             const spawnPt = findSafeSpawnPoint(player.position, 30, 66);
             this.spawnBombFish(spawnPt, isLarge);
+          }
+          if (
+            crazyHabitat?.id === 'kraken' &&
+            BASE_SHIP_STATS.enableOctopus &&
+            this.octopuses.length < 2 &&
+            Math.random() < 0.35
+          ) {
+            const octoPt = findSafeSpawnPoint(player.position, 34, 68);
+            this.spawnOctopus(octoPt);
           }
         }
       }

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {
   BASE_SHIP_STATS,
+  CRAZY_ISLANDS,
   DIFFICULTY_CURVE_DEFS,
   ENEMY_UNLOCK_DEFS,
   ISLANDS,
@@ -10,6 +11,7 @@ import {
   loadModeDebugStats,
   saveModeDebugStats,
   resetModeDebugStats,
+  setActiveIslandMode,
 } from './config.js';
 import { DifficultyCurveEditor } from './curveEditor.js';
 import {
@@ -33,6 +35,7 @@ import { ItemManager } from './items.js';
 import { MonsterManager } from './monsters.js';
 import { CoverManager } from './cover.js';
 import { DeliveryManager } from './delivery.js';
+import { CrazyDeliveryManager } from './crazyDelivery.js';
 import { updateShipAI } from './ai.js';
 import { HudController } from './hud.js';
 import { sound } from './audio.js';
@@ -129,11 +132,15 @@ function getActiveDefaultCam() {
 function applyModeTopology() {
   loadModeDebugStats(mode);
   syncDebugInputs();
+  setActiveIslandMode(mode);
 
-  const board = mode === 'bomber';
+  const board = mode === 'bomber' || (mode === 'crazy' && BASE_SHIP_STATS.crazyTopology === 'board');
   setWorldTopology(board ? 'board' : 'sphere');
   environment.setTopology(board ? 'board' : 'sphere');
-  environment.setWaterPalette(mode === 'uber' || mode === 'bomber' ? 'bomber' : 'classic');
+  environment.setIslandMode(mode === 'crazy');
+  environment.setWaterPalette(
+    mode === 'uber' || mode === 'bomber' || mode === 'crazy' ? 'bomber' : 'classic'
+  );
   environment.updateWorldScale();
   camera.fov = board ? 26 : 32;
   camera.updateProjectionMatrix();
@@ -219,6 +226,8 @@ const monsters = new MonsterManager(
         const bonusSec =
           monsterType === 'octopus' ? 15 : monsterType === 'largeBombFish' ? 8 : 4;
         deliveryManager.spawnTimePickup(pos, bonusSec);
+      } else if (mode === 'crazy') {
+        crazyDelivery.registerKill(monsterType, pos);
       }
     }
   },
@@ -255,6 +264,10 @@ const combat = new CombatSystem(
             const baseBonus = sunkShip.isIronclad ? 16 : 10;
             const shipTimeBonus = baseBonus + Math.min(8, (wave - 1) * 2);
             deliveryManager.spawnTimePickup(sunkShip.position, shipTimeBonus);
+          }
+        } else if (mode === 'crazy') {
+          if (killer && killer.isPlayer) {
+            crazyDelivery.registerKill('ship', sunkShip.position);
           }
         } else if (killer && killer.isPlayer) {
           hud.showToast('⚓ ENEMY SHIP SUNK!', '#fde047');
@@ -324,6 +337,663 @@ function triggerUberHardWave() {
   }
   hud.showToast(`⚠ HARD WAVE ${wave} — ENEMY FLEET & BOMB FISHES!`, '#fb7185');
 }
+
+const crazyDispatchModal = document.getElementById('crazy-dispatch-modal');
+const crazyChartCanvas = document.getElementById('crazy-chart-canvas');
+const crazyMissionListEl = document.getElementById('crazy-mission-list');
+const crazyDispatchClockEl = document.getElementById('crazy-dispatch-clock');
+const crazyDispatchCashEl = document.getElementById('crazy-dispatch-cash');
+const crazyCloseBtn = document.getElementById('btn-crazy-close');
+let previewedCrazyMission = null;
+
+const _chartTmpDir = new THREE.Vector3();
+const _chartTan = new THREE.Vector3();
+
+function getCrazyChartFrame() {
+  const cx = 180;
+  const cy = 180;
+  const maxR = 152;
+  if (isBoardMode()) {
+    return {
+      board: true,
+      cx,
+      cy,
+      maxR,
+      originX: player ? player.position.x : 0,
+      originZ: player ? player.position.z : 0,
+      scale: 148 / Math.max(10, getBoardHalfSize() * 1.45),
+    };
+  }
+  const u = (player ? player.up : camUp).clone().normalize();
+  const north = camRefFwd.clone().applyAxisAngle(camUp, cameraYaw);
+  north.addScaledVector(u, -north.dot(u));
+  if (north.lengthSq() < 1e-4) {
+    if (player) {
+      north.copy(player.forward).addScaledVector(u, -player.forward.dot(u));
+    }
+    if (north.lengthSq() < 1e-4) north.copy(arbitraryTangent(u));
+  }
+  north.normalize();
+  const east = new THREE.Vector3().crossVectors(north, u).normalize();
+  return { board: false, cx, cy, maxR, u, north, east };
+}
+
+function projectChartPoint(posOrDir, isDir = false, frame = null) {
+  const f = frame || getCrazyChartFrame();
+  if (f.board) {
+    const rawX = f.cx + (posOrDir.x - f.originX) * f.scale;
+    const rawY = f.cy + (posOrDir.z - f.originZ) * f.scale;
+    const ox = rawX - f.cx;
+    const oy = rawY - f.cy;
+    const d = Math.hypot(ox, oy);
+    if (d > f.maxR) {
+      return { x: f.cx + (ox / d) * f.maxR, y: f.cy + (oy / d) * f.maxR, r: f.maxR };
+    }
+    return { x: rawX, y: rawY, r: d };
+  }
+  const pDir = isDir ? posOrDir : _chartTmpDir.copy(posOrDir).normalize();
+  const dotU = Math.max(-1, Math.min(1, f.u.dot(pDir)));
+  const theta = Math.acos(dotU);
+  const r = (theta / Math.PI) * f.maxR;
+  _chartTan.copy(pDir).addScaledVector(f.u, -dotU);
+  const tLen = _chartTan.length();
+  if (tLen < 1e-5) return { x: f.cx, y: f.cy, r: 0, theta };
+  _chartTan.divideScalar(tLen);
+  return {
+    x: f.cx + _chartTan.dot(f.east) * r,
+    y: f.cy - _chartTan.dot(f.north) * r,
+    r,
+    theta,
+  };
+}
+
+let crazyChartChoices = [];
+let crazyChartViewOnly = false;
+let crazyChartAnimRaf = 0;
+
+function getCrazyIslandChartPt(idx, frame = null) {
+  const isl = CRAZY_ISLANDS[idx];
+  return projectChartPoint(
+    isBoardMode()
+      ? new THREE.Vector3((isl.boardFrac?.[0] || 0) * getBoardHalfSize(), 0, (isl.boardFrac?.[1] || 0) * getBoardHalfSize())
+      : isl.dir,
+    !isBoardMode(),
+    frame
+  );
+}
+
+function drawCrazySeaChart(highlightMission = null, nowMs = performance.now()) {
+  if (!crazyChartCanvas) return;
+  const ctx = crazyChartCanvas.getContext('2d');
+  if (!ctx) return;
+  const w = crazyChartCanvas.width;
+  const h = crazyChartCanvas.height;
+  const frame = getCrazyChartFrame();
+
+  ctx.clearRect(0, 0, w, h);
+  ctx.fillStyle = '#071b24';
+  ctx.fillRect(0, 0, w, h);
+
+  // Concentric ship-centered range rings (Near, Mid, Far) + compass crosshairs
+  ctx.save();
+  ctx.strokeStyle = 'rgba(110, 210, 212, 0.14)';
+  ctx.lineWidth = 1;
+  for (const rRing of [50, 100, 152]) {
+    ctx.beginPath();
+    ctx.arc(frame.cx, frame.cy, rRing, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.strokeStyle = 'rgba(110, 210, 212, 0.09)';
+  ctx.beginPath();
+  ctx.moveTo(frame.cx, 12);
+  ctx.lineTo(frame.cx, h - 12);
+  ctx.moveTo(12, frame.cy);
+  ctx.lineTo(w - 12, frame.cy);
+  ctx.stroke();
+  ctx.restore();
+
+  // Habitat danger zones on Sea Chart
+  const habZones = crazyDelivery.getHabitatZonesWorld();
+  for (const z of habZones) {
+    const zp = projectChartPoint(z.pos, false, frame);
+    const zr = isBoardMode()
+      ? z.radius * frame.scale
+      : (z.radius / Math.max(1, getPlanetRadius() * Math.PI)) * frame.maxR;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(zp.x, zp.y, Math.max(18, Math.min(62, zr)), 0, Math.PI * 2);
+    ctx.fillStyle = z.color;
+    ctx.globalAlpha = 0.09;
+    ctx.fill();
+    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = z.color;
+    ctx.lineWidth = 1.2;
+    ctx.globalAlpha = 0.36;
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.font = 'bold 9px Consolas, monospace';
+    ctx.fillStyle = z.color;
+    ctx.globalAlpha = 0.72;
+    ctx.textAlign = 'center';
+    ctx.fillText(`${z.icon} ${z.name}`, zp.x, zp.y + 3);
+    ctx.restore();
+  }
+
+  // Reefs
+  ctx.fillStyle = 'rgba(148, 163, 184, 0.55)';
+  for (const r of crazyDelivery.reefs) {
+    const pt = projectChartPoint(r.position, false, frame);
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Highlight route with moving directional dots
+  const m = highlightMission || crazyDelivery.activeMission;
+  if (m) {
+    const pStart = player ? { x: frame.cx, y: frame.cy } : getCrazyIslandChartPt(m.originIdx, frame);
+    const pPick = getCrazyIslandChartPt(m.pickupIdx, frame);
+    const pDel = getCrazyIslandChartPt(m.deliverIdx, frame);
+
+    const drawAnimatedLeg = (fromPt, toPt, color, speedOffset = 0) => {
+      const dx = toPt.x - fromPt.x;
+      const dy = toPt.y - fromPt.y;
+      const len = Math.hypot(dx, dy);
+      if (len < 4) return;
+      const ux = dx / len;
+      const uy = dy / len;
+      const angle = Math.atan2(dy, dx);
+
+      ctx.save();
+      // Subtle guide line
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.6;
+      ctx.globalAlpha = 0.28;
+      ctx.beginPath();
+      ctx.moveTo(fromPt.x, fromPt.y);
+      ctx.lineTo(toPt.x, toPt.y);
+      ctx.stroke();
+
+      // Moving dots flowing from -> to
+      const spacing = 16;
+      const flow = ((nowMs * 0.038 + speedOffset) % spacing) / spacing;
+      const count = Math.max(1, Math.floor(len / spacing));
+      ctx.fillStyle = color;
+      for (let i = 0; i <= count; i++) {
+        const dist = (i + flow) * spacing;
+        if (dist > len - 10) continue;
+        const px = fromPt.x + ux * dist;
+        const py = fromPt.y + uy * dist;
+        ctx.globalAlpha = 0.92;
+        ctx.beginPath();
+        ctx.arc(px, py, 2.7, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Directional arrowhead near destination
+      const tipDist = Math.max(8, len - 11);
+      const ax = fromPt.x + ux * tipDist;
+      const ay = fromPt.y + uy * tipDist;
+      ctx.translate(ax, ay);
+      ctx.rotate(angle);
+      ctx.globalAlpha = 0.95;
+      ctx.beginPath();
+      ctx.moveTo(5, 0);
+      ctx.lineTo(-4, -3.8);
+      ctx.lineTo(-2, 0);
+      ctx.lineTo(-4, 3.8);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    };
+
+    if (m.isSpecial) {
+      drawAnimatedLeg(pStart, pPick, m.type === 'bounty' ? '#f43f5e' : '#c084fc');
+    } else {
+      drawAnimatedLeg(pStart, pPick, '#facc15', 0);
+      drawAnimatedLeg(pPick, pDel, '#4ade80', 8);
+    }
+  }
+
+  // Blinking client islands for available contracts
+  if (!crazyChartViewOnly && crazyChartChoices.length > 0) {
+    const blink = 0.5 + 0.5 * Math.sin(nowMs * 0.0085);
+    const fastBlink = 0.5 + 0.5 * Math.sin(nowMs * 0.012);
+    for (const c of crazyChartChoices) {
+      const pt = getCrazyIslandChartPt(c.pickupIdx, frame);
+      const isSelected = highlightMission && highlightMission.id === c.id;
+      const ringColor = c.isSpecial
+        ? '#c084fc'
+        : c.colorTier === 'red'
+          ? '#f87171'
+          : c.colorTier === 'green'
+            ? '#4ade80'
+            : '#facc15';
+      const b = c.isSpecial ? fastBlink : blink;
+      const ringR = (isSelected ? 15 : 11) + b * 6.5;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, ringR, 0, Math.PI * 2);
+      ctx.strokeStyle = ringColor;
+      ctx.lineWidth = isSelected ? 3.2 : 2.2;
+      ctx.globalAlpha = isSelected ? 0.95 : 0.35 + b * 0.65;
+      ctx.stroke();
+
+      if (c.isSpecial) {
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, ringR + 5, 0, Math.PI * 2);
+        ctx.strokeStyle = '#fde047';
+        ctx.lineWidth = 1.6;
+        ctx.globalAlpha = 0.3 + (1 - b) * 0.65;
+        ctx.stroke();
+      }
+
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, 10.5, 0, Math.PI * 2);
+      ctx.fillStyle = ringColor;
+      ctx.globalAlpha = 0.22 + b * 0.25;
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  // Islands
+  CRAZY_ISLANDS.forEach((isl, idx) => {
+    const pt = getCrazyIslandChartPt(idx, frame);
+    const isPick = m && m.pickupIdx === idx;
+    const isDel = m && m.deliverIdx === idx;
+    const rad = isPick || isDel ? 9.5 : 6.5;
+
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, rad, 0, Math.PI * 2);
+    ctx.fillStyle = isPick ? '#facc15' : isDel ? '#4ade80' : isl.color || '#7dd3fc';
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#071b24';
+    ctx.stroke();
+
+    ctx.font = 'bold 10px Consolas, monospace';
+    ctx.fillStyle = '#e2f1f5';
+    ctx.textAlign = 'center';
+    ctx.fillText(isl.name, pt.x, pt.y - 11);
+  });
+
+  // Player marker: simplified blinking top-down ship icon centered on chart
+  if (player) {
+    const pp = { x: frame.cx, y: frame.cy };
+    const fwdPos = player.position.clone().addScaledVector(player.forward, 6);
+    const pf = projectChartPoint(fwdPos, false, frame);
+    const heading =
+      Math.hypot(pf.x - pp.x, pf.y - pp.y) > 0.2
+        ? Math.atan2(pf.y - pp.y, pf.x - pp.x)
+        : -Math.PI * 0.5;
+    const shipBlink = 0.5 + 0.5 * Math.sin(nowMs * 0.01);
+
+    ctx.save();
+    ctx.translate(pp.x, pp.y);
+
+    // Blinking cyan beacon ring
+    ctx.beginPath();
+    ctx.arc(0, 0, 9 + shipBlink * 5, 0, Math.PI * 2);
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 2;
+    ctx.globalAlpha = 0.25 + shipBlink * 0.7;
+    ctx.stroke();
+
+    // Simplified ship hull + sail rotated along heading
+    ctx.rotate(heading);
+    ctx.globalAlpha = 0.65 + shipBlink * 0.35;
+    ctx.beginPath();
+    ctx.moveTo(9.5, 0);
+    ctx.lineTo(2.5, -4.5);
+    ctx.lineTo(-7.5, -3.5);
+    ctx.lineTo(-7.5, 3.5);
+    ctx.lineTo(2.5, 4.5);
+    ctx.closePath();
+    ctx.fillStyle = shipBlink > 0.5 ? '#ffffff' : '#bae6fd';
+    ctx.fill();
+    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = '#071b24';
+    ctx.stroke();
+
+    // Crossbar sail
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect(-1.5, -5.5, 2.8, 11);
+    ctx.restore();
+  }
+}
+
+const crazyPayoutBannerEl = document.getElementById('crazy-payout-banner');
+const crazyDispatchBodyEl = document.getElementById('crazy-dispatch-body');
+const crazyDispatchBadgeEl = document.getElementById('crazy-dispatch-badge');
+const crazyDispatchTitleEl = document.getElementById('crazy-dispatch-title');
+const crazyPayoutTitleEl = document.getElementById('crazy-payout-title');
+const crazyPayoutBreakdownEl = document.getElementById('crazy-payout-breakdown');
+const crazyPayoutCashEl = document.getElementById('crazy-payout-cash');
+const crazyPayoutTimeEl = document.getElementById('crazy-payout-time');
+const crazyNextMissionBtn = document.getElementById('btn-crazy-next-mission');
+let crazyCountUpRaf = 0;
+
+function renderCrazyMissionSelection() {
+  if (!crazyMissionListEl) return;
+  crazyMissionListEl.innerHTML = '';
+
+  const list = crazyChartViewOnly
+    ? crazyDelivery.activeMission
+      ? [crazyDelivery.activeMission]
+      : []
+    : previewedCrazyMission
+      ? [previewedCrazyMission]
+      : [];
+
+  if (!list.length) {
+    const isSpecialOnly = crazyChartChoices.length === 1 && crazyChartChoices[0].isSpecial;
+    const prompt = document.createElement('div');
+    prompt.className = 'crazy-mission-prompt';
+    prompt.innerHTML = isSpecialOnly
+      ? `
+      <div style="font-size:28px;margin-bottom:8px;">👑</div>
+      <strong style="color:#f43f5e">BOSS STAGE INCOMING!</strong><br/>
+      Regular deliveries are paused.<br/>Click the <strong>blinking purple/gold island</strong> on the Sea Chart to enter the Boss Stage!
+    `
+      : `
+      <div style="font-size:28px;margin-bottom:8px;">📍</div>
+      <strong>SELECT A CLIENT ISLAND</strong><br/>
+      Click any <strong>blinking island</strong> on the Sea Chart to reveal its mission, payout, and route.<br/><br/>
+      <span style="color:#fca5a5">● Rush</span> &nbsp;
+      <span style="color:#fde047">● Standard</span> &nbsp;
+      <span style="color:#86efac">● Long Haul</span>
+    `;
+    crazyMissionListEl.appendChild(prompt);
+    return;
+  }
+
+  for (const m of list) {
+    const pickName = CRAZY_ISLANDS[m.pickupIdx]?.name || 'Pickup';
+    const delName = CRAZY_ISLANDS[m.deliverIdx]?.name || 'Deliver';
+    const card = document.createElement('div');
+    card.className = `crazy-mission-card selected tier-${m.colorTier}`;
+    if (m.isSpecial) {
+      const metaLeft =
+        m.type === 'defense'
+          ? `🛡️ Hold ${m.siegeDuration}s · ${m.harborMaxHp} HP`
+          : `🐙 Alpha Boss · ~${m.distance}m`;
+      card.innerHTML = `
+        <div class="crazy-mission-head">
+          <span class="crazy-tier-pill special">${m.label}</span>
+          <strong style="color:#fde047">$${m.baseCash} · +${m.masterBonusSec}s</strong>
+        </div>
+        <div class="crazy-mission-route">${m.icon || '⭐'} ${pickName} Harbor</div>
+        <div style="font-size:12px;color:#e2f1f5;line-height:1.4;">${m.desc || ''}</div>
+        <div class="crazy-mission-meta">
+          <span>${metaLeft}</span>
+          <span>⏱ ${m.timeLimit}s Limit</span>
+        </div>
+      `;
+    } else {
+      const routeHab = crazyDelivery.getRouteHabitatSummary(
+        player?.position,
+        m.pickupIdx,
+        m.deliverIdx
+      );
+      card.innerHTML = `
+        <div class="crazy-mission-head">
+          <span class="crazy-tier-pill ${m.colorTier}">${m.label} · TIER ${m.tier}</span>
+          <strong style="color:#fde047">$${m.baseCash} · +${m.masterBonusSec}s</strong>
+        </div>
+        <div class="crazy-mission-route">📦 ${pickName} → 🏁 ${delName}</div>
+        <div class="crazy-mission-meta">
+          <span>${m.crateCount} Crates · ~${m.distance}m</span>
+          <span>⏱ ${m.timeLimit}s Limit</span>
+        </div>
+        <div style="font-size:11px;color:${routeHab.color};margin-top:2px;">Waters: ${routeHab.icon} ${routeHab.name}</div>
+      `;
+    }
+    if (!crazyChartViewOnly) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'shop-buy-btn';
+      btn.textContent = m.isSpecial
+        ? m.type === 'defense'
+          ? '👑 START BOSS STAGE'
+          : '👑 HUNT ALPHA BOSS'
+        : '🚕 ACCEPT CONTRACT';
+      btn.addEventListener('click', () => {
+        closeCrazyDispatch();
+        crazyDelivery.acceptMission(m, player);
+        if (m.type === 'defense' && player) {
+          camUp.copy(player.up);
+          camRefFwd.copy(player.forward).addScaledVector(camUp, -player.forward.dot(camUp));
+          if (camRefFwd.lengthSq() < 1e-4) camRefFwd.copy(arbitraryTangent(camUp));
+          else camRefFwd.normalize();
+        }
+      });
+      card.appendChild(btn);
+    }
+    crazyMissionListEl.appendChild(card);
+  }
+}
+
+function startCrazyChartBlinkLoop() {
+  if (crazyChartAnimRaf) cancelAnimationFrame(crazyChartAnimRaf);
+  const tick = (now) => {
+    if (!crazyDelivery.dispatchOpen || crazyDispatchBodyEl?.classList.contains('hidden')) {
+      crazyChartAnimRaf = 0;
+      return;
+    }
+    drawCrazySeaChart(previewedCrazyMission, now);
+    crazyChartAnimRaf = requestAnimationFrame(tick);
+  };
+  crazyChartAnimRaf = requestAnimationFrame(tick);
+}
+
+crazyChartCanvas?.addEventListener('click', (e) => {
+  if (crazyChartViewOnly || !crazyChartChoices.length) return;
+  const rect = crazyChartCanvas.getBoundingClientRect();
+  const cx = ((e.clientX - rect.left) / rect.width) * crazyChartCanvas.width;
+  const cy = ((e.clientY - rect.top) / rect.height) * crazyChartCanvas.height;
+
+  const frame = getCrazyChartFrame();
+  let best = null;
+  let bestD = 28;
+  for (const c of crazyChartChoices) {
+    const pt = getCrazyIslandChartPt(c.pickupIdx, frame);
+    const d = Math.hypot(cx - pt.x, cy - pt.y);
+    if (d < bestD) {
+      bestD = d;
+      best = c;
+    }
+  }
+  if (best) {
+    sound.playPickup();
+    previewedCrazyMission = best;
+    renderCrazyMissionSelection();
+    drawCrazySeaChart(previewedCrazyMission);
+  }
+});
+
+function showCrazyMissionPickerStage() {
+  crazyPayoutBannerEl?.classList.add('hidden');
+  crazyDispatchBodyEl?.classList.remove('hidden');
+  const isSpecialOnly = crazyChartChoices.length === 1 && crazyChartChoices[0].isSpecial;
+  if (crazyDispatchBadgeEl) {
+    crazyDispatchBadgeEl.textContent = isSpecialOnly
+      ? '👑 BOSS STAGE · ALL OTHER MISSIONS PAUSED'
+      : '🚕 HARBOR DISPATCH · SELECT CLIENT';
+  }
+  if (crazyDispatchTitleEl) {
+    crazyDispatchTitleEl.textContent = isSpecialOnly ? 'BOSS STAGE ALERT' : 'ARCHIPELAGO SEA CHART';
+  }
+  renderCrazyMissionSelection();
+  startCrazyChartBlinkLoop();
+}
+
+crazyNextMissionBtn?.addEventListener('click', () => {
+  sound.playPickup();
+  showCrazyMissionPickerStage();
+});
+
+function openCrazyDispatch(choices, originIdx = 0, viewOnly = false, receipt = null) {
+  if (!crazyDispatchModal || phase !== 'playing' || mode !== 'crazy') return;
+  resetChargeState();
+  crazyDelivery.dispatchOpen = true;
+  crazyChartChoices = choices || [];
+  crazyChartViewOnly = Boolean(viewOnly);
+  previewedCrazyMission = viewOnly ? crazyDelivery.activeMission || null : null;
+  if (crazyCountUpRaf) {
+    cancelAnimationFrame(crazyCountUpRaf);
+    crazyCountUpRaf = 0;
+  }
+
+  if (crazyDispatchClockEl) {
+    crazyDispatchClockEl.textContent = `${Math.max(0, Math.ceil(crazyDelivery.masterTimeLeft))}s`;
+  }
+  const finalCash = Math.max(0, Math.round(crazyDelivery.cash || 0));
+
+  if (receipt && crazyPayoutBannerEl) {
+    // Step 1: Show Reward or Failure screen first (hide mission picker until player clicks Next Mission)
+    crazyPayoutBannerEl.classList.remove('hidden');
+    crazyPayoutBannerEl.classList.toggle('failed', Boolean(receipt.failed));
+    crazyDispatchBodyEl?.classList.add('hidden');
+
+    if (receipt.failed) {
+      if (crazyDispatchBadgeEl) crazyDispatchBadgeEl.textContent = '❌ MISSION FAILED';
+      if (crazyDispatchTitleEl) crazyDispatchTitleEl.textContent = 'DELIVERY FAILED';
+      if (crazyPayoutTitleEl) crazyPayoutTitleEl.textContent = `❌ ${receipt.speedTag}`;
+      if (crazyPayoutCashEl) crazyPayoutCashEl.textContent = '$0';
+      if (crazyPayoutBreakdownEl) {
+        crazyPayoutBreakdownEl.textContent = 'Time ran out before reaching the harbor. Choose a new mission!';
+      }
+      if (crazyPayoutTimeEl) crazyPayoutTimeEl.textContent = '+0s TIME';
+      if (crazyDispatchCashEl) crazyDispatchCashEl.textContent = `$${finalCash}`;
+    } else {
+      if (crazyDispatchBadgeEl) {
+        crazyDispatchBadgeEl.textContent = receipt.isSpecial
+          ? '👑 BOSS STAGE CLEARED · REWARD'
+          : '🏁 CONTRACT COMPLETE · REWARD';
+      }
+      if (crazyDispatchTitleEl) {
+        crazyDispatchTitleEl.textContent = receipt.isSpecial ? 'BOSS STAGE PAYOUT' : 'DELIVERY PAYOUT';
+      }
+      if (crazyPayoutTitleEl) {
+        crazyPayoutTitleEl.textContent = receipt.isSpecial
+          ? `👑 BOSS STAGE CLEARED · ${receipt.speedTag}`
+          : `🏁 DELIVERY #${receipt.deliveries} COMPLETE · ${receipt.speedTag}`;
+      }
+      if (crazyPayoutBreakdownEl) {
+        const huntStr = `${receipt.huntMult.toFixed(2)}× Hunt`;
+        const bLbl = receipt.bonusLabel || 'Speed';
+        const speedStr = receipt.speedCashBonus > 0 ? ` + $${receipt.speedCashBonus} ${bLbl}` : '';
+        crazyPayoutBreakdownEl.textContent = `Base $${receipt.baseCash} × ${huntStr}${speedStr}`;
+      }
+      if (crazyPayoutTimeEl) {
+        crazyPayoutTimeEl.textContent = `+${receipt.timeAdded}s TIME ⏱`;
+      }
+
+      const startCash = Math.max(0, finalCash - receipt.payout);
+      const finalClock = Math.max(0, Math.ceil(crazyDelivery.masterTimeLeft));
+      const startClock = Math.max(0, finalClock - (receipt.timeAdded || 0));
+      const startTs = performance.now();
+      const durationMs = 850;
+      const stepCountUp = (now) => {
+        const t = Math.min(1, (now - startTs) / durationMs);
+        const ease = 1 - Math.pow(1 - t, 3);
+        const curAdd = Math.round(receipt.payout * ease);
+        const curTotal = Math.round(startCash + receipt.payout * ease);
+        const curClock = Math.round(startClock + (finalClock - startClock) * ease);
+        if (crazyPayoutCashEl) crazyPayoutCashEl.textContent = `+$${curAdd}`;
+        if (crazyDispatchCashEl) crazyDispatchCashEl.textContent = `$${curTotal}`;
+        if (crazyDispatchClockEl) crazyDispatchClockEl.textContent = `${curClock}s`;
+        if (t < 1 && crazyDelivery.dispatchOpen) {
+          crazyCountUpRaf = requestAnimationFrame(stepCountUp);
+        } else {
+          crazyCountUpRaf = 0;
+          if (crazyPayoutCashEl) crazyPayoutCashEl.textContent = `+$${receipt.payout}`;
+          if (crazyDispatchCashEl) crazyDispatchCashEl.textContent = `$${finalCash}`;
+          if (crazyDispatchClockEl) crazyDispatchClockEl.textContent = `${finalClock}s`;
+        }
+      };
+      crazyCountUpRaf = requestAnimationFrame(stepCountUp);
+    }
+  } else {
+    showCrazyMissionPickerStage();
+    if (crazyDispatchCashEl) crazyDispatchCashEl.textContent = `$${finalCash}`;
+  }
+  if (crazyCloseBtn) {
+    crazyCloseBtn.classList.toggle('hidden', !viewOnly && !crazyDelivery.activeMission);
+  }
+
+  crazyDispatchModal.classList.remove('hidden');
+}
+
+function closeCrazyDispatch() {
+  if (crazyCountUpRaf) {
+    cancelAnimationFrame(crazyCountUpRaf);
+    crazyCountUpRaf = 0;
+  }
+  if (crazyChartAnimRaf) {
+    cancelAnimationFrame(crazyChartAnimRaf);
+    crazyChartAnimRaf = 0;
+  }
+  if (!crazyDispatchModal) return;
+  crazyDispatchModal.classList.add('hidden');
+  crazyDelivery.dispatchOpen = false;
+}
+
+crazyCloseBtn?.addEventListener('click', closeCrazyDispatch);
+document.getElementById('btn-crazy-map')?.addEventListener('click', () => {
+  if (mode !== 'crazy' || !crazyDelivery.active) return;
+  if (crazyDelivery.phase === 'pick_mission') {
+    openCrazyDispatch(crazyDelivery.missionChoices, crazyDelivery.lastOriginIdx, false);
+  } else {
+    openCrazyDispatch([], crazyDelivery.lastOriginIdx, true);
+  }
+});
+
+const crazyDelivery = new CrazyDeliveryManager(
+  scene,
+  (msg, color) => hud.showToast(msg, color),
+  () => {
+    if (phase === 'playing') triggerGameOver('timeup');
+  },
+  null,
+  (choices, originIdx, receipt = null) => {
+    openCrazyDispatch(choices, originIdx, false, receipt);
+  }
+);
+crazyDelivery.setMonsterManager(monsters);
+crazyDelivery.setOnKillReward(({ worldPos, timeBonus, multBonus }) => {
+  if (timeBonus > 0) {
+    hud.spawnFlyingReward(
+      worldPos,
+      camera,
+      `🧭 +${timeBonus}s`,
+      '#fde047',
+      hud.crazyMasterTimeEl,
+      () => {
+        crazyDelivery.applyKillTime(timeBonus);
+        hud.pulseMetric('crazyTime');
+        sound.playPickup();
+      },
+      0
+    );
+  }
+  if (multBonus > 0) {
+    hud.spawnFlyingReward(
+      worldPos,
+      camera,
+      `⚓ +${multBonus.toFixed(2)}×`,
+      '#4ade80',
+      hud.crazyHuntMultEl,
+      () => {
+        crazyDelivery.applyKillMult(multBonus);
+        hud.pulseMetric('crazyHunt');
+      },
+      90
+    );
+  }
+});
 
 const deliveryManager = new DeliveryManager(
   scene,
@@ -779,16 +1449,21 @@ function clearEntities() {
   monsters.clear();
   coverManager.clear();
   deliveryManager.clear();
+  crazyDelivery.clear();
+  closeCrazyDispatch();
 }
 
 function spawnSingleEnemy(waveNum = 1, isIronclad = false) {
   const board = isBoardMode();
   const near = player ? player.position : board ? new THREE.Vector3(0, 0, 10) : new THREE.Vector3(0, 1, 0);
-  const spawnPt = findSafeSpawnDir(
-    near,
-    board ? 24 : 34,
-    board ? getBoardHalfSize() * 1.3 : Math.max(70, getPlanetRadius() * 2.2)
-  );
+  const spawnPt =
+    mode === 'crazy' && crazyDelivery.active && player
+      ? crazyDelivery.findCorridorSpawnPoint(player, 34, 72)
+      : findSafeSpawnDir(
+          near,
+          board ? 24 : 34,
+          board ? getBoardHalfSize() * 1.3 : Math.max(70, getPlanetRadius() * 2.2)
+        );
   const stage = getDifficultyStage();
   const hpMult = getDifficultyCurveValue('enemyHp', stage);
   const speedMult = getDifficultyCurveValue('enemySpeed', stage);
@@ -970,6 +1645,8 @@ function startNewGame() {
     if (isBomber) {
       coverManager.populateBomberArena(findSafeSpawnDir, player.position);
       itemManager.spawnNeutralShelledItems(findSafeSpawnDir, player.position);
+    } else if (mode === 'crazy') {
+      crazyDelivery.start(player.position);
     }
   } else {
     itemManager.setBomberArenaMode(false);
@@ -992,6 +1669,8 @@ function startNewGame() {
 
     if (mode === 'uber') {
       deliveryManager.start(findSafeSpawnDir, player.position);
+    } else if (mode === 'crazy') {
+      crazyDelivery.start(player.position);
     } else {
       const R = getPlanetRadius();
       starterItems.forEach((itemId, i) => {
@@ -1017,8 +1696,10 @@ function startNewGame() {
       ? '💣 BOMBER SEA — CRACK SHELLS TO UNLOCK UPGRADES!'
       : mode === 'uber'
         ? '📦 UBER DELIVERY — COLLECT CARGO & DELIVER TO HARBOR FOR COMBO POINTS!'
-        : 'WAVE 1 — BROADSIDE ENGAGE!',
-    mode === 'bomber' ? '#facc15' : mode === 'uber' ? '#34d399' : '#7dd3fc'
+        : mode === 'crazy'
+          ? '🚕 CRAZY DELIVERY — PICK UP & DELIVER AT HARBORS · SINK ENEMIES FOR HUNT × CASH!'
+          : 'WAVE 1 — BROADSIDE ENGAGE!',
+    mode === 'bomber' || mode === 'crazy' ? '#facc15' : mode === 'uber' ? '#34d399' : '#7dd3fc'
   );
 }
 
@@ -1078,14 +1759,23 @@ function recordLeaderboardRun(targetMode) {
           tertiary: deliveryManager.bestCombo,
           date: new Date().toLocaleDateString(),
         }
-      : {
-          id: runId,
-          name: getCaptainName(),
-          primary: sunkCount,
-          secondary: wave,
-          tertiary: itemsLooted,
-          date: new Date().toLocaleDateString(),
-        };
+      : targetMode === 'crazy'
+        ? {
+            id: runId,
+            name: getCaptainName(),
+            primary: crazyDelivery.cash,
+            secondary: crazyDelivery.deliveries,
+            tertiary: sunkCount,
+            date: new Date().toLocaleDateString(),
+          }
+        : {
+            id: runId,
+            name: getCaptainName(),
+            primary: sunkCount,
+            secondary: wave,
+            tertiary: itemsLooted,
+            date: new Date().toLocaleDateString(),
+          };
 
   const entries = loadLeaderboard(targetMode);
   entries.push(entry);
@@ -1124,7 +1814,9 @@ function renderLeaderboardList(listEl, targetMode, entries, highlightId = null) 
     scoreEl.textContent =
       targetMode === 'uber'
         ? `${e.primary} pts · ${e.secondary}📦`
-        : `${e.primary} sunk · W${e.secondary}`;
+        : targetMode === 'crazy'
+          ? `$${e.primary} · ${e.secondary}📦`
+          : `${e.primary} sunk · W${e.secondary}`;
 
     row.append(rankEl, nameEl, scoreEl);
     listEl.appendChild(row);
@@ -1165,6 +1857,16 @@ function triggerGameOver(reason = 'sunk') {
     document.getElementById('final-sunk').textContent = String(deliveryManager.score);
     document.getElementById('final-wave').textContent = String(deliveryManager.deliveredTotal);
     document.getElementById('final-items').textContent = `${deliveryManager.bestCombo}x`;
+  } else if (mode === 'crazy') {
+    if (reason === 'timeup' && hud.crazyMasterTimeEl) {
+      hud.crazyMasterTimeEl.textContent = '0s';
+    }
+    if (lbl1) lbl1.textContent = 'Cash Earned';
+    if (lbl2) lbl2.textContent = 'Deliveries';
+    if (lbl3) lbl3.textContent = 'Enemies & Monsters';
+    document.getElementById('final-sunk').textContent = `$${crazyDelivery.cash}`;
+    document.getElementById('final-wave').textContent = String(crazyDelivery.deliveries);
+    document.getElementById('final-items').textContent = String(sunkCount);
   } else {
     if (lbl1) lbl1.textContent = 'Ships Sunk';
     if (lbl2) lbl2.textContent = 'Wave Reached';
@@ -1220,6 +1922,10 @@ window.addEventListener('keydown', (e) => {
     }
     if (deliveryManager.shopOpen) {
       closeHarborShop(false);
+      return;
+    }
+    if (crazyDelivery.dispatchOpen && crazyCloseBtn && !crazyCloseBtn.classList.contains('hidden')) {
+      closeCrazyDispatch();
       return;
     }
   }
@@ -1684,7 +2390,9 @@ function toggleDebugPanel() {
   const isHidden = debugPanel.classList.toggle('hidden');
   debugBtn.classList.toggle('active', !isHidden);
   if (!isHidden) {
-    const uberCashEl = document.getElementById('dbg-uberCash');
+    const crazyTopoEl = document.getElementById('dbg-crazyTopology');
+  if (crazyTopoEl) crazyTopoEl.value = BASE_SHIP_STATS.crazyTopology || 'sphere';
+  const uberCashEl = document.getElementById('dbg-uberCash');
     if (uberCashEl) uberCashEl.value = String(deliveryManager.cash || 0);
   }
 }
@@ -1708,6 +2416,19 @@ const debugSliderKeys = [
   'shipSpeed',
   'enemySpeed',
   'octopusDelay',
+  'octopusHp',
+  'octopusSpeed',
+  'octopusDamage',
+  'smallBombHp',
+  'smallBombSpeed',
+  'smallBombDamage',
+  'smallBombBlastRadius',
+  'largeBombHp',
+  'largeBombSpeed',
+  'largeBombDamage',
+  'largeBombBlastRadius',
+  'fishSchoolSpeed',
+  'fishSchoolDamage',
   'turnRate',
   'splashMinAngle',
   'splashDuration',
@@ -1742,6 +2463,11 @@ const debugSliderKeys = [
   'uberVipTimeSec',
   'uberTimeBufferMult',
   'uberTimeBufferFlat',
+  'crazyMasterTime',
+  'crazyTimeMult',
+  'crazyFlatBuffer',
+  'crazySpecialEvery',
+  'crazyDefenseDuration',
   'itemSpawnInterval',
   'maxAmbientItems',
   'enemyDropChance',
@@ -1925,6 +2651,7 @@ function formatDebugVal(key, val) {
     key === 'splashStunDuration' ||
     key === 'uberBoostMult' ||
     key === 'uberTimeBufferMult' ||
+    key === 'crazyTimeMult' ||
     key === 'weightRepair' ||
     key === 'weightWaveBomb' ||
     key === 'ironcladPatternSpread' ||
@@ -1999,6 +2726,8 @@ function syncDebugInputs() {
   }
   const shotPatEl = document.getElementById('dbg-ironcladShotPattern');
   if (shotPatEl) shotPatEl.value = BASE_SHIP_STATS.ironcladShotPattern || 'linear';
+  const crazyTopoEl = document.getElementById('dbg-crazyTopology');
+  if (crazyTopoEl) crazyTopoEl.value = BASE_SHIP_STATS.crazyTopology || 'sphere';
   const uberCashEl = document.getElementById('dbg-uberCash');
   if (uberCashEl) uberCashEl.value = String(deliveryManager.cash || 0);
   curveEditor?.refresh();
@@ -2067,6 +2796,8 @@ for (const key of debugSliderKeys) {
 
 function applyDebugCash(amount) {
   const next = deliveryManager.setCash(amount);
+  const crazyTopoEl = document.getElementById('dbg-crazyTopology');
+  if (crazyTopoEl) crazyTopoEl.value = BASE_SHIP_STATS.crazyTopology || 'sphere';
   const uberCashEl = document.getElementById('dbg-uberCash');
   if (uberCashEl && document.activeElement !== uberCashEl) {
     uberCashEl.value = String(next);
@@ -2074,6 +2805,35 @@ function applyDebugCash(amount) {
   hud.pulseMetric('cash');
   if (deliveryManager.shopOpen) renderHarborShop();
 }
+
+document.getElementById('dbg-crazyTopology')?.addEventListener('change', (e) => {
+  BASE_SHIP_STATS.crazyTopology = e.target.value === 'board' ? 'board' : 'sphere';
+  if (mode === 'crazy') {
+    const useBoard = BASE_SHIP_STATS.crazyTopology === 'board';
+    setWorldTopology(useBoard ? 'board' : 'sphere');
+    environment.setTopology(useBoard ? 'board' : 'sphere');
+    environment.updateWorldScale();
+    camera.fov = useBoard ? 26 : 32;
+    camera.updateProjectionMatrix();
+    if (player) {
+      if (useBoard) {
+        player.position.set(0, 0, 12);
+        player.up.set(0, 1, 0);
+        player.forward.set(0, 0, -1);
+        camUp.set(0, 1, 0);
+        camRefFwd.set(0, 0, -1);
+      } else {
+        player.up.set(0, 1, 0);
+        player.position.copy(player.up).multiplyScalar(getPlanetRadius());
+        player.forward.set(0, 0, -1);
+        camUp.set(0, 1, 0);
+        camRefFwd.set(0, 0, -1);
+      }
+      crazyDelivery.resyncTopology(player.position);
+    }
+    hud.showToast(useBoard ? '🗺️ FLAT SEA TOPOLOGY' : '🌐 SPHERICAL GLOBE TOPOLOGY', '#38bdf8');
+  }
+});
 
 const dbgUberCashEl = document.getElementById('dbg-uberCash');
 dbgUberCashEl?.addEventListener('input', () => {
@@ -2094,6 +2854,18 @@ document.getElementById('btn-dbg-add-cash')?.addEventListener('click', () => {
 document.getElementById('btn-dbg-reset-cash')?.addEventListener('click', () => {
   applyDebugCash(0);
   if (dbgUberCashEl) dbgUberCashEl.value = '0';
+});
+
+document.querySelectorAll('#dbg-enemy-subtabs .dbg-subtab').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const target = btn.dataset.enemyTab;
+    document.querySelectorAll('#dbg-enemy-subtabs .dbg-subtab').forEach((b) => {
+      b.classList.toggle('active', b === btn);
+    });
+    document.querySelectorAll('#dbg-tab-enemies .dbg-enemy-pane').forEach((pane) => {
+      pane.classList.toggle('hidden', pane.id !== `dbg-enemy-pane-${target}`);
+    });
+  });
 });
 
 document.getElementById('dbg-rainEnabled')?.addEventListener('change', (e) => {
@@ -2283,6 +3055,8 @@ function animate(now) {
 
     if (phase === 'playing' && deliveryManager.shopOpen) {
       deliveryManager.updatePausedEffects(dt, elapsed, player);
+    } else if (phase === 'playing' && crazyDelivery.dispatchOpen) {
+      // Pause gameplay while player chooses a contract on the Sea Chart
     } else {
       if (phase === 'playing') {
         if (tutorialRecorder?.active) {
@@ -2294,14 +3068,25 @@ function animate(now) {
 
       coverManager.update(dt, elapsed, combat, findSafeSpawnDir, player ? player.position : null);
 
+      const crazyTarget =
+        mode === 'crazy' && crazyDelivery.active && player
+          ? crazyDelivery.getActiveTargetInfo(player.position)?.pos || null
+          : null;
+      const aiModeCtx = {
+        mode,
+        crazyTargetPos: crazyTarget,
+        uberHarborPos: mode === 'uber' && deliveryManager.active ? deliveryManager.harborPos : null,
+        uberTrainLen: mode === 'uber' && deliveryManager.active ? deliveryManager.train.length : 0,
+      };
       for (const ship of ships) {
         if (!ship.isPlayer) {
-          updateShipAI(ship, dt, ships, itemManager.items, combat, coverManager);
+          updateShipAI(ship, dt, ships, itemManager.items, combat, coverManager, aiModeCtx);
         }
         ship.update(dt, elapsed, ships);
       }
 
       coverManager.resolveShipCollisions(ships, dt);
+      crazyDelivery.resolveShipCollisions(ships);
 
       for (let i = ships.length - 1; i >= 0; i--) {
         if (ships[i].sinking && ships[i].sinkTimer > 3.2) {
@@ -2311,20 +3096,40 @@ function animate(now) {
       }
 
       combat.update(dt, ships, monsters);
+      const crazyHabitat =
+        mode === 'crazy' && crazyDelivery.active && player
+          ? crazyDelivery.getHabitatAt(player.position)
+          : null;
+      const monsterSpawnFinder =
+        mode === 'crazy' && crazyDelivery.active && player
+          ? (ref, minD, maxD) => crazyDelivery.findCorridorSpawnPoint(player, minD, maxD)
+          : findSafeSpawnDir;
       monsters.update(
         dt,
         elapsed,
         player,
         ships,
         combat,
-        findSafeSpawnDir,
+        monsterSpawnFinder,
         phase === 'playing',
         getUberSpawnScale(),
         getDifficultyCurveValue('spawnTiming', getDifficultyStage()),
-        getDifficultyStage()
+        getDifficultyStage(),
+        crazyHabitat
       );
       itemManager.update(dt, elapsed, ships);
       deliveryManager.update(dt, elapsed, player, ships, findSafeSpawnDir, phase === 'playing', camera);
+      crazyDelivery.update(dt, elapsed, player);
+      if (mode === 'crazy' && phase === 'playing') {
+        crazyDelivery.recycleFarEnemies(dt, player, ships, monsters);
+        if (BASE_SHIP_STATS.enableEnemyShips) {
+          const targetPirates = Math.max(0, Math.round(BASE_SHIP_STATS.enemyCount || 5));
+          const alivePirates = ships.filter((s) => s.alive && s.team === 'yellow').length;
+          if (alivePirates < targetPirates && Math.random() < dt * 0.45) {
+            spawnSingleEnemy(wave, false);
+          }
+        }
+      }
 
       if (phase === 'playing') {
         if (mode !== 'uber') {
@@ -2373,6 +3178,7 @@ function animate(now) {
         monsters,
         cover: coverManager,
         delivery: deliveryManager,
+        crazyDelivery,
         camera,
       });
     } else if (phase === 'menu') {

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BASE_SHIP_STATS, ISLANDS } from './config.js';
+import { BASE_SHIP_STATS, CRAZY_ISLANDS, ISLANDS } from './config.js';
 import {
   BASE_BOARD_HALF,
   getBoardHalfSize,
@@ -129,8 +129,12 @@ export function createEnvironment(scene, renderer) {
   buildStarfield(scene);
 
   // ---- Spherical Ocean Planet with Triplanar Voronoi Foam Web & Localized Cloud Rain Ripples ----
-  const islandDirs = ISLANDS.map((isl) => isl.dir.clone());
-  const islandRadii = ISLANDS.map((isl) => isl.radius);
+  const islandDirs = Array.from({ length: 20 }, (_, i) =>
+    ISLANDS[i] ? ISLANDS[i].dir.clone() : new THREE.Vector3(0, 1, 0)
+  );
+  const islandRadii = Array.from({ length: 20 }, (_, i) =>
+    ISLANDS[i] ? ISLANDS[i].radius : 0
+  );
   const cloudDirUniforms = Array.from({ length: 8 }, () => new THREE.Vector3(0, 1, 0));
 
   const R = getPlanetRadius();
@@ -143,6 +147,7 @@ export function createEnvironment(scene, renderer) {
     ...createWaterPalette(),
     uIslandDirs: { value: islandDirs },
     uIslandRadii: { value: islandRadii },
+    uIslandCount: { value: ISLANDS.length },
   };
 
   // Unit sphere scaled live to R
@@ -207,6 +212,20 @@ export function createEnvironment(scene, renderer) {
     islandEntries.push({ cfg: isl, mesh });
   });
 
+  // Extra islands for Crazy Delivery mode (hidden in other modes)
+  const crazyIslandsGroup = new THREE.Group();
+  crazyIslandsGroup.visible = false;
+  sphereGroup.add(crazyIslandsGroup);
+  const crazyExtraEntries = [];
+  CRAZY_ISLANDS.slice(1).forEach((isl, i) => {
+    const mesh = buildHarborIsland(isl, i + 1, animated);
+    const quat = new THREE.Quaternion().setFromUnitVectors(UP_Y, isl.dir);
+    mesh.quaternion.copy(quat);
+    mesh.position.copy(isl.dir).multiplyScalar(R - 1.35);
+    crazyIslandsGroup.add(mesh);
+    crazyExtraEntries.push({ cfg: isl, mesh });
+  });
+
   // Circling seagulls orbiting around islands on the sphere
   buildCirclingSeagulls(sphereGroup, animated.gulls);
 
@@ -240,6 +259,9 @@ export function createEnvironment(scene, renderer) {
     for (const entry of islandEntries) {
       entry.mesh.position.copy(entry.cfg.dir).multiplyScalar(newR - 1.35);
     }
+    for (const entry of crazyExtraEntries) {
+      entry.mesh.position.copy(entry.cfg.dir).multiplyScalar(newR - 1.35);
+    }
 
     boardEnv.updateScale();
     fitShadowFrustum(isBoardMode() ? getBoardHalfSize() * 1.5 + 14 : newR * 1.3 + 30);
@@ -254,8 +276,23 @@ export function createEnvironment(scene, renderer) {
     oceanUniforms.uFoamColor.value.copy(pal.uFoamColor.value);
   }
 
+  function setIslandMode(isCrazy) {
+    crazyIslandsGroup.visible = Boolean(isCrazy);
+    const list = isCrazy ? CRAZY_ISLANDS : ISLANDS;
+    oceanUniforms.uIslandCount.value = Math.min(20, list.length);
+    for (let i = 0; i < 20; i++) {
+      if (i < list.length) {
+        islandDirs[i].copy(list[i].dir);
+        islandRadii[i] = list[i].radius;
+      } else {
+        islandRadii[i] = 0;
+      }
+    }
+  }
+
   return {
     setTopology,
+    setIslandMode,
     setWaterPalette,
     updateWorldScale,
     syncHarborTown(permLevels, completedDeliveries, animate = true, buildingLevels = {}) {

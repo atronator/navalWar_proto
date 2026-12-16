@@ -15,7 +15,7 @@ const _repel = new THREE.Vector3();
 const _predPos = new THREE.Vector3();
 const _obsPos = new THREE.Vector3();
 
-export function updateShipAI(ship, dt, allShips, items, combat, coverManager = null) {
+export function updateShipAI(ship, dt, allShips, items, combat, coverManager = null, modeCtx = null) {
   if (!ship.alive || ship.isPlayer) return;
   if (ship.stunTimer > 0) {
     ship.turnInput = 0;
@@ -23,11 +23,12 @@ export function updateShipAI(ship, dt, allShips, items, combat, coverManager = n
     return;
   }
 
+  const mode = modeCtx?.mode || 'skirmish';
   const board = isBoardMode();
   const R = getPlanetRadius();
   ship.ai.retargetTimer -= dt;
 
-  // Find nearest alive enemy ship
+  // Find nearest alive enemy ship (yellow enemies target blue ships; blue allies target yellow)
   let target = null;
   let bestDist = Infinity;
   for (const other of allShips) {
@@ -39,9 +40,9 @@ export function updateShipAI(ship, dt, allShips, items, combat, coverManager = n
     }
   }
 
-  // Opportunistic nearby buoy check
+  // Opportunistic nearby buoy check (Solo/Crazy ignore distant buoys when engaging)
   let nearItem = null;
-  let bestItemDist = 22;
+  let bestItemDist = mode === 'solo' || mode === 'crazy' ? 13 : 22;
   for (const it of items) {
     const d = worldSurfaceDistance(ship.position, it.pos);
     if (d < bestItemDist) {
@@ -52,24 +53,54 @@ export function updateShipAI(ship, dt, allShips, items, combat, coverManager = n
 
   _steer.set(0, 0, 0);
 
-  if (nearItem && (!target || bestDist > 16)) {
+  // Mode-specific steering behaviors
+  if (mode === 'crazy' && ship.team === 'yellow' && modeCtx?.crazyTargetPos && bestDist > 62) {
+    // Crazy Delivery: distant pirates converge toward the active contract harbor to ambush routes
+    const dir = worldTangentDirection(ship.position, ship.up, modeCtx.crazyTargetPos, _toTarget);
+    if (dir) {
+      _tangentOrbit.crossVectors(ship.up, dir).multiplyScalar(ship.ai.orbitDir).normalize();
+      _steer.copy(dir).addScaledVector(_tangentOrbit, 0.35);
+    }
+    ship.throttle = 0.92;
+  } else if (nearItem && (!target || bestDist > (mode === 'solo' ? 28 : 16))) {
     const dir = worldTangentDirection(ship.position, ship.up, nearItem.pos, _toTarget);
     if (dir) _steer.copy(dir);
     ship.throttle = 0.85;
   } else if (target) {
     const dir = worldTangentDirection(ship.position, ship.up, target.position, _toTarget);
     if (dir) {
-      const idealDist = ship.getCannonRange() * 0.65;
+      let idealDist = ship.getCannonRange() * 0.65;
+      let minThrottle = 0.72;
+
+      if (mode === 'bomber') {
+        // Bomber Sea: stay at longer range so wide self-hit blasts don't sink themselves
+        idealDist = ship.getCannonRange() * 0.88;
+      } else if (mode === 'uber' && modeCtx?.uberTrainLen > 0) {
+        // Uber Delivery: intercept closer when player is towing cargo
+        idealDist = ship.getCannonRange() * 0.56;
+        minThrottle = 0.86;
+      } else if (mode === 'solo' || mode === 'crazy') {
+        idealDist = ship.getCannonRange() * 0.58;
+        minThrottle = 0.86;
+      }
+
       // Tangent vector perpendicular to `ship.up` and `toTarget` to circle for broadside!
       _tangentOrbit.crossVectors(ship.up, dir).multiplyScalar(ship.ai.orbitDir).normalize();
 
       let radialWeight = 0;
-      if (bestDist > idealDist + 6) radialWeight = 0.75;
-      else if (bestDist < idealDist - 7) radialWeight = -0.65;
+      if (bestDist > idealDist + 6) radialWeight = 0.78;
+      else if (bestDist < idealDist - 7) radialWeight = mode === 'bomber' ? -0.9 : -0.65;
       else radialWeight = 0.08;
 
-      _steer.copy(_tangentOrbit).addScaledVector(dir, radialWeight);
-      ship.throttle = bestDist > idealDist + 14 ? 1.0 : 0.72;
+      // Uber Delivery: subtly bias between player and Harbor when player is hauling cargo
+      if (mode === 'uber' && modeCtx?.uberHarborPos && modeCtx.uberTrainLen > 0 && bestDist > 24) {
+        const toHarbor = worldTangentDirection(ship.position, ship.up, modeCtx.uberHarborPos, _predPos);
+        if (toHarbor) _steer.copy(_tangentOrbit).addScaledVector(dir, radialWeight).addScaledVector(toHarbor, 0.25);
+        else _steer.copy(_tangentOrbit).addScaledVector(dir, radialWeight);
+      } else {
+        _steer.copy(_tangentOrbit).addScaledVector(dir, radialWeight);
+      }
+      ship.throttle = bestDist > idealDist + 14 ? 1.0 : minThrottle;
 
       if (ship.ai.retargetTimer <= 0) {
         ship.ai.retargetTimer = 5 + Math.random() * 5;

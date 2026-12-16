@@ -29,6 +29,16 @@ export class HudController {
 
     this.scoreboardClassic = document.getElementById('scoreboard-classic');
     this.scoreboardUber = document.getElementById('scoreboard-uber');
+    this.scoreboardCrazy = document.getElementById('scoreboard-crazy');
+    this.crazyMasterTimeEl = document.getElementById('crazy-master-time');
+    this.crazyMissionTimeEl = document.getElementById('crazy-mission-time');
+    this.crazyHuntMultEl = document.getElementById('crazy-hunt-mult');
+    this.crazyDeliveriesEl = document.getElementById('crazy-deliveries');
+    this.crazyCashEl = document.getElementById('crazy-cash');
+    this.crazySpecialBar = document.getElementById('crazy-special-bar');
+    this.crazySpecialLabel = document.getElementById('crazy-special-label');
+    this.crazySpecialFill = document.getElementById('crazy-special-fill');
+    this.crazySpecialVal = document.getElementById('crazy-special-val');
     this.scorePoints = document.getElementById('score-points');
     this.scoreCash = document.getElementById('score-cash');
     this.scoreCargo = document.getElementById('score-cargo');
@@ -98,6 +108,72 @@ export class HudController {
     row.classList.add('pulse');
   }
 
+  spawnFlyingReward(worldPos, camera, text, color, targetEl, onArrive, delayMs = 0) {
+    if (!worldPos || !camera || !targetEl) {
+      onArrive?.();
+      return;
+    }
+    const targetRect = targetEl.getBoundingClientRect();
+    if (targetRect.width <= 0 || targetRect.height <= 0) {
+      onArrive?.();
+      return;
+    }
+
+    _edgeProj.copy(worldPos).project(camera);
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    let sx = (_edgeProj.x * 0.5 + 0.5) * w;
+    let sy = (-_edgeProj.y * 0.5 + 0.5) * h;
+    if (_edgeProj.z > 1) {
+      sx = w - sx;
+      sy = h - sy;
+    }
+    sx = Math.max(48, Math.min(w - 48, sx));
+    sy = Math.max(70, Math.min(h - 70, sy));
+
+    const ex = targetRect.left + targetRect.width * 0.5;
+    const ey = targetRect.top + targetRect.height * 0.5;
+
+    const pill = document.createElement('div');
+    pill.className = 'flying-reward-pill';
+    pill.style.color = color;
+    pill.textContent = text;
+    pill.style.transform = `translate(${sx}px, ${sy}px) translate(-50%, -50%) scale(0.65)`;
+    document.body.appendChild(pill);
+
+    const holdMs = 170 + delayMs;
+    const flyMs = 520;
+    const startTs = performance.now();
+
+    const step = (now) => {
+      const elapsed = now - startTs;
+      if (elapsed < holdMs) {
+        const popT = Math.min(1, elapsed / 140);
+        const sc = 0.65 + Math.sin(popT * Math.PI * 0.5) * 0.55;
+        pill.style.transform = `translate(${sx}px, ${sy - popT * 10}px) translate(-50%, -50%) scale(${sc.toFixed(3)})`;
+        requestAnimationFrame(step);
+        return;
+      }
+
+      const t = Math.min(1, (elapsed - holdMs) / flyMs);
+      const ease = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+      const arcY = Math.sin(t * Math.PI) * -28;
+      const cx = sx + (ex - sx) * ease;
+      const cy = sy - 10 + (ey - (sy - 10)) * ease + arcY;
+      const sc = 1.15 - ease * 0.35;
+      pill.style.transform = `translate(${cx.toFixed(1)}px, ${cy.toFixed(1)}px) translate(-50%, -50%) scale(${sc.toFixed(3)})`;
+      pill.style.opacity = t > 0.85 ? String(Math.max(0.2, 1 - (t - 0.85) * 5)) : '1';
+
+      if (t < 1) {
+        requestAnimationFrame(step);
+      } else {
+        pill.remove();
+        onArrive?.();
+      }
+    };
+    requestAnimationFrame(step);
+  }
+
   pulseMetric(metric) {
     const map = {
       hp: this.hpText,
@@ -107,6 +183,8 @@ export class HudController {
       points: this.scorePoints,
       cash: this.scoreCash,
       sunk: this.scoreSunk,
+      crazyTime: this.crazyMasterTimeEl,
+      crazyHunt: this.crazyHuntMultEl,
     };
     const el = map[metric];
     if (!el) return;
@@ -209,8 +287,43 @@ export class HudController {
     });
 
     const isUber = state.mode === 'uber' && state.delivery && state.delivery.active;
-    if (this.scoreboardClassic) this.scoreboardClassic.classList.toggle('hidden', isUber);
+    const isCrazy = state.mode === 'crazy' && state.crazyDelivery && state.crazyDelivery.active;
+    if (this.scoreboardClassic) this.scoreboardClassic.classList.toggle('hidden', isUber || isCrazy);
     if (this.scoreboardUber) this.scoreboardUber.classList.toggle('hidden', !isUber);
+    if (this.scoreboardCrazy) this.scoreboardCrazy.classList.toggle('hidden', !isCrazy);
+
+    if (isCrazy) {
+      const cd = state.crazyDelivery;
+      const inBossFight = cd.phase === 'defending' || cd.phase === 'bounty_hunt';
+      const mSecs = Math.max(0, Math.ceil(cd.masterTimeLeft ?? 0));
+      if (this.crazyMasterTimeEl) {
+        this.crazyMasterTimeEl.textContent = inBossFight ? 'BOSS' : `${mSecs}s`;
+        this.crazyMasterTimeEl.classList.toggle('warn', !inBossFight && mSecs <= 25 && mSecs > 12);
+        this.crazyMasterTimeEl.classList.toggle('crit', !inBossFight && mSecs <= 12);
+      }
+      if (this.crazyHuntMultEl) {
+        this.crazyHuntMultEl.textContent = `${(cd.huntMult || 1).toFixed(2).replace(/\.00$/, '.0')}×`;
+      }
+      if (this.crazyDeliveriesEl) this.crazyDeliveriesEl.textContent = String(cd.deliveries || 0);
+      if (this.crazyCashEl) this.crazyCashEl.textContent = `$${Math.max(0, Math.round(cd.cash || 0))}`;
+      const sp = cd.getSpecialHudStatus?.();
+      if (this.crazySpecialBar) {
+        this.crazySpecialBar.classList.toggle('hidden', !sp);
+        if (sp) {
+          const pct = Math.max(0, Math.min(100, (sp.cur / Math.max(1, sp.max)) * 100));
+          if (this.crazySpecialLabel) this.crazySpecialLabel.textContent = sp.label;
+          if (this.crazySpecialFill) {
+            this.crazySpecialFill.style.width = `${pct}%`;
+            this.crazySpecialFill.classList.toggle('bounty', sp.kind === 'bounty');
+          }
+          if (this.crazySpecialVal) this.crazySpecialVal.textContent = `${sp.cur}/${sp.max} · ${sp.extra}`;
+        }
+      }
+      if (this.upgradeTray) this.upgradeTray.classList.add('hidden');
+      if (this.timeUrgentVignette) this.timeUrgentVignette.classList.toggle('hidden', mSecs > 12);
+    } else if (this.crazySpecialBar) {
+      this.crazySpecialBar.classList.add('hidden');
+    }
 
     if (isUber) {
       const dm = state.delivery;
@@ -323,7 +436,8 @@ export class HudController {
         state.radarNorth,
         state.monsters,
         state.cover,
-        state.delivery
+        state.delivery,
+        state.crazyDelivery
       );
     } else {
       this._drawSphereMinimap(
@@ -333,15 +447,24 @@ export class HudController {
         state.radarNorth,
         state.monsters,
         state.cover,
-        state.delivery
+        state.delivery,
+        state.crazyDelivery
       );
     }
 
-    this._updateEdgeIndicators(player, ships, state.delivery, state.camera, isUber);
+    this._updateEdgeIndicators(
+      player,
+      ships,
+      state.delivery,
+      state.camera,
+      isUber,
+      state.crazyDelivery,
+      isCrazy
+    );
   }
 
   // Isometric Diamond Arena Minimap for Bomber Sea & Uber Delivery!
-  _drawBoardMinimap(player, ships, items, radarNorth, monsters, cover, delivery = null) {
+  _drawBoardMinimap(player, ships, items, radarNorth, monsters, cover, delivery = null, crazyDelivery = null) {
     const ctx = this.minimapCtx;
     const w = this.minimapCanvas.width;
     const h = this.minimapCanvas.height;
@@ -570,14 +693,45 @@ export class HudController {
     for (const s of ships) {
       if (!s.alive) continue;
       const p = projectXZ(s.position.x, s.position.z);
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, s.isPlayer ? 4.2 : 3.2, 0, Math.PI * 2);
-      ctx.fillStyle = s.isPlayer ? '#f5efe0' : s.team === 'blue' ? '#3d7c8d' : '#c85a43';
-      ctx.fill();
       if (s.isPlayer) {
-        ctx.strokeStyle = '#263234';
-        ctx.lineWidth = 1.5;
+        const pf = projectXZ(s.position.x + s.forward.x * 4, s.position.z + s.forward.z * 4);
+        const ang = Math.atan2(pf.y - p.y, pf.x - p.x);
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        ctx.rotate(ang);
+        ctx.strokeStyle = 'rgba(125, 211, 252, 0.55)';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(7, 0);
+        ctx.lineTo(22, 0);
         ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(8.5, 0);
+        ctx.lineTo(-5.5, -5.2);
+        ctx.lineTo(-2.8, 0);
+        ctx.lineTo(-5.5, 5.2);
+        ctx.closePath();
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
+        ctx.strokeStyle = '#0f2433';
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+        ctx.restore();
+      } else {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 3.2, 0, Math.PI * 2);
+        ctx.fillStyle = s.team === 'blue' ? '#3d7c8d' : '#c85a43';
+        ctx.fill();
+      }
+    }
+
+    // Crazy Delivery: prominent pulsing target harbor + directional arrow on board radar
+    if (crazyDelivery?.active && player?.alive) {
+      const target = crazyDelivery.getActiveTargetInfo(player.position);
+      if (target) {
+        const pp = projectXZ(player.position.x, player.position.z);
+        const tp = projectXZ(target.pos.x, target.pos.z);
+        this._drawRadarTargetOverlay(ctx, pp.x, pp.y, tp.x, tp.y, target.color, false);
       }
     }
     ctx.restore();
@@ -601,7 +755,7 @@ export class HudController {
   }
 
   // Spherical globe radar centered on player's position (near hemisphere inside, far side pinned on horizon rim)
-  _drawSphereMinimap(player, ships, items, radarNorth, monsters, cover, delivery = null) {
+  _drawSphereMinimap(player, ships, items, radarNorth, monsters, cover, delivery = null, crazyDelivery = null) {
     const ctx = this.minimapCtx;
     const w = this.minimapCanvas.width;
     const h = this.minimapCanvas.height;
@@ -842,20 +996,123 @@ export class HudController {
       const p = projectDir(s.up);
       ctx.save();
       ctx.globalAlpha = p.farSide ? 0.48 : 1.0;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, s.isPlayer ? 4.2 : p.farSide ? 2.6 : 3.1, 0, Math.PI * 2);
-      ctx.fillStyle = s.isPlayer ? '#f5efe0' : s.team === 'blue' ? '#3d7c8d' : '#c85a43';
-      ctx.fill();
       if (s.isPlayer) {
-        ctx.strokeStyle = '#263234';
+        const fwdDir = s.up.clone().addScaledVector(s.forward, 0.12).normalize();
+        const pf = projectDir(fwdDir);
+        const ang = Math.atan2(pf.y - p.y, pf.x - p.x);
+        ctx.translate(p.x, p.y);
+        ctx.rotate(ang);
+        ctx.strokeStyle = 'rgba(125, 211, 252, 0.58)';
         ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(7, 0);
+        ctx.lineTo(22, 0);
         ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(8.5, 0);
+        ctx.lineTo(-5.5, -5.2);
+        ctx.lineTo(-2.8, 0);
+        ctx.lineTo(-5.5, 5.2);
+        ctx.closePath();
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
+        ctx.strokeStyle = '#0f2433';
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+      } else {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.farSide ? 2.6 : 3.1, 0, Math.PI * 2);
+        ctx.fillStyle = s.team === 'blue' ? '#3d7c8d' : '#c85a43';
+        ctx.fill();
       }
       ctx.restore();
     }
+
+    // Crazy Delivery: prominent pulsing target harbor + directional arrow on sphere radar
+    if (crazyDelivery?.active && player?.alive) {
+      const target = crazyDelivery.getActiveTargetInfo(player.position);
+      if (target) {
+        const pp = projectDir(player.up);
+        const targetUp = target.pos.clone().normalize();
+        const tp = projectDir(targetUp);
+        this._drawRadarTargetOverlay(ctx, pp.x, pp.y, tp.x, tp.y, target.color, tp.farSide);
+      }
+    }
   }
 
-  _updateEdgeIndicators(player, ships, delivery, camera, isUber) {
+  _drawRadarTargetOverlay(ctx, px, py, tx, ty, color, farSide = false) {
+    const now = performance.now();
+    const pulse = 0.5 + 0.5 * Math.sin(now * 0.009);
+    const dx = tx - px;
+    const dy = ty - py;
+    const dist = Math.hypot(dx, dy);
+    const ang = Math.atan2(dy, dx);
+
+    ctx.save();
+    // 1. Directional guide line + chevron arrow toward target harbor
+    if (dist > 14) {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.6;
+      ctx.globalAlpha = 0.45;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(px + (dx / dist) * 11, py + (dy / dist) * 11);
+      ctx.lineTo(tx - (dx / dist) * 10, ty - (dy / dist) * 10);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Directional chevron midway / near rim pointing toward target harbor
+      const arrowDist = Math.min(dist - 12, Math.max(22, dist * 0.52));
+      const ax = px + (dx / dist) * arrowDist;
+      const ay = py + (dy / dist) * arrowDist;
+      ctx.save();
+      ctx.translate(ax, ay);
+      ctx.rotate(ang);
+      ctx.globalAlpha = 0.95;
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(7, 0);
+      ctx.lineTo(-4.5, -4.5);
+      ctx.lineTo(-2, 0);
+      ctx.lineTo(-4.5, 4.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#071b24';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 2. Prominent pulsing concentric circles around target harbor
+    const r1 = 6.5 + pulse * 5.5;
+    const r2 = 10.5 + (1 - pulse) * 6.5;
+
+    ctx.beginPath();
+    ctx.arc(tx, ty, r2, 0, Math.PI * 2);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.6;
+    ctx.globalAlpha = 0.25 + (1 - pulse) * 0.65;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(tx, ty, r1, 0, Math.PI * 2);
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2.0;
+    ctx.globalAlpha = 0.45 + pulse * 0.55;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(tx, ty, 5.2, 0, Math.PI * 2);
+    ctx.fillStyle = color;
+    ctx.globalAlpha = farSide ? 0.78 : 1.0;
+    ctx.fill();
+    ctx.lineWidth = 1.8;
+    ctx.strokeStyle = '#071b24';
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  _updateEdgeIndicators(player, ships, delivery, camera, isUber, crazyDelivery = null, isCrazy = false) {
     if (!this.edgeCanvas || !this.edgeCtx) return;
     const w = window.innerWidth;
     const h = window.innerHeight;
@@ -871,7 +1128,9 @@ export class HudController {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
 
-    if (!isUber || !delivery?.active || !player?.alive || !camera) return;
+    if ((!isUber && !isCrazy) || !player?.alive || !camera) return;
+    if (isUber && !delivery?.active) return;
+    if (isCrazy && !crazyDelivery?.active) return;
 
     const board = isBoardMode();
     const R = getPlanetRadius();
@@ -899,8 +1158,21 @@ export class HudController {
 
     const targets = [];
 
+    if (isCrazy) {
+      const target = crazyDelivery.getActiveTargetInfo(player.position);
+      if (target) {
+        targets.push({
+          kind: 'crazyTarget',
+          pos: target.pos,
+          label: `${target.prefix} ${target.name} · ${Math.round(target.dist)}m`,
+          color: target.color,
+          dist: target.dist,
+        });
+      }
+    }
+
     // 1. Harbor (always included when off-screen, drawn larger)
-    if (delivery.harborPos) {
+    if (isUber && delivery.harborPos) {
       targets.push({
         kind: 'harbor',
         pos: delivery.harborPos,
@@ -911,25 +1183,27 @@ export class HudController {
     }
 
     // 2. Enemy-towed VIP cargo
-    for (const s of ships) {
-      if (s.alive && s.team === 'yellow' && delivery.enemyTows?.has(s.id)) {
+    if (isUber) {
+      for (const s of ships) {
+        if (s.alive && s.team === 'yellow' && delivery.enemyTows?.has(s.id)) {
+          targets.push({
+            kind: 'cargo',
+            pos: s.position,
+            isVip: true,
+            dist: worldSurfaceDistance(player.position, s.position),
+          });
+        }
+      }
+
+      // 3. Free-floating cargo crates
+      for (const c of delivery.freeCrates) {
         targets.push({
           kind: 'cargo',
-          pos: s.position,
-          isVip: true,
-          dist: worldSurfaceDistance(player.position, s.position),
+          pos: c.position,
+          isVip: Boolean(c.isVip),
+          dist: worldSurfaceDistance(player.position, c.position),
         });
       }
-    }
-
-    // 3. Free-floating cargo crates
-    for (const c of delivery.freeCrates) {
-      targets.push({
-        kind: 'cargo',
-        pos: c.position,
-        isVip: Boolean(c.isVip),
-        dist: worldSurfaceDistance(player.position, c.position),
-      });
     }
 
     const padX = 48;
@@ -989,9 +1263,10 @@ export class HudController {
       const ay = Math.max(padTop, Math.min(h - padBottom, shipY + dy * u));
       const angle = Math.atan2(dy, dx);
 
-      // Arrow size proportional to distance (Harbor is always noticeably larger)
+      // Arrow size proportional to distance (Harbor & Crazy target are always noticeably larger)
       const distNorm = Math.max(0, Math.min(1, t.dist / Math.max(1, maxDist)));
-      const size = t.kind === 'harbor' ? 18 + distNorm * 12 : 9 + distNorm * 9;
+      const isMajor = t.kind === 'harbor' || t.kind === 'crazyTarget';
+      const size = isMajor ? 20 + distNorm * 12 : 9 + distNorm * 9;
 
       // Fade distant cargo arrows past the threshold (~48% of max world distance) so nearby crates stand out
       const fadeThreshold = maxDist * 0.48;
@@ -1002,13 +1277,15 @@ export class HudController {
       }
 
       const fill =
-        t.kind === 'harbor'
-          ? t.ready
-            ? '#4ade80'
-            : '#fb923c'
-          : t.isVip
-            ? '#f43f5e'
-            : '#facc15';
+        t.kind === 'crazyTarget'
+          ? t.color || '#facc15'
+          : t.kind === 'harbor'
+            ? t.ready
+              ? '#4ade80'
+              : '#fb923c'
+            : t.isVip
+              ? '#f43f5e'
+              : '#facc15';
 
       ctx.save();
       ctx.globalAlpha = arrowAlpha;
@@ -1024,23 +1301,28 @@ export class HudController {
       ctx.closePath();
       ctx.fillStyle = fill;
       ctx.fill();
-      ctx.lineWidth = t.kind === 'harbor' ? 2.4 : 1.6;
+      ctx.lineWidth = isMajor ? 2.4 : 1.6;
       ctx.strokeStyle = 'rgba(10, 20, 22, 0.92)';
       ctx.stroke();
       ctx.restore();
 
-      // Label badge for Harbor (⚓ + distance) and VIP cargo (★)
-      if (t.kind === 'harbor' || t.isVip) {
-        const lx = ax - dx * (size + 12);
-        const ly = ay - dy * (size + 12);
+      // Label badge for Crazy Target, Harbor (⚓ + distance), and VIP cargo (★)
+      if (isMajor || t.isVip) {
+        const lx = ax - dx * (size + 16);
+        const ly = ay - dy * (size + 16);
         ctx.save();
         ctx.globalAlpha = arrowAlpha;
-        ctx.font = t.kind === 'harbor' ? '700 11px Consolas, monospace' : '700 10px Consolas, monospace';
+        ctx.font = isMajor ? '700 12px Consolas, monospace' : '700 10px Consolas, monospace';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        const label = t.kind === 'harbor' ? `⚓ ${Math.round(t.dist)}m` : '★';
-        ctx.lineWidth = 3;
-        ctx.strokeStyle = 'rgba(10, 20, 22, 0.9)';
+        const label =
+          t.kind === 'crazyTarget'
+            ? t.label
+            : t.kind === 'harbor'
+              ? `⚓ ${Math.round(t.dist)}m`
+              : '★';
+        ctx.lineWidth = 3.2;
+        ctx.strokeStyle = 'rgba(10, 20, 22, 0.92)';
         ctx.strokeText(label, lx, ly);
         ctx.fillStyle = fill;
         ctx.fillText(label, lx, ly);

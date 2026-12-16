@@ -75,8 +75,9 @@ const WATER_PARS = /* glsl */ `
   #ifdef WATER_SPHERE
     uniform float uPlanetRadius;
     uniform vec3 uCloudDirs[8];
-    uniform vec3 uIslandDirs[1];
-    uniform float uIslandRadii[1];
+    uniform vec3 uIslandDirs[20];
+    uniform float uIslandRadii[20];
+    uniform int uIslandCount;
   #else
     uniform float uHalfSize;
     uniform vec2 uClouds[4];
@@ -207,7 +208,8 @@ const WATER_SURFACE = /* glsl */ `
   // ---- Distance to the nearest shoreline ----
   #ifdef WATER_SPHERE
     float wShore = 999.0;
-    for (int i = 0; i < 1; i++) {
+    for (int i = 0; i < 20; i++) {
+      if (i >= uIslandCount) break;
       float dp = clamp(dot(wN, uIslandDirs[i]), -1.0, 1.0);
       wShore = min(wShore, acos(dp) * uPlanetRadius - uIslandRadii[i]);
     }

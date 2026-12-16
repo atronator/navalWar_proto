@@ -108,6 +108,37 @@
           </div>
         </div>
 
+        <div class="hud-card scoreboard crazy-scoreboard hidden" id="scoreboard-crazy">
+          <div class="score-block">
+            <span class="score-label">TIME</span>
+            <span class="crazy-metric-row"><span class="crazy-ico">🧭</span><span id="crazy-master-time" class="score-val yellow">60s</span></span>
+          </div>
+          <div class="divider"></div>
+          <div class="score-block" title="Sink enemy ships (+0.35x) &amp; monsters (+0.15x–0.50x) during contracts to multiply Cash!">
+            <span class="score-label">HUNT</span>
+            <span class="crazy-metric-row"><span class="crazy-ico">⚓</span><span id="crazy-hunt-mult" class="score-val green">1.0×</span></span>
+          </div>
+          <div class="divider"></div>
+          <div class="score-block">
+            <span class="score-label">DELIVERIES</span>
+            <span class="crazy-metric-row"><span class="crazy-ico">📦</span><span id="crazy-deliveries" class="score-val">0</span></span>
+          </div>
+          <div class="divider"></div>
+          <div class="score-block">
+            <span class="score-label">CASH</span>
+            <span class="crazy-metric-row"><span class="crazy-ico">🪙</span><span id="crazy-cash" class="score-val yellow">$0</span></span>
+          </div>
+          <button id="btn-crazy-map" class="shop-hud-btn crazy-map-btn" type="button" title="View Sea Chart & Missions">MAP</button>
+        </div>
+
+        <div id="crazy-special-bar" class="hud-card crazy-special-bar hidden">
+          <span id="crazy-special-label" class="crazy-special-label">🛡️ HARBOR HP</span>
+          <div class="crazy-special-track">
+            <div id="crazy-special-fill" class="crazy-special-fill" style="width: 100%"></div>
+          </div>
+          <span id="crazy-special-val" class="crazy-special-val">100 / 100</span>
+        </div>
+
         <div class="hud-card top-actions">
           <button id="btn-hud-tutorial" class="icon-btn" title="How to Play Tutorial Video">🎬</button>
           <button id="btn-save-cam" class="icon-btn" title="Save Current Camera Angle as Default">📌</button>
@@ -134,7 +165,7 @@
         <div class="debug-body" id="dbg-tab-general">
           <label class="dbg-row">
             <span>World Scale</span>
-            <input type="range" id="dbg-worldScale" min="0.55" max="2.2" step="0.05" value="1.0" />
+            <input type="range" id="dbg-worldScale" min="0.55" max="4.0" step="0.05" value="1.0" />
             <span class="dbg-val" id="val-worldScale">1.00</span>
           </label>
           <label class="dbg-row">
@@ -218,17 +249,17 @@
             <input type="range" id="dbg-uberMaxCargo" min="5" max="16" step="1" value="7" />
             <span class="dbg-val" id="val-uberMaxCargo">7</span>
           </label>
-          <label class="dbg-row" data-modes="uber">
+          <label class="dbg-row" data-modes="uber crazy">
             <span>Trailer Space</span>
             <input type="range" id="dbg-uberCargoSpacing" min="2.8" max="9.0" step="0.2" value="4.6" />
             <span class="dbg-val" id="val-uberCargoSpacing">4.6</span>
           </label>
-          <label class="dbg-row" data-modes="uber">
+          <label class="dbg-row" data-modes="uber crazy">
             <span>Cargo Drag</span>
             <input type="range" id="dbg-uberCargoDrag" min="0" max="0.1" step="0.005" value="0.035" />
             <span class="dbg-val" id="val-uberCargoDrag">4%</span>
           </label>
-          <label class="dbg-row" data-modes="uber">
+          <label class="dbg-row" data-modes="uber crazy">
             <span>Cargo Elastic</span>
             <input type="range" id="dbg-uberCargoElasticity" min="0" max="1" step="0.05" value="0.35" />
             <span class="dbg-val" id="val-uberCargoElasticity">35%</span>
@@ -262,6 +293,39 @@
             <span>Time Buffer (s)</span>
             <input type="range" id="dbg-uberTimeBufferFlat" min="0" max="45" step="1" value="12" />
             <span class="dbg-val" id="val-uberTimeBufferFlat">12</span>
+          </label>
+          <div class="dbg-section-title" data-modes="crazy">CRAZY DELIVERY</div>
+          <label class="dbg-row dbg-select-row" data-modes="crazy">
+            <span>Ocean Mode</span>
+            <select id="dbg-crazyTopology" class="dbg-select">
+              <option value="sphere">Spherical Globe</option>
+              <option value="board">Flat Sea</option>
+            </select>
+          </label>
+          <label class="dbg-row" data-modes="crazy">
+            <span>Start Time (s)</span>
+            <input type="range" id="dbg-crazyMasterTime" min="30" max="180" step="5" value="60" />
+            <span class="dbg-val" id="val-crazyMasterTime">60</span>
+          </label>
+          <label class="dbg-row" data-modes="crazy">
+            <span>Time Mult</span>
+            <input type="range" id="dbg-crazyTimeMult" min="0.8" max="2.2" step="0.05" value="1.28" />
+            <span class="dbg-val" id="val-crazyTimeMult">1.28</span>
+          </label>
+          <label class="dbg-row" data-modes="crazy">
+            <span>Flat Buffer (s)</span>
+            <input type="range" id="dbg-crazyFlatBuffer" min="0" max="30" step="1" value="10" />
+            <span class="dbg-val" id="val-crazyFlatBuffer">10</span>
+          </label>
+          <label class="dbg-row" data-modes="crazy">
+            <span>Special Every</span>
+            <input type="range" id="dbg-crazySpecialEvery" min="1" max="5" step="1" value="2" />
+            <span class="dbg-val" id="val-crazySpecialEvery">2</span>
+          </label>
+          <label class="dbg-row" data-modes="crazy">
+            <span>Defense Sec</span>
+            <input type="range" id="dbg-crazyDefenseDuration" min="15" max="60" step="5" value="28" />
+            <span class="dbg-val" id="val-crazyDefenseDuration">28</span>
           </label>
         </div>
 
@@ -315,41 +379,128 @@
         </div>
 
         <div class="debug-body hidden" id="dbg-tab-enemies">
-          <label class="dbg-row">
-            <span>Enemy Ships</span>
-            <input type="range" id="dbg-enemyCount" min="0" max="20" step="1" value="7" />
-            <span class="dbg-val" id="val-enemyCount">7</span>
-          </label>
-          <label class="dbg-row">
-            <span>Enemy HP</span>
-            <input type="range" id="dbg-enemyBaseHp" min="15" max="250" step="5" value="75" />
-            <span class="dbg-val" id="val-enemyBaseHp">75</span>
-          </label>
-          <label class="dbg-row">
-            <span>HP / Wave</span>
-            <input type="range" id="dbg-enemyHpPerWave" min="0" max="60" step="5" value="15" />
-            <span class="dbg-val" id="val-enemyHpPerWave">15</span>
-          </label>
-          <label class="dbg-row">
-            <span>Enemy Speed</span>
-            <input type="range" id="dbg-enemySpeed" min="1" max="20" step="0.2" value="7.2" />
-            <span class="dbg-val" id="val-enemySpeed">7.2</span>
-          </label>
-          <label class="dbg-row">
-            <span>Enemy Cannon</span>
-            <input type="range" id="dbg-enemyBallSpeed" min="8" max="45" step="0.5" value="21.0" />
-            <span class="dbg-val" id="val-enemyBallSpeed">21.0</span>
-          </label>
-          <label class="dbg-row">
-            <span>Enemy Reload</span>
-            <input type="range" id="dbg-enemyReloadTime" min="0.4" max="6.0" step="0.1" value="2.6" />
-            <span class="dbg-val" id="val-enemyReloadTime">2.6</span>
-          </label>
-          <label class="dbg-row">
-            <span>Octo Delay (s)</span>
-            <input type="range" id="dbg-octopusDelay" min="0.5" max="4.0" step="0.1" value="2.0" />
-            <span class="dbg-val" id="val-octopusDelay">2.0</span>
-          </label>
+          <div class="dbg-subtabs" id="dbg-enemy-subtabs">
+            <button type="button" class="dbg-subtab active" data-enemy-tab="pirate">⛵ Pirate</button>
+            <button type="button" class="dbg-subtab" data-enemy-tab="smallBomb">💣 S-Bomb</button>
+            <button type="button" class="dbg-subtab" data-enemy-tab="largeBomb">💥 L-Bomb</button>
+            <button type="button" class="dbg-subtab" data-enemy-tab="school">🐟 School</button>
+            <button type="button" class="dbg-subtab" data-enemy-tab="octopus">🐙 Octo</button>
+          </div>
+
+          <div class="dbg-enemy-pane" id="dbg-enemy-pane-pirate">
+            <label class="dbg-row">
+              <span>Enemy Ships</span>
+              <input type="range" id="dbg-enemyCount" min="0" max="20" step="1" value="7" />
+              <span class="dbg-val" id="val-enemyCount">7</span>
+            </label>
+            <label class="dbg-row">
+              <span>Enemy HP</span>
+              <input type="range" id="dbg-enemyBaseHp" min="15" max="250" step="5" value="75" />
+              <span class="dbg-val" id="val-enemyBaseHp">75</span>
+            </label>
+            <label class="dbg-row">
+              <span>HP / Wave</span>
+              <input type="range" id="dbg-enemyHpPerWave" min="0" max="60" step="5" value="15" />
+              <span class="dbg-val" id="val-enemyHpPerWave">15</span>
+            </label>
+            <label class="dbg-row">
+              <span>Enemy Speed</span>
+              <input type="range" id="dbg-enemySpeed" min="1" max="20" step="0.2" value="7.2" />
+              <span class="dbg-val" id="val-enemySpeed">7.2</span>
+            </label>
+            <label class="dbg-row">
+              <span>Enemy Cannon</span>
+              <input type="range" id="dbg-enemyBallSpeed" min="8" max="45" step="0.5" value="21.0" />
+              <span class="dbg-val" id="val-enemyBallSpeed">21.0</span>
+            </label>
+            <label class="dbg-row">
+              <span>Enemy Reload</span>
+              <input type="range" id="dbg-enemyReloadTime" min="0.4" max="6.0" step="0.1" value="2.6" />
+              <span class="dbg-val" id="val-enemyReloadTime">2.6</span>
+            </label>
+          </div>
+
+          <div class="dbg-enemy-pane hidden" id="dbg-enemy-pane-smallBomb">
+            <label class="dbg-row">
+              <span>Small HP</span>
+              <input type="range" id="dbg-smallBombHp" min="4" max="80" step="2" value="14" />
+              <span class="dbg-val" id="val-smallBombHp">14</span>
+            </label>
+            <label class="dbg-row">
+              <span>Speed</span>
+              <input type="range" id="dbg-smallBombSpeed" min="2" max="15" step="0.2" value="6.2" />
+              <span class="dbg-val" id="val-smallBombSpeed">6.2</span>
+            </label>
+            <label class="dbg-row">
+              <span>Blast Dmg</span>
+              <input type="range" id="dbg-smallBombDamage" min="5" max="80" step="1" value="28" />
+              <span class="dbg-val" id="val-smallBombDamage">28</span>
+            </label>
+            <label class="dbg-row">
+              <span>Blast Radius</span>
+              <input type="range" id="dbg-smallBombBlastRadius" min="3" max="18" step="0.5" value="7.8" />
+              <span class="dbg-val" id="val-smallBombBlastRadius">7.8</span>
+            </label>
+          </div>
+
+          <div class="dbg-enemy-pane hidden" id="dbg-enemy-pane-largeBomb">
+            <label class="dbg-row">
+              <span>Large HP</span>
+              <input type="range" id="dbg-largeBombHp" min="15" max="160" step="5" value="52" />
+              <span class="dbg-val" id="val-largeBombHp">52</span>
+            </label>
+            <label class="dbg-row">
+              <span>Speed</span>
+              <input type="range" id="dbg-largeBombSpeed" min="1.5" max="12" step="0.2" value="4.4" />
+              <span class="dbg-val" id="val-largeBombSpeed">4.4</span>
+            </label>
+            <label class="dbg-row">
+              <span>Blast Dmg</span>
+              <input type="range" id="dbg-largeBombDamage" min="10" max="100" step="2" value="44" />
+              <span class="dbg-val" id="val-largeBombDamage">44</span>
+            </label>
+            <label class="dbg-row">
+              <span>Blast Radius</span>
+              <input type="range" id="dbg-largeBombBlastRadius" min="5" max="24" step="0.5" value="12.5" />
+              <span class="dbg-val" id="val-largeBombBlastRadius">12.5</span>
+            </label>
+          </div>
+
+          <div class="dbg-enemy-pane hidden" id="dbg-enemy-pane-school">
+            <label class="dbg-row">
+              <span>Dart Speed</span>
+              <input type="range" id="dbg-fishSchoolSpeed" min="6" max="30" step="0.5" value="16.5" />
+              <span class="dbg-val" id="val-fishSchoolSpeed">16.5</span>
+            </label>
+            <label class="dbg-row">
+              <span>Ram Dmg</span>
+              <input type="range" id="dbg-fishSchoolDamage" min="4" max="50" step="1" value="18" />
+              <span class="dbg-val" id="val-fishSchoolDamage">18</span>
+            </label>
+          </div>
+
+          <div class="dbg-enemy-pane hidden" id="dbg-enemy-pane-octopus">
+            <label class="dbg-row">
+              <span>Octo HP</span>
+              <input type="range" id="dbg-octopusHp" min="30" max="300" step="5" value="95" />
+              <span class="dbg-val" id="val-octopusHp">95</span>
+            </label>
+            <label class="dbg-row">
+              <span>Speed</span>
+              <input type="range" id="dbg-octopusSpeed" min="1" max="12" step="0.2" value="3.8" />
+              <span class="dbg-val" id="val-octopusSpeed">3.8</span>
+            </label>
+            <label class="dbg-row">
+              <span>Slam Delay (s)</span>
+              <input type="range" id="dbg-octopusDelay" min="0.5" max="4.0" step="0.1" value="2.0" />
+              <span class="dbg-val" id="val-octopusDelay">2.0</span>
+            </label>
+            <label class="dbg-row">
+              <span>Slam Dmg</span>
+              <input type="range" id="dbg-octopusDamage" min="8" max="80" step="2" value="28" />
+              <span class="dbg-val" id="val-octopusDamage">28</span>
+            </label>
+          </div>
           <label class="dbg-row" data-modes="uber">
             <span>Wave Timing (s)</span>
             <input type="range" id="dbg-uberWaveInterval" min="15" max="120" step="5" value="45" />
@@ -650,7 +801,7 @@
       <!-- Bottom Right: Minimap -->
       <div class="hud-bottom-right">
         <div class="hud-card minimap-card">
-          <canvas id="minimap" width="144" height="144"></canvas>
+          <canvas id="minimap" width="196" height="196"></canvas>
         </div>
       </div>
 
@@ -686,6 +837,10 @@
           <button class="mode-btn uber-card" data-mode="uber">
             <strong>📦 Uber Delivery</strong>
             <span>Tow Cargo Trains to Harbor · High-Stakes Combo Points!</span>
+          </button>
+          <button class="mode-btn crazy-card" data-mode="crazy">
+            <strong>🚕 Crazy Delivery</strong>
+            <span>Big Archipelago · Dual Timers · Island-to-Island Rush!</span>
           </button>
         </div>
 
@@ -801,6 +956,51 @@
           </div>
         </div>
       </aside>
+      </div>
+    </div>
+
+    <!-- Crazy Delivery Sea-Chart Dispatch Modal -->
+    <div id="crazy-dispatch-modal" class="shop-overlay hidden">
+      <div class="crazy-dispatch-card">
+        <div class="shop-header">
+          <div>
+            <div class="menu-badge" id="crazy-dispatch-badge">🚕 HARBOR DISPATCH · SELECT CONTRACT</div>
+            <h2 id="crazy-dispatch-title">ARCHIPELAGO SEA CHART</h2>
+          </div>
+          <div class="crazy-dispatch-stats">
+            <div class="shop-wallet">
+              <span class="shop-wallet-label">TIME</span>
+              <strong id="crazy-dispatch-clock" class="shop-wallet-val">60s</strong>
+            </div>
+            <div class="shop-wallet">
+              <span class="shop-wallet-label">CASH</span>
+              <strong id="crazy-dispatch-cash" class="shop-wallet-val">$0</strong>
+            </div>
+          </div>
+        </div>
+        <div id="crazy-payout-banner" class="crazy-reward-stage hidden">
+          <div class="crazy-reward-badge" id="crazy-payout-title">🏁 DELIVERY #1 COMPLETE · SPEEDY!</div>
+          <div class="crazy-reward-amount" id="crazy-payout-cash">+$0</div>
+          <div class="crazy-reward-breakdown" id="crazy-payout-breakdown">Base $260 × 1.00× Hunt + $120 Speed</div>
+          <div class="crazy-reward-time" id="crazy-payout-time">+22s MASTER TIME ⏱</div>
+          <button id="btn-crazy-next-mission" class="primary-btn crazy-next-btn" type="button">🗺️ CHOOSE NEXT MISSION</button>
+        </div>
+        <div id="crazy-dispatch-body" class="crazy-dispatch-body">
+          <div class="crazy-chart-wrap">
+            <canvas id="crazy-chart-canvas" width="360" height="360"></canvas>
+            <div class="crazy-chart-legend">
+              <span><i style="background:#ffffff"></i>You</span>
+              <span><i style="background:#facc15"></i>Pickup</span>
+              <span><i style="background:#4ade80"></i>Deliver</span>
+              <span><i style="background:#64748b"></i>Reef</span>
+            </div>
+          </div>
+          <div id="crazy-mission-list" class="crazy-mission-list"></div>
+        </div>
+        <div class="shop-footer">
+          <span id="crazy-dispatch-hint" class="shop-next-order">🔥 Sink Pirate Ships (+0.35×) &amp; Sea Monsters (+0.15×–0.50×) en route to multiply Cash!</span>
+          <button id="btn-crazy-close" class="primary-btn hidden" type="button">⛵ RESUME</button>
+        </div>
       </div>
     </div>
 
