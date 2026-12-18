@@ -39,6 +39,28 @@ const server = http.createServer((req, res) => {
     const ext = path.extname(filePath).toLowerCase();
     const contentType = MIME[ext] || 'application/octet-stream';
     const range = req.headers.range;
+    const stream = range
+      ? fs.createReadStream(filePath, {
+          start: (() => {
+            const m = /bytes=(\d*)-(\d*)/.exec(range);
+            return m && m[1] ? parseInt(m[1], 10) : 0;
+          })(),
+          end: (() => {
+            const m = /bytes=(\d*)-(\d*)/.exec(range);
+            return m && m[2] ? Math.min(stat.size - 1, parseInt(m[2], 10)) : stat.size - 1;
+          })(),
+        })
+      : fs.createReadStream(filePath);
+
+    stream.on('error', (streamErr) => {
+      if (!res.headersSent) {
+        res.writeHead(streamErr.code === 'EPERM' ? 503 : 500);
+        res.end('Temporary file read error');
+      } else {
+        res.destroy();
+      }
+    });
+
     if (range) {
       const m = /bytes=(\d*)-(\d*)/.exec(range);
       const start = m && m[1] ? parseInt(m[1], 10) : 0;
@@ -50,7 +72,6 @@ const server = http.createServer((req, res) => {
         'Content-Type': contentType,
         'Cache-Control': 'no-cache',
       });
-      fs.createReadStream(filePath, { start, end }).pipe(res);
     } else {
       res.writeHead(200, {
         'Content-Type': contentType,
@@ -58,8 +79,8 @@ const server = http.createServer((req, res) => {
         'Accept-Ranges': 'bytes',
         'Cache-Control': 'no-cache',
       });
-      fs.createReadStream(filePath).pipe(res);
     }
+    stream.pipe(res);
   });
 });
 

@@ -150,6 +150,13 @@ export class Ship {
     this.cargoSpeedMult = 1.0;
     this.difficultySpeedMult = options.difficultySpeedMult ?? 1.0;
     this.difficultyFireRateMult = options.difficultyFireRateMult ?? 1.0;
+    this.clusterDamageMult = options.damageMult ?? 1.0;
+    this.homePos = options.homePos ? options.homePos.clone() : null;
+    this.clusterRadius = options.clusterRadius ?? 50;
+    this.leashRadius = options.leashRadius ?? 0;
+    this.aggroRange = options.aggroRange ?? 0;
+    this.leashState = 'engaged'; // 'engaged' | 'returning'
+    this.leashReturnTimer = 0;
 
     this.baseMaxHp = options.maxHp || BASE_SHIP_STATS.maxHp;
     this.maxHp = this.baseMaxHp;
@@ -173,7 +180,6 @@ export class Ship {
 
     this.wakeTimer = 0;
     this.wakes = [];
-    this.wakeRibbon = new WakeRibbon(scene, this.isPlayer, this.mesh);
     this.splashTimer = 0;
     this.turnAccumDeg = 0;
     this.turnAccumDir = 0;
@@ -190,6 +196,7 @@ export class Ship {
     };
 
     this.mesh = this._buildShipMesh();
+    this.wakeRibbon = new WakeRibbon(scene, this.isPlayer, this.mesh);
     this.flashMaterials = [];
     this.mesh.traverse((obj) => {
       if (obj.isMesh && obj.material && obj.material.emissive && !this.flashMaterials.includes(obj.material)) {
@@ -284,7 +291,7 @@ export class Ship {
 
   getDamage() {
     const base = this.isIronclad ? Math.round(BASE_SHIP_STATS.damage * 1.4) : BASE_SHIP_STATS.damage;
-    return Math.round(base * (1 + ((this.levels.damage || 1) - 1) * 0.2));
+    return Math.max(1, Math.round(base * (1 + ((this.levels.damage || 1) - 1) * 0.2) * (this.clusterDamageMult || 1.0)));
   }
 
   getSplashShieldRadius() {
@@ -674,12 +681,9 @@ export class Ship {
       sail.scale.z = puff;
     }
 
-    // V-shaped bow wave
+    // V-shaped bow wave (replaced by WakeRibbon's curling Drift-Splash-style bow wave)
     if (this.bowWaveGroup) {
-      const spdNorm = Math.min(1, this.speed / Math.max(1, this.getMaxSpeed()));
-      this.bowWaveGroup.visible = spdNorm > 0.08;
-      this.bowWaveGroup.scale.set(0.65 + spdNorm * 0.55, 1, 0.55 + spdNorm * 0.7);
-      this.bowWaveMat.opacity = spdNorm * 0.62;
+      this.bowWaveGroup.visible = false;
     }
 
     // Angry Birds 3D dotted parabolic trajectory (shown ONLY while actively aiming!)
@@ -732,14 +736,14 @@ export class Ship {
     // Hockey-stop drift splash wall on the OUTSIDE (opposite) flank of a sharp high-speed turn!
     if (isDriftSplashing) {
       this.splashTimer += dt;
-      if (this.splashTimer >= 0.09) {
+      if (this.splashTimer >= 0.065) {
         this.splashTimer = 0;
         const outsideDir = this.turnInput > 0 ? this.getStarboardDir() : this.getPortDir();
         const outwardSign = this.turnInput > 0 ? -1 : 1;
         this._spawnDriftSplash(outsideDir, R, outwardSign);
       }
     } else {
-      this.splashTimer = 0.09; // Ready immediately on next sharp turn
+      this.splashTimer = 0.065; // Ready immediately on next sharp turn
     }
   }
 
@@ -819,30 +823,30 @@ export class Ship {
       pos = shieldUp.clone().multiplyScalar(R);
     }
 
-    const shieldRadius = this.getSplashShieldRadius();
-    const maxAge = Math.max(0.25, BASE_SHIP_STATS.splashDuration || 0.9);
-    const scaleFactor = shieldRadius / 3.4;
+    const shieldRadius = Math.max(4.4, this.getSplashShieldRadius());
+    const maxAge = Math.max(0.9, BASE_SHIP_STATS.splashDuration || 1.25);
+    const scaleFactor = shieldRadius / 3.1;
 
-    // 1. Translucent curling turquoise & lacy foam wave crest (blocks bomb flames & stuns!)
+    // 1. Towering translucent curling turquoise & lacy foam wave crest (blocks blasts & sweeps enemies!)
     const group = new THREE.Group();
     const mats = [];
 
-    const crest = createDriftWaveCrest(scaleFactor * 1.05, outwardSign);
+    const crest = createDriftWaveCrest(scaleFactor * 1.28, outwardSign);
     group.add(crest.mesh);
     mats.push(crest.mat);
 
     const baseMat = new THREE.MeshBasicMaterial({
       color: 0xe6fbff,
       transparent: true,
-      opacity: 0.58,
+      opacity: 0.68,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
     mats.push(baseMat);
 
     const baseRing = new THREE.Mesh(SPLASH_BASE_GEO, baseMat);
-    baseRing.position.y = 0.18;
-    baseRing.scale.setScalar(1.15 * scaleFactor);
+    baseRing.position.y = 0.2;
+    baseRing.scale.setScalar(1.45 * scaleFactor);
     group.add(baseRing);
 
     group.position.copy(pos);
@@ -856,40 +860,40 @@ export class Ship {
       baseMat,
       position: pos,
       up: shieldUp,
-      vel: outsideDir.clone().multiplyScalar(2.8 * scaleFactor),
+      vel: outsideDir.clone().multiplyScalar(5.0 * scaleFactor),
       radius: shieldRadius,
       age: 0,
       maxAge,
       mats,
     });
 
-    // 2. Fine lacy white mist spray + glossy translucent water bubbles bursting off the crest!
+    // 2. Lush lacy white mist spray + big glossy translucent water bubbles bursting off the wave crest!
     const sprayTex = getSprayTexture();
     const bubbleTex = getBubbleTexture();
-    const dropCount = 9;
+    const dropCount = 13;
     for (let i = 0; i < dropCount; i++) {
-      const isBubble = i < 4;
+      const isBubble = i < 6;
       const sMat = new THREE.SpriteMaterial({
         map: isBubble ? bubbleTex : sprayTex,
         color: isBubble ? 0xe0fbff : 0xffffff,
         transparent: true,
-        opacity: isBubble ? 0.92 : 0.85,
+        opacity: isBubble ? 0.94 : 0.88,
         depthWrite: false,
       });
       const sprite = new THREE.Sprite(sMat);
       const startPos = pos
         .clone()
-        .addScaledVector(shieldUp, (isBubble ? 1.4 : 0.9) + Math.random() * 1.5)
-        .addScaledVector(fwd, (Math.random() - 0.5) * 3.4);
+        .addScaledVector(shieldUp, (isBubble ? 1.8 : 1.1) + Math.random() * 2.0)
+        .addScaledVector(fwd, (Math.random() - 0.5) * 4.4);
       sprite.position.copy(startPos);
-      const baseSize = (isBubble ? 0.85 + Math.random() * 0.95 : 1.1 + Math.random() * 1.35) * scaleFactor;
+      const baseSize = (isBubble ? 1.15 + Math.random() * 1.25 : 1.5 + Math.random() * 1.8) * scaleFactor;
       sprite.scale.set(baseSize, baseSize, 1);
       sprite.renderOrder = 5;
       this.scene.add(sprite);
 
-      const outSpd = (isBubble ? 3.8 + Math.random() * 5.2 : 5.4 + Math.random() * 6.8) * scaleFactor;
-      const upSpd = (isBubble ? 5.6 + Math.random() * 4.5 : 4.2 + Math.random() * 4.6) * scaleFactor;
-      const fwdSpd = (Math.random() - 0.5) * 3.8;
+      const outSpd = (isBubble ? 5.2 + Math.random() * 6.5 : 6.8 + Math.random() * 8.2) * scaleFactor;
+      const upSpd = (isBubble ? 6.4 + Math.random() * 5.0 : 4.8 + Math.random() * 5.2) * scaleFactor;
+      const fwdSpd = (Math.random() - 0.5) * 4.4;
       const vel = outsideDir
         .clone()
         .multiplyScalar(outSpd)
@@ -900,11 +904,11 @@ export class Ship {
         mesh: sprite,
         vel,
         up: shieldUp.clone(),
-        gravity: isBubble ? 9.5 : 17.5,
+        gravity: isBubble ? 8.8 : 16.5,
         baseSize,
         isBubble,
         age: 0,
-        maxAge: (isBubble ? 0.58 : 0.42) + Math.random() * 0.3,
+        maxAge: (isBubble ? 0.72 : 0.52) + Math.random() * 0.35,
       });
     }
   }
@@ -925,8 +929,8 @@ export class Ship {
           s.crestMat.uniforms.uTime.value = time;
           s.crestMat.uniforms.uProgress.value = t;
         }
-        const spread = 0.92 + t * 0.45;
-        s.group.scale.set(spread, 1, spread);
+        const spread = 1.0 + t * 0.65;
+        s.group.scale.set(spread, 1 + t * 0.18, spread);
 
         if (board) {
           s.position.x += s.vel.x * dt * (1 - t);
@@ -938,18 +942,22 @@ export class Ship {
           s.group.position.copy(s.position);
         }
 
-        // Stun & push back opposing ships hit by the splash wave!
-        if (t < 0.85 && allShips && allShips.length > 0) {
-          const stunDur = Math.max(0.25, BASE_SHIP_STATS.splashStunDuration || 2.5);
+        // Stun, push back & splash-damage opposing ships hit by the surging wave wall!
+        if (t < 0.88 && allShips && allShips.length > 0) {
+          const stunDur = Math.max(0.25, BASE_SHIP_STATS.splashStunDuration || 2.8);
           for (const other of allShips) {
             if (!other.alive || other.team === this.team) continue;
             const d = worldSurfaceDistance(s.position, other.position);
-            if (d <= s.radius + other.radius + 0.65) {
+            if (d <= s.radius + other.radius + 1.15) {
               const wasStunned = other.stunTimer > 0.2;
               other.applyStun(stunDur);
+              if (!wasStunned && this.isPlayer) {
+                other.takeDamage(14);
+                sound.playSplash(1.0);
+              }
               const away = worldTangentDirection(s.position, other.up, other.position, _tmpTan);
               if (away) {
-                const push = dt * 6.5;
+                const push = dt * 12.5;
                 if (board) {
                   other.position.x += away.x * push;
                   other.position.z += away.z * push;
@@ -958,15 +966,12 @@ export class Ship {
                   other.position.copy(other.up).multiplyScalar(R);
                 }
               }
-              if (!wasStunned && this.isPlayer) {
-                sound.playSplash(0.95);
-              }
             }
           }
         }
 
-        const fade = t < 0.5 ? 1 : 1 - (t - 0.5) / 0.5;
-        if (s.baseMat) s.baseMat.opacity = 0.58 * fade;
+        const fade = t < 0.55 ? 1 : 1 - (t - 0.55) / 0.45;
+        if (s.baseMat) s.baseMat.opacity = 0.68 * fade;
       }
     }
 

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { ISLANDS } from './config.js';
+import { evalFalloffWeight } from './spawnField.js';
 import {
   getBoardHalfSize,
   getPlanetRadius,
@@ -517,6 +518,33 @@ export class HudController {
     ctx.lineTo(mB.x, mB.y);
     ctx.stroke();
 
+    // Crazy Delivery: subtle radial probability danger clouds on Board radar
+    if (crazyDelivery?.active && crazyDelivery.spawnField) {
+      const renderClusters = crazyDelivery.spawnField.getRenderClusters();
+      ctx.save();
+      for (const rc of renderClusters) {
+        if (!rc.enabledByToggle) continue;
+        const p = projectXZ(rc.pos.x, rc.pos.z);
+        const rPx = Math.max(8, rc.radius * scale);
+        const peakAlpha = Math.max(0.12, Math.min(0.28, 0.12 + (rc.peakDensity / 6.0) * 0.16));
+        const clean = (rc.color || '#38bdf8').replace('#', '');
+        const n = parseInt(clean.length === 3 ? clean.replace(/(.)/g, '$1$1') : clean, 16);
+        const cr = (n >> 16) & 255;
+        const cg = (n >> 8) & 255;
+        const cb = n & 255;
+        const grad = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, rPx);
+        for (const stop of [0, 0.45, 1.0]) {
+          const wt = evalFalloffWeight(stop, rc.falloff, rc.falloffPower);
+          grad.addColorStop(stop, `rgba(${cr},${cg},${cb},${(peakAlpha * wt).toFixed(3)})`);
+        }
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, rPx, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
     // Top-corner Harbor Fortress Bastion
     const bast = projectXZ(-B + 7.5, -B + 7.5);
     ctx.beginPath();
@@ -725,8 +753,34 @@ export class HudController {
       }
     }
 
-    // Crazy Delivery: prominent pulsing target harbor + directional arrow on board radar
+    // Crazy Delivery: obstacles + prominent pulsing target harbor + directional arrow on board radar
     if (crazyDelivery?.active && player?.alive) {
+      ctx.strokeStyle = 'rgba(239, 68, 68, 0.85)';
+      ctx.lineWidth = 2;
+      for (const w of crazyDelivery.spikeWalls || []) {
+        const wp = projectXZ(w.position.x, w.position.z);
+        ctx.save();
+        ctx.translate(wp.x, wp.y);
+        ctx.rotate(-w.angle);
+        ctx.beginPath();
+        ctx.moveTo(-5.5, 0);
+        ctx.lineTo(5.5, 0);
+        ctx.stroke();
+        ctx.restore();
+      }
+      ctx.fillStyle = '#38bdf8';
+      for (const sw of crazyDelivery.broadsideSwitches || []) {
+        const sp = projectXZ(sw.position.x, sw.position.z);
+        ctx.beginPath();
+        ctx.arc(sp.x, sp.y, 2.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = '#fb923c';
+      for (const f of crazyDelivery.mortarForts || []) {
+        if (!f.alive) continue;
+        const fp = projectXZ(f.position.x, f.position.z);
+        ctx.fillRect(fp.x - 2.8, fp.y - 2.8, 5.6, 5.6);
+      }
       const target = crazyDelivery.getActiveTargetInfo(player.position);
       if (target) {
         const pp = projectXZ(player.position.x, player.position.z);
@@ -804,6 +858,37 @@ export class HudController {
         farSide: dotUp < 0,
       };
     };
+
+    // Crazy Delivery: subtle radial probability danger clouds on Sphere radar
+    if (crazyDelivery?.active && crazyDelivery.spawnField) {
+      const renderClusters = crazyDelivery.spawnField.getRenderClusters();
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, mapR, 0, Math.PI * 2);
+      ctx.clip();
+      for (const rc of renderClusters) {
+        if (!rc.enabledByToggle) continue;
+        const p = projectDir(rc.up);
+        if (p.farSide) continue;
+        const rPx = Math.max(9, (rc.radius / (planetR * Math.PI * 0.55)) * mapR);
+        const peakAlpha = Math.max(0.12, Math.min(0.28, 0.12 + (rc.peakDensity / 6.0) * 0.16));
+        const clean = (rc.color || '#38bdf8').replace('#', '');
+        const n = parseInt(clean.length === 3 ? clean.replace(/(.)/g, '$1$1') : clean, 16);
+        const cr = (n >> 16) & 255;
+        const cg = (n >> 8) & 255;
+        const cb = n & 255;
+        const grad = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, rPx);
+        for (const stop of [0, 0.45, 1.0]) {
+          const wt = evalFalloffWeight(stop, rc.falloff, rc.falloffPower);
+          grad.addColorStop(stop, `rgba(${cr},${cg},${cb},${(peakAlpha * wt).toFixed(3)})`);
+        }
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, rPx, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
 
     // Islands on near hemisphere
     for (const isl of ISLANDS) {
@@ -1028,8 +1113,37 @@ export class HudController {
       ctx.restore();
     }
 
-    // Crazy Delivery: prominent pulsing target harbor + directional arrow on sphere radar
+    // Crazy Delivery: obstacles + prominent pulsing target harbor + directional arrow on sphere radar
     if (crazyDelivery?.active && player?.alive) {
+      ctx.strokeStyle = 'rgba(239, 68, 68, 0.82)';
+      ctx.lineWidth = 2;
+      for (const w of crazyDelivery.spikeWalls || []) {
+        const wp = projectDir(w.up);
+        if (wp.farSide) continue;
+        ctx.save();
+        ctx.translate(wp.x, wp.y);
+        ctx.rotate(-w.angle);
+        ctx.beginPath();
+        ctx.moveTo(-4.8, 0);
+        ctx.lineTo(4.8, 0);
+        ctx.stroke();
+        ctx.restore();
+      }
+      ctx.fillStyle = '#38bdf8';
+      for (const sw of crazyDelivery.broadsideSwitches || []) {
+        const sp = projectDir(sw.up);
+        if (sp.farSide) continue;
+        ctx.beginPath();
+        ctx.arc(sp.x, sp.y, 2.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = '#fb923c';
+      for (const f of crazyDelivery.mortarForts || []) {
+        if (!f.alive) continue;
+        const fp = projectDir(f.up);
+        if (fp.farSide) continue;
+        ctx.fillRect(fp.x - 2.5, fp.y - 2.5, 5, 5);
+      }
       const target = crazyDelivery.getActiveTargetInfo(player.position);
       if (target) {
         const pp = projectDir(player.up);

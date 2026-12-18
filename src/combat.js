@@ -12,6 +12,7 @@ import {
   getPlanetRadius,
   isBoardMode,
   worldSurfaceDistance,
+  worldTangentDirection,
   arbitraryTangent,
   computeBlastFalloff,
 } from './planet.js';
@@ -233,6 +234,7 @@ export class CombatSystem {
     this.onCoverSaved = onCoverSaved;
     this.coverManager = null;
     this.deliveryManager = null;
+    this.crazyDelivery = null;
 
     this.projectiles = [];
     this.pendingShots = [];
@@ -250,6 +252,148 @@ export class CombatSystem {
 
   setDeliveryManager(dm) {
     this.deliveryManager = dm;
+  }
+
+  setCrazyDelivery(cd) {
+    this.crazyDelivery = cd;
+  }
+
+  fireMortarShot({
+    originPos,
+    originUp,
+    landPos,
+    flightTime = 1.65,
+    blastRadius = 7.5,
+    damage = 14,
+    team = 'yellow',
+    owner = null,
+  }) {
+    const board = isBoardMode();
+    const R = getPlanetRadius();
+    const startDir = board ? UP_Y.clone() : originUp.clone().normalize();
+    const startPosXZ = board
+      ? new THREE.Vector3(originPos.x, 0, originPos.z)
+      : startDir.clone().multiplyScalar(R);
+    const landXZ = board
+      ? new THREE.Vector3(landPos.x, 0, landPos.z)
+      : landPos.clone().normalize().multiplyScalar(R);
+    const landDir = board ? UP_Y.clone() : landXZ.clone().normalize();
+
+    const dist = worldSurfaceDistance(startPosXZ, landXZ);
+    const totalAngle = board ? 0 : Math.max(0.001, startDir.angleTo(landDir));
+    const launchTan = worldTangentDirection(startPosXZ, startDir, landXZ) || new THREE.Vector3(1, 0, 0);
+    const peakHeight = Math.max(11, 10 + dist * 0.18);
+    const h0 = 3.2;
+
+    const group = new THREE.Group();
+    const ballMesh = new THREE.Mesh(
+      BALL_GEO,
+      new THREE.MeshStandardMaterial({
+        color: 0x262930,
+        roughness: 0.35,
+        metalness: 0.78,
+        emissive: 0xff4500,
+        emissiveIntensity: 0.45,
+      })
+    );
+    ballMesh.scale.setScalar(1.35);
+    group.add(ballMesh);
+
+    const origin3D = board
+      ? new THREE.Vector3(startPosXZ.x, h0, startPosXZ.z)
+      : startDir.clone().multiplyScalar(R + h0);
+    group.position.copy(origin3D);
+    this.scene.add(group);
+
+    const trailMax = 14;
+    const trailPositions = new Float32Array(trailMax * 3);
+    for (let i = 0; i < trailMax; i++) {
+      trailPositions[i * 3] = origin3D.x;
+      trailPositions[i * 3 + 1] = origin3D.y;
+      trailPositions[i * 3 + 2] = origin3D.z;
+    }
+    const trailGeo = new THREE.BufferGeometry();
+    trailGeo.setAttribute('position', new THREE.BufferAttribute(trailPositions, 3));
+    const trailLine = new THREE.Line(
+      trailGeo,
+      new THREE.LineBasicMaterial({ color: 0xff5a45, transparent: true, opacity: 0.9 })
+    );
+    this.scene.add(trailLine);
+
+    const reticleColor = 0xff4433;
+    const landingGroup = new THREE.Group();
+    if (board) {
+      landingGroup.position.set(landXZ.x, 0.25, landXZ.z);
+    } else {
+      landingGroup.position.copy(landDir).multiplyScalar(R + 0.25);
+      landingGroup.quaternion.setFromUnitVectors(UP_Y, landDir);
+    }
+    const outerMat = new THREE.MeshBasicMaterial({
+      color: reticleColor,
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const outerRing = new THREE.Mesh(LANDING_OUTER_GEO, outerMat);
+    outerRing.scale.setScalar(blastRadius);
+    landingGroup.add(outerRing);
+
+    const fillMat = new THREE.MeshBasicMaterial({
+      color: reticleColor,
+      transparent: true,
+      opacity: 0.26,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const fillDisc = new THREE.Mesh(LANDING_FILL_GEO, fillMat);
+    fillDisc.scale.setScalar(0.1);
+    landingGroup.add(fillDisc);
+
+    const dotMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.95,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    landingGroup.add(new THREE.Mesh(LANDING_DOT_GEO, dotMat));
+    this.scene.add(landingGroup);
+
+    this.projectiles.push({
+      mesh: group,
+      trailLine,
+      trailGeo,
+      trailPositions,
+      trailMax,
+      landingGroup,
+      landingFill: fillDisc,
+      landingMats: [outerMat, fillMat, dotMat],
+      blastWeb: null,
+      board,
+      isBomber: false,
+      startPosXZ,
+      landPos: landXZ,
+      startDir,
+      launchTan,
+      landDir,
+      totalAngle,
+      flightTime,
+      peakHeight,
+      h0,
+      pos: origin3D.clone(),
+      curSurfacePos: startPosXZ.clone(),
+      curDir: startDir.clone(),
+      owner: owner || { isPlayer: false, team },
+      team,
+      damage,
+      blastRadius,
+      age: 0,
+      trailSpawnAccum: 0,
+    });
+
+    this._spawnParticle(origin3D, startDir.clone().multiplyScalar(5.5), startDir, 0xff9436, 1.4, 0.28);
+    sound.playCannon(0.14, 0);
   }
 
   notifyExternalBlast(pos, radius, isHostile = true, playerShip = null) {
@@ -977,6 +1121,13 @@ export class CombatSystem {
             impacted = true;
           }
         }
+        if (!impacted && this.crazyDelivery && p.team === 'blue') {
+          if (this.crazyDelivery.checkDirectHit(p.curSurfacePos, p.damage)) {
+            this._spawnSplashVisual(p.curSurfacePos, p.blastRadius * 0.7, R);
+            this._applySplashDamage(p, p.curSurfacePos, ships, null, monsters, R);
+            impacted = true;
+          }
+        }
       }
 
       // Ocean impact when arc completes!
@@ -1221,6 +1372,9 @@ export class CombatSystem {
       const playerShip = allShips.find((s) => s.isPlayer) || null;
       this.deliveryManager.handleBlast(impactPos, r, true, playerShip);
     }
+    if (this.crazyDelivery && proj.team === 'blue') {
+      this.crazyDelivery.handleBlast(impactPos, r, proj.damage);
+    }
   }
 
   spawnMonsterSplash(impactPosOrDir, blastRadius, fiery = false) {
@@ -1258,6 +1412,9 @@ export class CombatSystem {
 
     if (monsters) {
       monsters.damageInRadius(pos, waveRadius, waveDamage, allShips, this, originShip.isPlayer);
+    }
+    if (this.crazyDelivery && originShip.isPlayer) {
+      this.crazyDelivery.handleBlast(pos, waveRadius, waveDamage);
     }
   }
 

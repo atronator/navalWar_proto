@@ -39,6 +39,8 @@ flowchart LR
   main --> cover[cover.js]
   main --> delivery[delivery.js]
   main --> crazy[crazyDelivery.js]
+  main --> spawnField[spawnField.js]
+  main --> spawnMap[spawnMapEditor.js]
   main --> hud[hud.js]
   env --> water[water.js]
   env --> toon[toon.js]
@@ -53,7 +55,7 @@ flowchart LR
 
 ## Modes and state
 
-`mode` is `'skirmish' | 'solo' | 'bomber' | 'uber'`. `phase` is `'menu' | 'playing' | 'paused' | 'gameover'`.
+`mode` is `'skirmish' | 'solo' | 'bomber' | 'uber' | 'crazy'`. `phase` is `'menu' | 'playing' | 'paused' | 'gameover'`.
 
 | Mode | Topology | What spawns |
 | --- | --- | --- |
@@ -61,7 +63,7 @@ flowchart LR
 | Solo Captain | sphere | Player, enemy ships, monsters, pickups |
 | Bomber Sea | flat board | Player flagship, wide self-hit blasts, turtles, icebergs, brazier pillars |
 | Uber Delivery | sphere | Player flagship, fixed harbor delivery zone beside lighthouse island (`requiredQuota = maxCargo - 4`), towable cargo & enemy-towed VIP Cargo (VIP auto-swap on full, over-limit `MAX!` flash-detach, struck-crate scatter with `14s` sink timer), Cash + on-demand Harbor Upgrade Shop, sequential harbor upgrade cash-out, booster/time pickups, Ironclad Galleons & monsters, timed hard waves, Bomber Sea turquoise palette, intro tutorial video (`assets/uber_tutorial.webm`) |
-| Crazy Delivery | sphere / toggleable board | Big archipelago (12 themed islands, reef pillars, `worldScale = 2.6`), *Crazy Taxi*-style dual timers (Master Clock + per-contract timer), obstacle-aware minimum delivery time, blinking Sea-Chart Mission Dispatch modal with 3 color-coded delivery contracts + periodic 2× Cash Special Missions (`🛡️ Island Defense`, `🐙 Alpha Bounty`), 2-step Reward Count-Up screen, 3D overhead bow arrow, elastic tow train, Monster Hunt multiplier |
+| Crazy Delivery | sphere / toggleable board | Big archipelago (18 themed islands, reef pillars, `worldScale = 3.1`), *Crazy Taxi*-style dual timers (Master Clock + per-contract timer), obstacle-aware minimum delivery time, slot-backed overlapping radial probability spawn clusters (`spawnField.js` + floating `SPAWN MAP` editor), 2-state territory leash, blinking Sea-Chart Mission Dispatch modal with 3 color-coded delivery contracts + route threat summaries + periodic 2× Cash Special Missions (`🛡️ Island Defense`, `🐙 Alpha Bounty`), 2-step Reward Count-Up screen, 3D overhead bow arrow, elastic tow train, Monster Hunt multiplier |
 
 The menu background is a live demo (`startBackgroundDemo`): AI ships sail with no player. Changing the mode button while on the menu rebuilds that demo.
 
@@ -88,10 +90,12 @@ The menu background is a live demo (`startBackgroundDemo`): AI ships sail with n
 | `src/ship.js` | `Ship`: hull mesh (including Ironclad Galleon), stats, upgrades (`damage`, `maxHp`, `splashShield`, `resetLevelsToBaseline`), movement, wakes, aim guides, energy ring |
 | `src/wakeVfx.js` | `WakeRibbon` 2-layer wake (clean under-wash ribbon + instanced stylized foam puffs), bow spray, dual sailing flank wave crests, curling drift splash shield shader |
 | `src/ai.js` | `updateShipAI`: steering, targeting, firing for non-player ships |
-| `src/combat.js` | `CombatSystem`: broadsides (including Ironclad `linear`/`staggered`/`wedge`/`diagonal`/`ripple`/`random` patterns), cannonballs, bomber kegs, splash, wave bomb, VFX |
+| `src/combat.js` | `CombatSystem`: broadsides (including Ironclad `linear`/`staggered`/`wedge`/`diagonal`/`ripple`/`random` patterns), mortar shots, cannonballs, bomber kegs, splash, wave bomb, VFX |
 | `src/cover.js` | `CoverManager`: turtles, icebergs, pillars, blast-shadow rays, ship push-out |
 | `src/delivery.js` | `DeliveryManager`: fixed harbor orders (`maxCargo - 4`), floating/towed cargo trailer chain, `MAX!` overflow detach, VIP auto-swap, struck-crate scatter + `14s` sinking timer, sequential upgrade cash-out into Cash & Score, enemy-towed VIP drops, time & boost pickups, hard wave timer |
-| `src/crazyDelivery.js` | `CrazyDeliveryManager`: 12-island archipelago, pier harbors with 4× taller flashing beacons, reef obstacles, dual timers (Master + Mission), obstacle-aware time budget, 3-tier delivery contracts + periodic Special Missions (`Island Defense`, `Alpha Bounty`), 3D overhead bow arrow, elastic tow train, Monster Hunt multiplier |
+| `src/crazyDelivery.js` | `CrazyDeliveryManager`: archipelago islands, pier harbors with 4× taller flashing beacons, reef obstacles, anchored mortar forts, drive-by broadside switches & 90°-rotating spike walls, dual timers (Master + Mission), obstacle-aware time budget, 3-tier delivery contracts + route-threat sampling + periodic Special Missions (`Island Defense`, `Alpha Bounty`), 3D overhead bow arrow, elastic tow train, Monster Hunt multiplier |
+| `src/spawnField.js` | `SpawnFieldManager`: overlapping radial probability clusters (`gaussian` / `smoothstep` / `linear` with exact 2D disk integral), independent Sphere & Board centers, persistent obstacle-excluded slot homes, per-slot respawn timers + post-clear lull, forward-cone off-screen spawning + hysteresis despawn, route-threat evaluator, `localStorage` persistence (`broadside_spawn_map_v1_crazy`), and JSON import/export |
+| `src/spawnMapEditor.js` | `SpawnMapEditor`: floating/draggable/resizable Developer Spawn Map Editor (`SPAWN MAP` button) with live additive radial heatmap, Sphere (Equirectangular / Ship-Centered) & Flat Board projections, click/double-click add, drag-move, drag-rim/wheel resize, per-cluster Inspector (`radius`, `peakDensity`, `falloff`, `maxActive`, `leashMult`, `respawnSec`, `hpMult`, `speedMult`, `damageMult`, `aggroRange`, `timeRewardBonus`), layer toggles, undo/redo, live Respawn, and JSON import/export |
 | `src/monsters.js` | `MonsterManager`: bomb fish, fish schools, octopuses, plus 1-draw-call shared instanced foam trail pool |
 | `src/items.js` | `ItemManager`: buoys, weighted loot table, pickup |
 | `src/hud.js` | `HudController`: DOM HUD, Cash & vertical left-side Upgrade Cash-Out Tray, off-screen directional edge arrows with distance fade, toasts, minimap canvas |

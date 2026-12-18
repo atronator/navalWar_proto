@@ -158,9 +158,11 @@
           <button class="dbg-tab active" data-tab="general">WORLD</button>
           <button class="dbg-tab" data-tab="ship">SHIP</button>
           <button class="dbg-tab" data-tab="enemies">ENEMIES</button>
+          <button class="dbg-tab" data-tab="obstacles">OBSTACLES</button>
           <button class="dbg-tab" data-tab="items">ITEMS</button>
           <button class="dbg-tab" data-tab="ironclad">IRONCLAD</button>
           <button class="dbg-tab" data-tab="curves">CURVES</button>
+          <button class="dbg-tab" data-tab="spawnmap">SPAWN MAP</button>
         </div>
         <div class="debug-body" id="dbg-tab-general">
           <label class="dbg-row">
@@ -170,8 +172,28 @@
           </label>
           <label class="dbg-row">
             <span>Water Pattern</span>
-            <input type="range" id="dbg-waterPatternScale" min="0.35" max="2.5" step="0.05" value="1.0" />
+            <input type="range" id="dbg-waterPatternScale" min="0.05" max="2.5" step="0.05" value="1.0" />
             <span class="dbg-val" id="val-waterPatternScale">1.00</span>
+          </label>
+          <label class="dbg-row">
+            <span>Pattern Blend</span>
+            <input type="range" id="dbg-waterPatternBlend" min="0.0" max="2.0" step="0.05" value="1.0" />
+            <span class="dbg-val" id="val-waterPatternBlend">1.00</span>
+          </label>
+          <label class="dbg-row">
+            <span>Foam Scale</span>
+            <input type="range" id="dbg-waterFoamScale" min="0.05" max="2.5" step="0.05" value="1.0" />
+            <span class="dbg-val" id="val-waterFoamScale">1.00</span>
+          </label>
+          <label class="dbg-row">
+            <span>Swell Blend</span>
+            <input type="range" id="dbg-waterSwellBlend" min="0.0" max="2.0" step="0.05" value="1.0" />
+            <span class="dbg-val" id="val-waterSwellBlend">1.00</span>
+          </label>
+          <label class="dbg-row">
+            <span>Foam Blend</span>
+            <input type="range" id="dbg-waterFoamAmount" min="0.0" max="2.0" step="0.05" value="1.0" />
+            <span class="dbg-val" id="val-waterFoamAmount">1.00</span>
           </label>
           <label class="dbg-row">
             <span>Cannon Speed (You)</span>
@@ -348,33 +370,33 @@
           <div class="dbg-section-title">DRIFT SPLASH SHIELD</div>
           <label class="dbg-row">
             <span>Min Turn (°)</span>
-            <input type="range" id="dbg-splashMinAngle" min="5" max="120" step="5" value="35" />
-            <span class="dbg-val" id="val-splashMinAngle">35</span>
+            <input type="range" id="dbg-splashMinAngle" min="5" max="120" step="5" value="20" />
+            <span class="dbg-val" id="val-splashMinAngle">20</span>
           </label>
           <label class="dbg-row">
             <span>Splash Life (s)</span>
-            <input type="range" id="dbg-splashDuration" min="0.2" max="2.0" step="0.05" value="0.55" />
-            <span class="dbg-val" id="val-splashDuration">0.55</span>
+            <input type="range" id="dbg-splashDuration" min="0.2" max="2.5" step="0.05" value="1.25" />
+            <span class="dbg-val" id="val-splashDuration">1.25</span>
           </label>
           <label class="dbg-row">
             <span>Max Burst (s)</span>
-            <input type="range" id="dbg-splashMaxBurst" min="0.25" max="2.5" step="0.05" value="0.85" />
-            <span class="dbg-val" id="val-splashMaxBurst">0.85</span>
+            <input type="range" id="dbg-splashMaxBurst" min="0.25" max="2.5" step="0.05" value="1.35" />
+            <span class="dbg-val" id="val-splashMaxBurst">1.35</span>
           </label>
           <label class="dbg-row">
             <span>Cooldown (s)</span>
-            <input type="range" id="dbg-splashCooldown" min="0.0" max="4.0" step="0.1" value="1.4" />
-            <span class="dbg-val" id="val-splashCooldown">1.4</span>
+            <input type="range" id="dbg-splashCooldown" min="0.0" max="4.0" step="0.1" value="0.9" />
+            <span class="dbg-val" id="val-splashCooldown">0.9</span>
           </label>
           <label class="dbg-row">
             <span>Shield Size</span>
-            <input type="range" id="dbg-splashRadius" min="1.5" max="6.0" step="0.2" value="2.8" />
-            <span class="dbg-val" id="val-splashRadius">2.8</span>
+            <input type="range" id="dbg-splashRadius" min="1.5" max="8.0" step="0.2" value="5.2" />
+            <span class="dbg-val" id="val-splashRadius">5.2</span>
           </label>
           <label class="dbg-row">
             <span>Stun (s)</span>
-            <input type="range" id="dbg-splashStunDuration" min="0.5" max="6.0" step="0.25" value="2.5" />
-            <span class="dbg-val" id="val-splashStunDuration">2.50</span>
+            <input type="range" id="dbg-splashStunDuration" min="0.5" max="6.0" step="0.25" value="2.8" />
+            <span class="dbg-val" id="val-splashStunDuration">2.80</span>
           </label>
         </div>
 
@@ -506,22 +528,6 @@
             <input type="range" id="dbg-uberWaveInterval" min="15" max="120" step="5" value="45" />
             <span class="dbg-val" id="val-uberWaveInterval">45</span>
           </label>
-          <div class="dbg-section-title" data-modes="bomber">BOMBER SEA OBSTACLES</div>
-          <label class="dbg-row" data-modes="bomber">
-            <span>Turtles</span>
-            <input type="range" id="dbg-turtleCount" min="0" max="12" step="1" value="5" />
-            <span class="dbg-val" id="val-turtleCount">5</span>
-          </label>
-          <label class="dbg-row" data-modes="bomber">
-            <span>Turtle Speed</span>
-            <input type="range" id="dbg-turtleSpeed" min="0" max="10" step="0.1" value="2.2" />
-            <span class="dbg-val" id="val-turtleSpeed">2.2</span>
-          </label>
-          <label class="dbg-row" data-modes="bomber">
-            <span>Icebergs</span>
-            <input type="range" id="dbg-icebergCount" min="0" max="15" step="1" value="7" />
-            <span class="dbg-val" id="val-icebergCount">7</span>
-          </label>
           <div class="dbg-section-title">ENEMY TYPES</div>
           <div class="dbg-enemy-grid">
             <label class="dbg-check compact">
@@ -545,6 +551,52 @@
               <span>Octopus</span>
             </label>
           </div>
+        </div>
+
+        <div class="debug-body hidden" id="dbg-tab-obstacles">
+          <div class="dbg-section-title" data-modes="crazy">CRAZY DELIVERY OBSTACLES</div>
+          <label class="dbg-row" data-modes="crazy">
+            <span>Spike Clusters</span>
+            <input type="range" id="dbg-crazySpikeClusters" min="0" max="8" step="1" value="3" />
+            <span class="dbg-val" id="val-crazySpikeClusters">3</span>
+          </label>
+          <label class="dbg-row" data-modes="crazy">
+            <span>Cluster Area</span>
+            <input type="range" id="dbg-crazySpikeClusterRadius" min="12" max="50" step="2" value="24" />
+            <span class="dbg-val" id="val-crazySpikeClusterRadius">24</span>
+          </label>
+          <label class="dbg-row" data-modes="crazy">
+            <span>Walls / Cluster</span>
+            <input type="range" id="dbg-crazySpikeWallCount" min="0" max="12" step="1" value="4" />
+            <span class="dbg-val" id="val-crazySpikeWallCount">4</span>
+          </label>
+          <label class="dbg-row" data-modes="crazy">
+            <span>Spike Scale</span>
+            <input type="range" id="dbg-crazySpikeWallScale" min="0.4" max="2.2" step="0.1" value="1.0" />
+            <span class="dbg-val" id="val-crazySpikeWallScale">1.0</span>
+          </label>
+          <label class="dbg-row" data-modes="crazy">
+            <span>Buttons / Cluster</span>
+            <input type="range" id="dbg-crazySwitchCount" min="0" max="8" step="1" value="2" />
+            <span class="dbg-val" id="val-crazySwitchCount">2</span>
+          </label>
+          <div class="dbg-section-title" data-modes="bomber">BOMBER SEA OBSTACLES</div>
+          <label class="dbg-row" data-modes="bomber">
+            <span>Turtles</span>
+            <input type="range" id="dbg-turtleCount" min="0" max="12" step="1" value="5" />
+            <span class="dbg-val" id="val-turtleCount">5</span>
+          </label>
+          <label class="dbg-row" data-modes="bomber">
+            <span>Turtle Speed</span>
+            <input type="range" id="dbg-turtleSpeed" min="0" max="10" step="0.1" value="2.2" />
+            <span class="dbg-val" id="val-turtleSpeed">2.2</span>
+          </label>
+          <label class="dbg-row" data-modes="bomber">
+            <span>Icebergs</span>
+            <input type="range" id="dbg-icebergCount" min="0" max="15" step="1" value="7" />
+            <span class="dbg-val" id="val-icebergCount">7</span>
+          </label>
+          <div class="dbg-hint" data-modes="skirmish solo uber">No mode-specific obstacles in this mode.</div>
         </div>
 
         <div class="debug-body hidden" id="dbg-tab-items">
@@ -701,6 +753,20 @@
           </div>
         </div>
         <div class="curves-float-body" id="dbg-tab-curves"></div>
+      </div>
+
+      <!-- Floating, Movable & Resizable Crazy Delivery Spawn Map Editor -->
+      <div id="spawn-map-float-panel" class="hud-card spawn-map-float-panel hidden">
+        <div id="spawn-map-float-header" class="curves-float-header" title="Drag to move · Drag bottom-right corner to resize">
+          <span>🗺️ ENEMY SPAWN MAP (CRAZY DELIVERY)</span>
+          <div class="curves-win-controls">
+            <button id="btn-spawn-map-scale-down" class="curves-win-btn" type="button" title="Scale UI down">A−</button>
+            <span id="spawn-map-scale-readout" class="curves-scale-readout">100%</span>
+            <button id="btn-spawn-map-scale-up" class="curves-win-btn" type="button" title="Scale UI up">A+</button>
+            <button id="btn-spawn-map-close" class="debug-close" title="Close">✕</button>
+          </div>
+        </div>
+        <div class="spawn-map-float-body" id="dbg-tab-spawnmap"></div>
       </div>
 
       <!-- Bottom Left: Upgrade Stats -->

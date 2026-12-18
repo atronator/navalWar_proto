@@ -174,7 +174,7 @@ function createCreatureStunRing(y = 2.6, radius = 1.15) {
  * Swims toward player's boat; explodes on death or contact, damaging EVERYTHING nearby (including enemies!).
  */
 class BombFish {
-  constructor(scene, posOrDir, isLarge = false) {
+  constructor(scene, posOrDir, isLarge = false, opts = null) {
     this.scene = scene;
     this.type = isLarge ? 'largeBombFish' : 'smallBombFish';
     this.isLarge = isLarge;
@@ -193,20 +193,38 @@ class BombFish {
     this.surfaceQuat = new THREE.Quaternion();
     setSurfaceQuaternion(this.up, this.forward, this.surfaceQuat);
 
-    this.maxHp = isLarge
-      ? (BASE_SHIP_STATS.largeBombHp ?? 52)
-      : (BASE_SHIP_STATS.smallBombHp ?? 14);
+    const hpMult = opts?.hpMult ?? 1.0;
+    const speedMult = opts?.speedMult ?? 1.0;
+    const damageMult = opts?.damageMult ?? 1.0;
+
+    this.maxHp = Math.max(
+      4,
+      Math.round(
+        (isLarge ? (BASE_SHIP_STATS.largeBombHp ?? 52) : (BASE_SHIP_STATS.smallBombHp ?? 14)) * hpMult
+      )
+    );
     this.hp = this.maxHp;
     this.radius = isLarge ? 2.4 : 1.45;
     this.blastRadius = isLarge
       ? (BASE_SHIP_STATS.largeBombBlastRadius ?? 12.5)
       : (BASE_SHIP_STATS.smallBombBlastRadius ?? 7.8);
-    this.blastDamage = isLarge
-      ? (BASE_SHIP_STATS.largeBombDamage ?? 44)
-      : (BASE_SHIP_STATS.smallBombDamage ?? 28);
-    this.baseSpeed = isLarge
-      ? (BASE_SHIP_STATS.largeBombSpeed ?? 4.4)
-      : (BASE_SHIP_STATS.smallBombSpeed ?? 6.2);
+    this.blastDamage = Math.max(
+      1,
+      Math.round(
+        (isLarge ? (BASE_SHIP_STATS.largeBombDamage ?? 44) : (BASE_SHIP_STATS.smallBombDamage ?? 28)) *
+          damageMult
+      )
+    );
+    this.baseSpeed =
+      (isLarge ? (BASE_SHIP_STATS.largeBombSpeed ?? 4.4) : (BASE_SHIP_STATS.smallBombSpeed ?? 6.2)) *
+      speedMult;
+    this.homePos = opts?.homePos ? opts.homePos.clone() : null;
+    this.clusterRadius = opts?.clusterRadius ?? 48;
+    this.leashRadius = opts?.leashRadius ?? 0;
+    this.aggroRange = opts?.aggroRange ?? 0;
+    this.leashState = 'engaged';
+    this.leashReturnTimer = 0;
+    this.orbitDir = Math.random() < 0.5 ? 1 : -1;
     this.turnRate = isLarge ? 1.15 : 1.75;
     this.alive = true;
     this.hitFlash = 0;
@@ -385,6 +403,7 @@ class BombFish {
 
     // Steer toward harbor siege target (unless player ship is nearby, then aggro player!)
     const steer = new THREE.Vector3().copy(this.forward);
+    let curSpeedMult = 1.0;
     if (this.harborTarget) {
       const chasePlayer =
         player && player.alive && worldSurfaceDistance(this.position, player.position) <= 18;
@@ -401,7 +420,44 @@ class BombFish {
           }
         }
       }
-      if (target) {
+      // 2-state disengage leash + aggroRange for cluster-owned Bomb Fish
+      let leashedReturning = false;
+      let outOfAggro = false;
+      if (this.homePos && this.leashRadius > 0) {
+        const homeDist = worldSurfaceDistance(this.position, this.homePos);
+        if (this.leashReturnTimer > 0) this.leashReturnTimer = Math.max(0, this.leashReturnTimer - dt);
+        if (this.leashState === 'returning') {
+          if (homeDist <= this.clusterRadius * 0.65 && this.leashReturnTimer <= 0) {
+            this.leashState = 'engaged';
+          } else {
+            leashedReturning = true;
+          }
+        } else if (homeDist > this.leashRadius) {
+          this.leashState = 'returning';
+          this.leashReturnTimer = 2.4;
+          leashedReturning = true;
+        }
+        if (!leashedReturning && this.aggroRange > 0 && target) {
+          if (worldSurfaceDistance(this.position, target.position) > this.aggroRange) {
+            outOfAggro = true;
+          }
+        }
+      }
+
+      if (leashedReturning || outOfAggro) {
+        const homeDist = worldSurfaceDistance(this.position, this.homePos);
+        const toHome = worldTangentDirection(this.position, this.up, this.homePos, _tmpTan);
+        if (toHome) {
+          const orbit = new THREE.Vector3().crossVectors(this.up, toHome).multiplyScalar(this.orbitDir).normalize();
+          if (leashedReturning || homeDist > this.clusterRadius * 0.6) {
+            steer.copy(toHome).addScaledVector(orbit, 0.25);
+            curSpeedMult = leashedReturning ? 0.95 : 0.62;
+          } else {
+            steer.copy(orbit).addScaledVector(toHome, 0.22);
+            curSpeedMult = 0.5;
+          }
+        }
+      } else if (target) {
         const dir = worldTangentDirection(this.position, this.up, target.position, _tmpTan);
         if (dir) steer.copy(dir);
       }
@@ -447,7 +503,7 @@ class BombFish {
     }
 
     const speedScale = BASE_SHIP_STATS.enemySpeed / 7.2;
-    advanceWorldPose(this.position, this.up, this.forward, this.baseSpeed * speedScale * dt, 3.2, true);
+    advanceWorldPose(this.position, this.up, this.forward, this.baseSpeed * speedScale * curSpeedMult * dt, 3.2, true);
 
     // Tail wiggle & pulsing warning ring
     this.tail.rotation.y = Math.sin(time * 12 + this.phase) * 0.45;
@@ -492,7 +548,7 @@ class BombFish {
  * flashes a brief telegraph, then darts fast in a single straight direction without homing.
  */
 class FishSchool {
-  constructor(scene, spawnPosOrDir, targetPosOrDir, formation = 'V') {
+  constructor(scene, spawnPosOrDir, targetPosOrDir, formation = 'V', opts = null) {
     this.scene = scene;
     this.type = 'fishSchool';
     this.formation = formation; // 'V' or 'I'
@@ -513,7 +569,8 @@ class FishSchool {
       this.forward = tan ? tan.clone() : arbitraryTangent(this.centerUp);
     }
 
-    this.speed = BASE_SHIP_STATS.fishSchoolSpeed ?? 16.5; // Fast darting school!
+    this.speed = (BASE_SHIP_STATS.fishSchoolSpeed ?? 16.5) * (opts?.speedMult ?? 1.0); // Fast darting school!
+    this.damageMult = opts?.damageMult ?? 1.0;
     this.age = 0;
     this.windupTime = 0.75;
     this.maxAge = 8.5;
@@ -696,7 +753,8 @@ class FishSchool {
             this.scene.remove(f.mesh);
             sound.playHit();
             combat.spawnMonsterSplash(f.position, 3.2);
-            const sunk = s.takeDamage(10);
+            const ramDmg = Math.max(1, Math.round((BASE_SHIP_STATS.fishSchoolDamage ?? 18) * (this.damageMult || 1.0)));
+            const sunk = s.takeDamage(ramDmg);
             if (sunk) combat.notifyExternalShipSink(s, null);
             break;
           }
@@ -763,10 +821,20 @@ class Octopus {
     this.surfaceQuat = new THREE.Quaternion();
     setSurfaceQuaternion(this.up, this.forward, this.surfaceQuat);
 
-    this.maxHp = BASE_SHIP_STATS.octopusHp ?? 95;
+    const hpMult = opts?.hpMult ?? 1.0;
+    const speedMult = opts?.speedMult ?? 1.0;
+    this.damageMult = opts?.damageMult ?? 1.0;
+    this.maxHp = Math.max(15, Math.round((BASE_SHIP_STATS.octopusHp ?? 95) * (this.isAlpha ? 1.0 : hpMult)));
     this.hp = this.maxHp;
     this.radius = 3.2;
-    this.baseSpeed = BASE_SHIP_STATS.octopusSpeed ?? 3.8;
+    this.baseSpeed = (BASE_SHIP_STATS.octopusSpeed ?? 3.8) * speedMult;
+    this.homePos = opts?.homePos ? opts.homePos.clone() : null;
+    this.clusterRadius = opts?.clusterRadius ?? 56;
+    this.leashRadius = opts?.leashRadius ?? 0;
+    this.aggroRange = opts?.aggroRange ?? 0;
+    this.leashState = 'engaged';
+    this.leashReturnTimer = 0;
+    this.orbitDir = Math.random() < 0.5 ? 1 : -1;
     this.alive = true;
     this.hitFlash = 0;
     this.stunTimer = 0;
@@ -1068,9 +1136,47 @@ class Octopus {
       }
     }
 
-    // Move deliberately toward medium tentacle-strike range from player
+    // Move deliberately toward medium tentacle-strike range from player (with 2-state disengage leash if cluster-owned)
     const target = player && player.alive ? player : ships.find((s) => s.alive && s.team === 'blue');
-    if (target) {
+    let leashedReturning = false;
+    let outOfAggro = false;
+    if (!this.isAlpha && this.homePos && this.leashRadius > 0) {
+      const homeDist = worldSurfaceDistance(this.position, this.homePos);
+      if (this.leashReturnTimer > 0) this.leashReturnTimer = Math.max(0, this.leashReturnTimer - dt);
+      if (this.leashState === 'returning') {
+        if (homeDist <= this.clusterRadius * 0.65 && this.leashReturnTimer <= 0) {
+          this.leashState = 'engaged';
+        } else {
+          leashedReturning = true;
+        }
+      } else if (homeDist > this.leashRadius) {
+        this.leashState = 'returning';
+        this.leashReturnTimer = 2.6;
+        leashedReturning = true;
+      }
+      if (!leashedReturning && this.aggroRange > 0 && target) {
+        if (worldSurfaceDistance(this.position, target.position) > this.aggroRange) {
+          outOfAggro = true;
+        }
+      }
+    }
+
+    if (leashedReturning || outOfAggro) {
+      const homeDist = worldSurfaceDistance(this.position, this.homePos);
+      const toHome = worldTangentDirection(this.position, this.up, this.homePos, _tmpTan);
+      if (toHome) {
+        const orbit = new THREE.Vector3().crossVectors(this.up, toHome).multiplyScalar(this.orbitDir).normalize();
+        const desired = leashedReturning || homeDist > this.clusterRadius * 0.6
+          ? toHome.clone().addScaledVector(orbit, 0.25).normalize()
+          : orbit.addScaledVector(toHome, 0.2).normalize();
+        const port = new THREE.Vector3().crossVectors(this.up, this.forward).normalize();
+        const angleDiff = Math.atan2(desired.dot(port), desired.dot(this.forward));
+        rotateAroundUp(this.forward, this.up, Math.max(-0.9 * dt, Math.min(0.9 * dt, angleDiff)));
+        const speedScale = BASE_SHIP_STATS.enemySpeed / 7.2;
+        const moveMult = leashedReturning ? 0.95 : 0.48;
+        advanceWorldPose(this.position, this.up, this.forward, this.baseSpeed * speedScale * moveMult * dt, 4.5, true);
+      }
+    } else if (target) {
       const dist = worldSurfaceDistance(this.position, target.position);
       const toTarget = worldTangentDirection(this.position, this.up, target.position, _tmpTan);
       if (toTarget) {
@@ -1197,7 +1303,8 @@ class Octopus {
           for (const s of ships) {
             if (!s.alive || s.team !== 'blue') continue;
             if (worldSurfaceDistance(s.position, sl.targetPos) <= sl.radius + s.radius) {
-              const sunk = s.takeDamage(22);
+              const slamDmg = Math.max(1, Math.round((BASE_SHIP_STATS.octopusDamage ?? 28) * (this.damageMult || 1.0)));
+              const sunk = s.takeDamage(slamDmg);
               if (sunk) combat.notifyExternalShipSink(s, null);
             }
           }
@@ -1446,15 +1553,15 @@ export class MonsterManager {
     }
   }
 
-  spawnBombFish(posOrDir, isLarge = false) {
-    const bf = new BombFish(this.scene, posOrDir, isLarge);
+  spawnBombFish(posOrDir, isLarge = false, opts = null) {
+    const bf = new BombFish(this.scene, posOrDir, isLarge, opts);
     this.bombFish.push(bf);
     return bf;
   }
 
-  spawnFishSchool(spawnPosOrDir, targetPosOrDir, formation = null) {
+  spawnFishSchool(spawnPosOrDir, targetPosOrDir, formation = null, opts = null) {
     const form = formation || (Math.random() < 0.5 ? 'V' : 'I');
-    const school = new FishSchool(this.scene, spawnPosOrDir, targetPosOrDir, form);
+    const school = new FishSchool(this.scene, spawnPosOrDir, targetPosOrDir, form, opts);
     this.fishSchools.push(school);
     this.onToast?.(`🐟 ${form}-FORMATION FISH SCHOOL INCOMING!`, '#7dd3fc');
     return school;
@@ -1617,7 +1724,7 @@ export class MonsterManager {
       this.itemManager.spawnAtPoint(bf.position, null, false, Boolean(fromPlayer));
     }
 
-    this.onMonsterKilled?.(bf.type, fromPlayer, bf.position);
+    this.onMonsterKilled?.(bf.type, fromPlayer, bf.position, bf);
   }
 
   /**
@@ -1661,21 +1768,22 @@ export class MonsterManager {
     });
 
     this.onToast?.('🐙 OCTOPUS DEFEATED — LOOT DROPPED!', '#c084fc');
-    this.onMonsterKilled?.('octopus', fromPlayer, octo.position);
+    this.onMonsterKilled?.('octopus', fromPlayer, octo.position, octo);
   }
 
   update(dt, time, player, ships, combat, findSafeSpawnPoint, isPlaying, spawnScale = 1.0, timingScale = 1.0, stage = 1, crazyHabitat = null) {
-    if (isPlaying && player && player.alive) {
+    const disableAmbient = Boolean(crazyHabitat && crazyHabitat.useSpawnField);
+    if (isPlaying && player && player.alive && !disableAmbient) {
       const rateScale = Math.max(0.25, spawnScale);
       const maxSchools = Math.max(1, Math.round(2 * spawnScale));
-      const maxBombFish = Math.max(1, Math.round(6 * spawnScale));
+      const maxBombFish = Math.max(1, Math.round((crazyHabitat ? 8 : 6) * spawnScale));
 
       if (BASE_SHIP_STATS.enableFishSchools && isEnemyUnlocked('fishSchool', stage)) {
         this.schoolTimer -= dt;
         if (this.schoolTimer <= 0) {
           this.schoolTimer = ((11 + Math.random() * 6) / rateScale) * timingScale;
           if (this.fishSchools.length < maxSchools) {
-            const spawnPt = findSafeSpawnPoint(player.position, 36, 56);
+            const spawnPt = findSafeSpawnPoint(player.position, 28, 52);
             this.spawnFishSchool(spawnPt, player.position);
           }
         }
@@ -1686,20 +1794,22 @@ export class MonsterManager {
       if (canSmall || canLarge) {
         this.bombTimer -= dt;
         if (this.bombTimer <= 0) {
-          this.bombTimer = ((9 + Math.random() * 5) / rateScale) * timingScale;
+          this.bombTimer = (((crazyHabitat ? 4.8 : 9) + Math.random() * (crazyHabitat ? 3.2 : 5)) / rateScale) * timingScale;
           if (this.bombFish.length < maxBombFish) {
             const largeChance = crazyHabitat?.largeBombChance ?? 0.32;
             const isLarge = canLarge && (!canSmall || Math.random() < largeChance);
-            const spawnPt = findSafeSpawnPoint(player.position, 30, 66);
+            const spawnPt = findSafeSpawnPoint(player.position, 24, 56);
             this.spawnBombFish(spawnPt, isLarge);
           }
+          const maxCrazyOctos = crazyHabitat?.id === 'kraken' ? 3 : 2;
+          const octoChance = crazyHabitat?.id === 'kraken' ? 0.45 : 0.22;
           if (
-            crazyHabitat?.id === 'kraken' &&
+            crazyHabitat &&
             BASE_SHIP_STATS.enableOctopus &&
-            this.octopuses.length < 2 &&
-            Math.random() < 0.35
+            this.octopuses.length < maxCrazyOctos &&
+            Math.random() < octoChance
           ) {
-            const octoPt = findSafeSpawnPoint(player.position, 34, 68);
+            const octoPt = findSafeSpawnPoint(player.position, 28, 58);
             this.spawnOctopus(octoPt);
           }
         }

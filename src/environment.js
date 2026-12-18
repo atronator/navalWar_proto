@@ -105,6 +105,7 @@ export function createEnvironment(scene, renderer) {
   sunLight.shadow.normalBias = 0.06;
   sunLight.shadow.radius = 2.5;
   scene.add(sunLight);
+  scene.add(sunLight.target);
 
   // Fit the shadow frustum to whatever is on stage so texel density stays high
   function fitShadowFrustum(extent) {
@@ -143,6 +144,10 @@ export function createEnvironment(scene, renderer) {
     uPlanetRadius: { value: R },
     uRainEnabled: { value: BASE_SHIP_STATS.rainEnabled ? 1.0 : 0.0 },
     uPatternScale: { value: BASE_SHIP_STATS.waterPatternScale || 1.0 },
+    uPatternBlend: { value: BASE_SHIP_STATS.waterPatternBlend ?? 1.0 },
+    uFoamScale: { value: BASE_SHIP_STATS.waterFoamScale || 1.0 },
+    uSwellBlend: { value: BASE_SHIP_STATS.waterSwellBlend ?? 1.0 },
+    uFoamAmount: { value: BASE_SHIP_STATS.waterFoamAmount ?? 1.0 },
     uCloudDirs: { value: cloudDirUniforms },
     ...createWaterPalette(),
     uIslandDirs: { value: islandDirs },
@@ -295,6 +300,14 @@ export function createEnvironment(scene, renderer) {
     setIslandMode,
     setWaterPalette,
     updateWorldScale,
+    syncWaterUniforms() {
+      oceanUniforms.uPatternScale.value = BASE_SHIP_STATS.waterPatternScale || 1.0;
+      oceanUniforms.uPatternBlend.value = BASE_SHIP_STATS.waterPatternBlend ?? 1.0;
+      oceanUniforms.uFoamScale.value = BASE_SHIP_STATS.waterFoamScale || 1.0;
+      oceanUniforms.uSwellBlend.value = BASE_SHIP_STATS.waterSwellBlend ?? 1.0;
+      oceanUniforms.uFoamAmount.value = BASE_SHIP_STATS.waterFoamAmount ?? 1.0;
+      boardEnv.syncWaterUniforms();
+    },
     syncHarborTown(permLevels, completedDeliveries, animate = true, buildingLevels = {}) {
       return (
         animated.islandTown?.syncFromProgress(
@@ -317,18 +330,67 @@ export function createEnvironment(scene, renderer) {
     getIslandTown() {
       return animated.islandTown;
     },
-    update(time, dt) {
+    update(time, dt, focusUp = null, camera = null) {
       const rainOn = Boolean(BASE_SHIP_STATS.rainEnabled);
 
       if (isBoardMode()) {
+        sunLight.target.position.set(0, 0, 0);
+        sunLight.target.updateMatrixWorld();
+        hemiLight.position.set(0, 1, 0);
         boardEnv.update(time, dt, rainOn);
         return;
       }
 
       const curR = getPlanetRadius();
+
+      // Camera-relative globe lighting so ocean swells, specular glints, and shadows stay
+      // consistently lit no matter where the ship sails on the sphere!
+      if (camera) {
+        const camDir = camera.position.lengthSq() > 1e-4
+          ? camera.position.clone().normalize()
+          : (focusUp ? focusUp.clone().normalize() : new THREE.Vector3(0, 1, 0));
+        const camRight = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+        camRight.addScaledVector(camDir, -camRight.dot(camDir));
+        if (camRight.lengthSq() > 1e-4) camRight.normalize();
+        else camRight.set(1, 0, 0);
+        const camUpScreen = new THREE.Vector3().crossVectors(camDir, camRight).normalize();
+
+        const sunDir = camDir
+          .clone()
+          .multiplyScalar(0.76)
+          .addScaledVector(camUpScreen, 0.44)
+          .addScaledVector(camRight, -0.48)
+          .normalize();
+        const rimDir = camDir
+          .clone()
+          .multiplyScalar(0.32)
+          .addScaledVector(camUpScreen, 0.78)
+          .addScaledVector(camRight, 0.54)
+          .normalize();
+        const fillDir = camDir
+          .clone()
+          .multiplyScalar(0.58)
+          .addScaledVector(camUpScreen, -0.52)
+          .addScaledVector(camRight, 0.62)
+          .normalize();
+
+        const targetPos = camDir.clone().multiplyScalar(curR);
+        sunLight.target.position.copy(targetPos);
+        sunLight.target.updateMatrixWorld();
+        sunLight.position.copy(targetPos).addScaledVector(sunDir, 210);
+
+        rimLight.position.copy(targetPos).addScaledVector(rimDir, 180);
+        fillLight.position.copy(targetPos).addScaledVector(fillDir, 160);
+        hemiLight.position.copy(camDir);
+      }
+
       oceanUniforms.uTime.value = time;
       oceanUniforms.uRainEnabled.value = rainOn ? 1.0 : 0.0;
       oceanUniforms.uPatternScale.value = BASE_SHIP_STATS.waterPatternScale || 1.0;
+      oceanUniforms.uPatternBlend.value = BASE_SHIP_STATS.waterPatternBlend ?? 1.0;
+      oceanUniforms.uFoamScale.value = BASE_SHIP_STATS.waterFoamScale || 1.0;
+      oceanUniforms.uSwellBlend.value = BASE_SHIP_STATS.waterSwellBlend ?? 1.0;
+      oceanUniforms.uFoamAmount.value = BASE_SHIP_STATS.waterFoamAmount ?? 1.0;
 
       for (const beam of animated.lighthouseBeams) {
         beam.rotation.y = time * 0.42;
@@ -1199,6 +1261,10 @@ function buildIsometricBoardEnvironment(scene) {
     uHalfSize: { value: B },
     uRainEnabled: { value: 1.0 },
     uPatternScale: { value: BASE_SHIP_STATS.waterPatternScale || 1.0 },
+    uPatternBlend: { value: BASE_SHIP_STATS.waterPatternBlend ?? 1.0 },
+    uFoamScale: { value: BASE_SHIP_STATS.waterFoamScale || 1.0 },
+    uSwellBlend: { value: BASE_SHIP_STATS.waterSwellBlend ?? 1.0 },
+    uFoamAmount: { value: BASE_SHIP_STATS.waterFoamAmount ?? 1.0 },
     uClouds: { value: cloudPosUniforms },
     ...createWaterPalette('bomber'),
   };
@@ -1528,10 +1594,21 @@ function buildIsometricBoardEnvironment(scene) {
       const ws = BASE_SHIP_STATS.worldScale || 1.0;
       scalable.scale.set(ws, 1, ws);
     },
+    syncWaterUniforms() {
+      boardOceanUniforms.uPatternScale.value = BASE_SHIP_STATS.waterPatternScale || 1.0;
+      boardOceanUniforms.uPatternBlend.value = BASE_SHIP_STATS.waterPatternBlend ?? 1.0;
+      boardOceanUniforms.uFoamScale.value = BASE_SHIP_STATS.waterFoamScale || 1.0;
+      boardOceanUniforms.uSwellBlend.value = BASE_SHIP_STATS.waterSwellBlend ?? 1.0;
+      boardOceanUniforms.uFoamAmount.value = BASE_SHIP_STATS.waterFoamAmount ?? 1.0;
+    },
     update(time, dt, rainOn) {
       boardOceanUniforms.uTime.value = time;
       boardOceanUniforms.uRainEnabled.value = rainOn ? 1.0 : 0.0;
       boardOceanUniforms.uPatternScale.value = BASE_SHIP_STATS.waterPatternScale || 1.0;
+      boardOceanUniforms.uPatternBlend.value = BASE_SHIP_STATS.waterPatternBlend ?? 1.0;
+      boardOceanUniforms.uFoamScale.value = BASE_SHIP_STATS.waterFoamScale || 1.0;
+      boardOceanUniforms.uSwellBlend.value = BASE_SHIP_STATS.waterSwellBlend ?? 1.0;
+      boardOceanUniforms.uFoamAmount.value = BASE_SHIP_STATS.waterFoamAmount ?? 1.0;
 
       for (let i = 0; i < braziers.length; i++) {
         const bz = braziers[i];

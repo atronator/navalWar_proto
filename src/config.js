@@ -63,16 +63,20 @@ export function getActiveIslands(mode = 'skirmish') {
 export const DEFAULT_SHIP_STATS = {
   maxHp: 100,
   worldScale: 1.0,        // Planet radius multiplier (0.55x to 2.2x)
-  waterPatternScale: 1.0, // Voronoi ocean pattern scale multiplier (0.35x to 2.5x)
+  waterPatternScale: 1.0, // Voronoi ocean pattern scale multiplier (0.05x to 2.5x)
+  waterPatternBlend: 1.0, // 1st-layer Voronoi caustic color blend (0.0 to 2.0)
+  waterFoamScale: 1.0,    // 2nd-layer ocean swell & foam pattern scale (0.05x to 2.5x)
+  waterSwellBlend: 1.0,   // 2nd-layer ocean swell/crest color blend (0.0 to 2.0)
+  waterFoamAmount: 1.0,   // 2nd-layer whitecap foam blend (0.0 to 2.0)
   shipSpeed: 7.2,         // Player & ally sailing speed (units/sec)
   enemySpeed: 7.2,        // Enemy AI sailing speed (units/sec)
   turnRate: 0.72,         // Deliberate rudder turning (rad/sec)
-  splashMinAngle: 35,     // Min continuous turning angle (degrees) while boosting before drift splash triggers
-  splashDuration: 0.55,   // How long each drift splash curtain lingers to block flames (s)
-  splashMaxBurst: 0.85,   // Max continuous duration of a single splash burst (s)
-  splashCooldown: 1.4,    // Cooldown after a burst before another splash can trigger (s)
-  splashRadius: 2.8,      // Flame-blocking radius of each drift splash wall segment
-  splashStunDuration: 2.5,// Seconds an enemy ship is stunned when hit by a drift splash wave
+  splashMinAngle: 20,     // Min continuous turning angle (degrees) while boosting before drift splash triggers
+  splashDuration: 1.25,   // How long each drift splash curtain lingers to block flames (s)
+  splashMaxBurst: 1.35,   // Max continuous duration of a single splash burst (s)
+  splashCooldown: 0.9,    // Cooldown after a burst before another splash can trigger (s)
+  splashRadius: 5.2,      // Flame-blocking & wave-attack radius of each drift splash wall segment
+  splashStunDuration: 2.8,// Seconds an enemy ship is stunned when hit by a drift splash wave
   reloadTime: 2.6,        // Default seconds between broadsides per side (player)
   enemyReloadTime: 2.6,   // Default seconds between broadsides per side (enemy)
   ballSpeed: 21.0,        // Player & ally cannonball horizontal speed
@@ -139,9 +143,15 @@ export const DEFAULT_SHIP_STATS = {
   crazyTimeMult: 1.28,    // Crazy Delivery contract timer multiplier
   crazyFlatBuffer: 10,    // Crazy Delivery flat safety buffer (s)
   crazyTopology: 'sphere',// Crazy Delivery topology ('sphere' | 'board')
+  crazyUseDifficultyCurve: true, // When true, master Difficulty curve scales all Spawn Map clusters & overrides individual curves
   crazySpecialEvery: 2,   // Spawn a Special Mission on the Sea Chart every N deliveries
   crazyDefenseDuration: 28,// Island Defense siege duration (seconds)
   crazyDefenseHarborHp: 100,// Island Defense harbor HP pool
+  crazySpikeClusters: 3,  // Crazy Delivery number of spike-wall clusters
+  crazySpikeClusterRadius: 24, // Crazy Delivery cluster area radius
+  crazySpikeWallCount: 4, // Crazy Delivery rotating spike walls per cluster
+  crazySpikeWallScale: 1.0, // Crazy Delivery spike wall scale multiplier
+  crazySwitchCount: 2,    // Crazy Delivery broadside switch buttons per cluster
   itemSpawnInterval: 4.5, // Seconds between item buoy spawns
   maxAmbientItems: 14,    // Max ambient item buoys on the ocean at once
   enemyDropChance: 1.0,   // Probability (0-1) a sunk enemy ship drops an item
@@ -194,6 +204,16 @@ export const DIFFICULTY_CURVE_STEPS = 30;
 // Extensible difficulty curve registry: add a new entry here to automatically
 // expose a new curve channel in the Debug -> CURVES graph editor.
 export const DIFFICULTY_CURVE_DEFS = [
+  {
+    id: 'difficulty',
+    label: 'Difficulty',
+    color: '#fb7185',
+    min: 0.25,
+    max: 3.0,
+    step: 0.05,
+    defaultPoints: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+    crazyPoints: [1.0, 1.2, 1.4, 1.65, 1.9, 2.15, 2.4, 2.65, 2.85, 3.0],
+  },
   {
     id: 'spawnRate',
     label: 'Spawn Rate',
@@ -270,7 +290,12 @@ export function getDefaultEnemyIntervals() {
 export function getDefaultDifficultyCurves(mode = 'skirmish') {
   const curves = {};
   for (const def of DIFFICULTY_CURVE_DEFS) {
-    const src = mode === 'uber' && def.uberPoints ? def.uberPoints : def.defaultPoints;
+    const src =
+      mode === 'uber' && def.uberPoints
+        ? def.uberPoints
+        : mode === 'crazy' && def.crazyPoints
+          ? def.crazyPoints
+          : def.defaultPoints;
     curves[def.id] = src.slice(0, DIFFICULTY_CURVE_STEPS);
     while (curves[def.id].length < DIFFICULTY_CURVE_STEPS) {
       curves[def.id].push(curves[def.id][curves[def.id].length - 1] ?? 1.0);

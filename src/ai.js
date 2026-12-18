@@ -53,9 +53,50 @@ export function updateShipAI(ship, dt, allShips, items, combat, coverManager = n
 
   _steer.set(0, 0, 0);
 
+  // 2-state disengage leash for cluster-owned enemies
+  let leashedReturning = false;
+  let outOfAggro = false;
+  if (ship.homePos && ship.leashRadius > 0) {
+    const homeDist = worldSurfaceDistance(ship.position, ship.homePos);
+    if (ship.leashReturnTimer > 0) {
+      ship.leashReturnTimer = Math.max(0, ship.leashReturnTimer - dt);
+    }
+    if (ship.leashState === 'returning') {
+      if (homeDist <= ship.clusterRadius * 0.65 && ship.leashReturnTimer <= 0) {
+        ship.leashState = 'engaged';
+      } else {
+        leashedReturning = true;
+      }
+    } else if (homeDist > ship.leashRadius) {
+      ship.leashState = 'returning';
+      ship.leashReturnTimer = 2.5;
+      leashedReturning = true;
+    }
+    if (!leashedReturning && ship.aggroRange > 0 && target && bestDist > ship.aggroRange) {
+      outOfAggro = true;
+    }
+  }
+
   // Mode-specific steering behaviors
-  if (mode === 'crazy' && ship.team === 'yellow' && modeCtx?.crazyTargetPos && bestDist > 62) {
-    // Crazy Delivery: distant pirates converge toward the active contract harbor to ambush routes
+  if (leashedReturning || outOfAggro) {
+    // Disengage and return / patrol calmly around cluster homePos
+    const homeDist = worldSurfaceDistance(ship.position, ship.homePos);
+    const toHome = worldTangentDirection(ship.position, ship.up, ship.homePos, _toTarget);
+    if (toHome) {
+      _tangentOrbit.crossVectors(ship.up, toHome).multiplyScalar(ship.ai.orbitDir).normalize();
+      if (leashedReturning || homeDist > ship.clusterRadius * 0.65) {
+        _steer.copy(toHome).addScaledVector(_tangentOrbit, 0.25);
+        ship.throttle = leashedReturning ? 0.92 : 0.72;
+      } else {
+        _steer.copy(_tangentOrbit).addScaledVector(toHome, 0.2);
+        ship.throttle = 0.55;
+      }
+    } else {
+      _steer.copy(ship.forward);
+      ship.throttle = 0.55;
+    }
+  } else if (mode === 'crazy' && ship.team === 'yellow' && !ship.homePos && modeCtx?.crazyTargetPos && bestDist > 62) {
+    // Fallback for non-cluster crazy enemies: converge toward active contract harbor
     const dir = worldTangentDirection(ship.position, ship.up, modeCtx.crazyTargetPos, _toTarget);
     if (dir) {
       _tangentOrbit.crossVectors(ship.up, dir).multiplyScalar(ship.ai.orbitDir).normalize();
@@ -190,7 +231,8 @@ export function updateShipAI(ship, dt, allShips, items, combat, coverManager = n
     ship.turnInput = 0;
   }
 
-  // Broadside firing check
+  // Broadside firing check (do not fire while actively disengaging back to home cluster)
+  if (leashedReturning) return;
   const maxR = ship.getCannonRange();
   const minR = Math.min(8.5, maxR * 0.25);
   const ballSpeed = ship.getBallSpeed();

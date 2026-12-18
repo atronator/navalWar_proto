@@ -14,6 +14,8 @@ import {
   setActiveIslandMode,
 } from './config.js';
 import { DifficultyCurveEditor } from './curveEditor.js';
+import { SpawnFieldManager, evalFalloffWeight } from './spawnField.js';
+import { SpawnMapEditor } from './spawnMapEditor.js';
 import {
   getBoardHalfSize,
   getPlanetRadius,
@@ -219,15 +221,23 @@ const itemManager = new ItemManager(scene, (def, applied) => {
 const monsters = new MonsterManager(
   scene,
   itemManager,
-  (monsterType, fromPlayer, pos) => {
-    if (phase === 'playing' && fromPlayer) {
-      sunkCount += 1;
-      if (mode === 'uber' && pos) {
-        const bonusSec =
-          monsterType === 'octopus' ? 15 : monsterType === 'largeBombFish' ? 8 : 4;
-        deliveryManager.spawnTimePickup(pos, bonusSec);
-      } else if (mode === 'crazy') {
-        crazyDelivery.registerKill(monsterType, pos);
+  (monsterType, fromPlayer, pos, entity = null) => {
+    if (phase === 'playing') {
+      if (mode === 'crazy') {
+        const extraTime = spawnField.onEntityKilled(entity, elapsed);
+        if (fromPlayer) {
+          sunkCount += 1;
+          crazyDelivery.registerKill(monsterType, pos, extraTime);
+        }
+        return;
+      }
+      if (fromPlayer) {
+        sunkCount += 1;
+        if (mode === 'uber' && pos) {
+          const bonusSec =
+            monsterType === 'octopus' ? 15 : monsterType === 'largeBombFish' ? 8 : 4;
+          deliveryManager.spawnTimePickup(pos, bonusSec);
+        }
       }
     }
   },
@@ -266,8 +276,9 @@ const combat = new CombatSystem(
             deliveryManager.spawnTimePickup(sunkShip.position, shipTimeBonus);
           }
         } else if (mode === 'crazy') {
+          const extraTime = spawnField.onEntityKilled(sunkShip, elapsed);
           if (killer && killer.isPlayer) {
-            crazyDelivery.registerKill('ship', sunkShip.position);
+            crazyDelivery.registerKill('ship', sunkShip.position, extraTime);
           }
         } else if (killer && killer.isPlayer) {
           hud.showToast('⚓ ENEMY SHIP SUNK!', '#fde047');
@@ -293,6 +304,7 @@ combat.setCoverManager(coverManager);
 
 function getDifficultyStage() {
   if (mode === 'uber') return Math.max(1, deliveryManager.turn || 1);
+  if (mode === 'crazy') return Math.max(1, (crazyDelivery.deliveries || 0) + 1);
   return Math.max(1, wave || 1);
 }
 
@@ -452,30 +464,43 @@ function drawCrazySeaChart(highlightMission = null, nowMs = performance.now()) {
   ctx.stroke();
   ctx.restore();
 
-  // Habitat danger zones on Sea Chart
-  const habZones = crazyDelivery.getHabitatZonesWorld();
-  for (const z of habZones) {
-    const zp = projectChartPoint(z.pos, false, frame);
+  // Radial probability danger clouds from live SpawnFieldManager
+  const chartHexToRgba = (hex, a) => {
+    const clean = (hex || '#38bdf8').replace('#', '');
+    const n = parseInt(clean.length === 3 ? clean.replace(/(.)/g, '$1$1') : clean, 16);
+    return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${Math.max(0, Math.min(1, a)).toFixed(3)})`;
+  };
+  const renderClusters = spawnField.getRenderClusters();
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  for (const rc of renderClusters) {
+    if (!rc.enabledByToggle) continue;
+    const zp = projectChartPoint(rc.pos, false, frame);
     const zr = isBoardMode()
-      ? z.radius * frame.scale
-      : (z.radius / Math.max(1, getPlanetRadius() * Math.PI)) * frame.maxR;
-    ctx.save();
+      ? rc.radius * frame.scale
+      : (rc.radius / Math.max(1, getPlanetRadius() * Math.PI)) * frame.maxR;
+    const radPx = Math.max(14, Math.min(72, zr));
+    const peakAlpha = Math.max(0.14, Math.min(0.42, 0.14 + (rc.peakDensity / 6.0) * 0.26));
+    const grad = ctx.createRadialGradient(zp.x, zp.y, 0, zp.x, zp.y, radPx);
+    for (const stop of [0, 0.35, 0.7, 1.0]) {
+      const wt = evalFalloffWeight(stop, rc.falloff, rc.falloffPower);
+      grad.addColorStop(stop, chartHexToRgba(rc.color, peakAlpha * wt));
+    }
+    ctx.fillStyle = grad;
     ctx.beginPath();
-    ctx.arc(zp.x, zp.y, Math.max(18, Math.min(62, zr)), 0, Math.PI * 2);
-    ctx.fillStyle = z.color;
-    ctx.globalAlpha = 0.09;
+    ctx.arc(zp.x, zp.y, radPx, 0, Math.PI * 2);
     ctx.fill();
-    ctx.setLineDash([4, 4]);
-    ctx.strokeStyle = z.color;
-    ctx.lineWidth = 1.2;
-    ctx.globalAlpha = 0.36;
-    ctx.stroke();
-    ctx.setLineDash([]);
+  }
+  ctx.restore();
+  for (const rc of renderClusters) {
+    if (!rc.enabledByToggle) continue;
+    const zp = projectChartPoint(rc.pos, false, frame);
+    ctx.save();
     ctx.font = 'bold 9px Consolas, monospace';
-    ctx.fillStyle = z.color;
-    ctx.globalAlpha = 0.72;
+    ctx.fillStyle = rc.color;
+    ctx.globalAlpha = 0.78;
     ctx.textAlign = 'center';
-    ctx.fillText(`${z.icon} ${z.name}`, zp.x, zp.y + 3);
+    ctx.fillText(`${rc.icon} ${rc.label}`, zp.x, zp.y + 3);
     ctx.restore();
   }
 
@@ -486,6 +511,42 @@ function drawCrazySeaChart(highlightMission = null, nowMs = performance.now()) {
     ctx.beginPath();
     ctx.arc(pt.x, pt.y, 3.2, 0, Math.PI * 2);
     ctx.fill();
+  }
+
+  // Spike Walls
+  ctx.strokeStyle = 'rgba(239, 68, 68, 0.8)';
+  ctx.lineWidth = 2.2;
+  for (const w of crazyDelivery.spikeWalls || []) {
+    const pt = projectChartPoint(w.position, false, frame);
+    ctx.save();
+    ctx.translate(pt.x, pt.y);
+    ctx.rotate(-w.angle);
+    ctx.beginPath();
+    ctx.moveTo(-7, 0);
+    ctx.lineTo(7, 0);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Broadside Switches
+  ctx.fillStyle = '#38bdf8';
+  for (const sw of crazyDelivery.broadsideSwitches || []) {
+    const pt = projectChartPoint(sw.position, false, frame);
+    ctx.beginPath();
+    ctx.moveTo(pt.x, pt.y - 4);
+    ctx.lineTo(pt.x + 4, pt.y);
+    ctx.lineTo(pt.x, pt.y + 4);
+    ctx.lineTo(pt.x - 4, pt.y);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Anchored Mortar Forts
+  ctx.fillStyle = '#fb923c';
+  for (const f of crazyDelivery.mortarForts || []) {
+    if (!f.alive) continue;
+    const pt = projectChartPoint(f.position, false, frame);
+    ctx.fillRect(pt.x - 3.5, pt.y - 3.5, 7, 7);
   }
 
   // Highlight route with moving directional dots
@@ -767,6 +828,9 @@ function renderCrazyMissionSelection() {
           camRefFwd.copy(player.forward).addScaledVector(camUp, -player.forward.dot(camUp));
           if (camRefFwd.lengthSq() < 1e-4) camRefFwd.copy(arbitraryTangent(camUp));
           else camRefFwd.normalize();
+        } else if (player && player.alive) {
+          // Immediately trigger a forward-cone spawn pass along the chosen delivery route
+          spawnField._tickAccum = 1.0;
         }
       });
       card.appendChild(btn);
@@ -962,7 +1026,100 @@ const crazyDelivery = new CrazyDeliveryManager(
     openCrazyDispatch(choices, originIdx, false, receipt);
   }
 );
+const spawnField = new SpawnFieldManager();
 crazyDelivery.setMonsterManager(monsters);
+crazyDelivery.setCombatSystem(combat);
+crazyDelivery.setSpawnField(spawnField);
+combat.setCrazyDelivery(crazyDelivery);
+
+function getCrazyDifficultyMult() {
+  if (!BASE_SHIP_STATS.crazyUseDifficultyCurve) return 1.0;
+  return getDifficultyCurveValue('difficulty', getDifficultyStage());
+}
+
+const crazySpawnCallbacks = {
+  spawnFromSlot(cluster, slot, effRadius) {
+    const useCurve = Boolean(BASE_SHIP_STATS.crazyUseDifficultyCurve);
+    const diff = useCurve ? getCrazyDifficultyMult() : 1.0;
+    const curveHp = useCurve ? 0.7 + 0.3 * diff : 1.0;
+    const curveSpeed = useCurve ? 0.85 + 0.15 * diff : 1.0;
+    const curveDmg = useCurve ? 0.75 + 0.25 * diff : 1.0;
+    const curveFireRate = useCurve ? 0.8 + 0.2 * diff : 1.0;
+    const st = cluster.stats || {};
+    const hpMult = (st.hpMult ?? 1.0) * curveHp;
+    const speedMult = (st.speedMult ?? 1.0) * curveSpeed;
+    const damageMult = (st.damageMult ?? 1.0) * curveDmg;
+    const aggroRange = st.aggroRange ?? 50;
+    const leashRadius = effRadius * (cluster.leashMult ?? 1.75);
+    const spawnPt = isBoardMode() ? slot.homePos.clone() : slot.homeUp.clone();
+
+    if (cluster.enemyType === 'pirate' || cluster.enemyType === 'ironclad') {
+      const isIronclad = cluster.enemyType === 'ironclad';
+      const baseHp = isIronclad ? (BASE_SHIP_STATS.ironcladHp ?? 165) : BASE_SHIP_STATS.enemyBaseHp;
+      const enemy = new Ship(scene, {
+        id: nextShipId++,
+        team: 'yellow',
+        isPlayer: false,
+        isIronclad,
+        bomberMode: false,
+        pos: slot.homePos.clone(),
+        dir: slot.homeUp.clone(),
+        maxHp: Math.max(10, Math.round(baseHp * hpMult)),
+        difficultySpeedMult: speedMult,
+        difficultyFireRateMult: curveFireRate,
+        damageMult,
+        homePos: slot.homePos,
+        clusterRadius: effRadius,
+        leashRadius,
+        aggroRange,
+      });
+      ships.push(enemy);
+      return enemy;
+    }
+
+    if (cluster.enemyType === 'smallBombFish' || cluster.enemyType === 'largeBombFish') {
+      return monsters.spawnBombFish(spawnPt, cluster.enemyType === 'largeBombFish', {
+        hpMult,
+        speedMult,
+        damageMult,
+        homePos: slot.homePos,
+        clusterRadius: effRadius,
+        leashRadius,
+        aggroRange,
+      });
+    }
+
+    if (cluster.enemyType === 'octopus') {
+      return monsters.spawnOctopus(spawnPt, {
+        hpMult,
+        speedMult,
+        damageMult,
+        homePos: slot.homePos,
+        clusterRadius: effRadius,
+        leashRadius,
+        aggroRange,
+      });
+    }
+
+    if (cluster.enemyType === 'fishSchool' && player && player.alive) {
+      return monsters.spawnFishSchool(spawnPt, player.position, null, {
+        speedMult,
+        damageMult,
+      });
+    }
+    return null;
+  },
+  recycleEntity(entity, enemyType) {
+    if (!entity) return;
+    if (enemyType === 'pirate' || enemyType === 'ironclad') {
+      entity.alive = false;
+      entity.sinking = true;
+      entity.sinkTimer = 99;
+    } else {
+      entity.alive = false;
+    }
+  },
+};
 crazyDelivery.setOnKillReward(({ worldPos, timeBonus, multBonus }) => {
   if (timeBonus > 0) {
     hud.spawnFlyingReward(
@@ -1458,7 +1615,7 @@ function spawnSingleEnemy(waveNum = 1, isIronclad = false) {
   const near = player ? player.position : board ? new THREE.Vector3(0, 0, 10) : new THREE.Vector3(0, 1, 0);
   const spawnPt =
     mode === 'crazy' && crazyDelivery.active && player
-      ? crazyDelivery.findCorridorSpawnPoint(player, 34, 72)
+      ? crazyDelivery.findCorridorSpawnPoint(player, 26, 58)
       : findSafeSpawnDir(
           near,
           board ? 24 : 34,
@@ -1686,7 +1843,9 @@ function startNewGame() {
     }
   }
 
-  spawnWave(wave);
+  if (mode !== 'crazy') {
+    spawnWave(wave);
+  }
 
   document.getElementById('menu-overlay').classList.add('hidden');
   document.getElementById('gameover-overlay').classList.add('hidden');
@@ -1893,6 +2052,28 @@ function triggerGameOver(reason = 'sunk') {
 // ---- Input Handling ----
 window.addEventListener('keydown', (e) => {
   const code = e.code;
+  if (
+    spawnMapFloatPanel &&
+    !spawnMapFloatPanel.classList.contains('hidden') &&
+    document.activeElement?.tagName !== 'INPUT' &&
+    document.activeElement?.tagName !== 'TEXTAREA'
+  ) {
+    if ((e.ctrlKey || e.metaKey) && code === 'KeyZ' && !e.shiftKey) {
+      e.preventDefault();
+      spawnMapEditor?.undo();
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && (code === 'KeyY' || (code === 'KeyZ' && e.shiftKey))) {
+      e.preventDefault();
+      spawnMapEditor?.redo();
+      return;
+    }
+    if (code === 'Delete' || code === 'Backspace') {
+      e.preventDefault();
+      spawnMapEditor?.deleteSelected();
+      return;
+    }
+  }
   if (
     (e.ctrlKey || e.metaKey) &&
     curvesFloatPanel &&
@@ -2402,6 +2583,10 @@ debugCloseBtn.addEventListener('click', toggleDebugPanel);
 const debugSliderKeys = [
   'worldScale',
   'waterPatternScale',
+  'waterPatternBlend',
+  'waterFoamScale',
+  'waterSwellBlend',
+  'waterFoamAmount',
   'enemyCount',
   'enemyBaseHp',
   'enemyHpPerWave',
@@ -2468,6 +2653,11 @@ const debugSliderKeys = [
   'crazyFlatBuffer',
   'crazySpecialEvery',
   'crazyDefenseDuration',
+  'crazySpikeClusters',
+  'crazySpikeClusterRadius',
+  'crazySpikeWallCount',
+  'crazySpikeWallScale',
+  'crazySwitchCount',
   'itemSpawnInterval',
   'maxAmbientItems',
   'enemyDropChance',
@@ -2479,13 +2669,29 @@ const debugSliderKeys = [
 let curveEditor = null;
 
 function applyDifficultyCurvesLive() {
+  if (mode === 'crazy') {
+    const diff = getCrazyDifficultyMult();
+    spawnField.setDifficultyMult(diff, crazyDelivery.active ? crazyDelivery.getSpawnObstacles() : null);
+    spawnMapEditor?.refresh();
+  }
   if (phase !== 'playing') return;
   const stage = getDifficultyStage();
-  const speedMult = getDifficultyCurveValue('enemySpeed', stage);
-  const fireRateMult = getDifficultyCurveValue('enemyFireRate', stage);
+  const useCrazyCurve = mode === 'crazy' && BASE_SHIP_STATS.crazyUseDifficultyCurve;
+  const diff = useCrazyCurve ? getCrazyDifficultyMult() : 1.0;
+  const speedMult = useCrazyCurve
+    ? 0.85 + 0.15 * diff
+    : mode === 'crazy'
+      ? 1.0
+      : getDifficultyCurveValue('enemySpeed', stage);
+  const fireRateMult = useCrazyCurve
+    ? 0.8 + 0.2 * diff
+    : mode === 'crazy'
+      ? 1.0
+      : getDifficultyCurveValue('enemyFireRate', stage);
   for (const s of ships) {
     if (s.alive && s.team === 'yellow') {
-      s.difficultySpeedMult = speedMult;
+      const clusterSpd = s.spawnCluster?.stats?.speedMult ?? 1.0;
+      s.difficultySpeedMult = speedMult * (mode === 'crazy' ? clusterSpd : 1.0);
       s.difficultyFireRateMult = fireRateMult;
     }
   }
@@ -2501,7 +2707,7 @@ if (curvesTabContainer) {
     getEnemyUnlocks: () => BASE_SHIP_STATS.enemyUnlockStage,
     getEnemyIntervals: () => BASE_SHIP_STATS.enemySpawnInterval,
     getActiveStage: () => getDifficultyStage(),
-    getStageLabel: () => (mode === 'uber' ? 'DELIVERY' : 'WAVE'),
+    getStageLabel: () => (mode === 'uber' || mode === 'crazy' ? 'DELIVERY' : 'WAVE'),
     onChange: () => applyDifficultyCurvesLive(),
     onEnemySpawn: (enemyId) => {
       if (phase !== 'playing' || !player) {
@@ -2591,6 +2797,136 @@ if (curvesFloatPanel && curvesFloatHeader) {
   curvesFloatHeader.addEventListener('pointercancel', stopWinDrag);
 }
 
+const spawnMapFloatPanel = document.getElementById('spawn-map-float-panel');
+const spawnMapFloatHeader = document.getElementById('spawn-map-float-header');
+const spawnMapScaleReadout = document.getElementById('spawn-map-scale-readout');
+let spawnMapUiScale = 1.0;
+let spawnMapEditor = null;
+
+function respawnCrazySpawnFieldNow() {
+  if (mode === 'crazy' && phase === 'playing') {
+    for (const s of ships) {
+      if (s.alive && s.team === 'yellow' && s.spawnCluster) {
+        s.alive = false;
+        s.sinking = true;
+        s.sinkTimer = 99;
+      }
+    }
+    for (const bf of monsters.bombFish) {
+      if (bf.alive && bf.spawnCluster) bf.alive = false;
+    }
+    for (const o of monsters.octopuses) {
+      if (o.alive && o.spawnCluster) o.alive = false;
+    }
+    spawnField.clearAllEntities();
+    crazyDelivery.syncFieldObstacles();
+    spawnField.rebuildAllSlots(crazyDelivery.getSpawnObstacles());
+    spawnField._tickAccum = 1.0;
+    hud.showToast('⚡ SPAWN CLUSTERS RESPAWNED!', '#38bdf8');
+  } else {
+    spawnField.rebuildAllSlots(crazyDelivery.active ? crazyDelivery.getSpawnObstacles() : null);
+    hud.showToast('🗺️ SPAWN SLOTS REBUILT', '#38bdf8');
+  }
+}
+
+const spawnMapContainer = document.getElementById('dbg-tab-spawnmap');
+if (spawnMapContainer) {
+  spawnMapEditor = new SpawnMapEditor({
+    container: spawnMapContainer,
+    spawnField,
+    getPlayer: () => player,
+    getCrazyDelivery: () => crazyDelivery,
+    getShips: () => ships,
+    getMonsters: () => monsters,
+    getDifficultyInfo: () => ({
+      enabled: Boolean(BASE_SHIP_STATS.crazyUseDifficultyCurve),
+      mult: getCrazyDifficultyMult(),
+      stage: getDifficultyStage(),
+    }),
+    onToggleDifficultyCurve: (enabled) => {
+      BASE_SHIP_STATS.crazyUseDifficultyCurve = Boolean(enabled);
+      saveModeDebugStats(mode);
+      applyDifficultyCurvesLive();
+      hud.showToast(
+        enabled
+          ? `📈 DIFFICULTY CURVE OVERRIDE ON (${getCrazyDifficultyMult().toFixed(2)}×)`
+          : '🗺️ MANUAL SPAWN MAP MODE (CURVE OVERRIDE OFF)',
+        enabled ? '#fb7185' : '#38bdf8'
+      );
+    },
+    onOpenCurves: () => {
+      if (curvesFloatPanel) {
+        curvesFloatPanel.classList.remove('hidden');
+        if (curveEditor) {
+          curveEditor.activeId = 'difficulty';
+          curveEditor.refresh();
+        }
+      }
+    },
+    onMutate: () => {
+      if (mode === 'crazy' && crazyDelivery.active) {
+        crazyDelivery.syncFieldObstacles();
+      }
+      if (crazyDelivery.dispatchOpen) {
+        drawCrazySeaChart(previewedCrazyMission);
+        renderCrazyMissionSelection();
+      }
+    },
+    onRespawnNow: respawnCrazySpawnFieldNow,
+    onToast: (msg, color) => hud.showToast(msg, color),
+  });
+}
+
+function applySpawnMapUiScale(next) {
+  spawnMapUiScale = Math.max(0.75, Math.min(1.5, Number(next.toFixed(2))));
+  if (spawnMapFloatPanel) spawnMapFloatPanel.style.zoom = String(spawnMapUiScale);
+  if (spawnMapScaleReadout) spawnMapScaleReadout.textContent = `${Math.round(spawnMapUiScale * 100)}%`;
+  spawnMapEditor?.refresh();
+}
+
+document.getElementById('btn-spawn-map-scale-down')?.addEventListener('click', () => {
+  applySpawnMapUiScale(spawnMapUiScale - 0.1);
+});
+document.getElementById('btn-spawn-map-scale-up')?.addEventListener('click', () => {
+  applySpawnMapUiScale(spawnMapUiScale + 0.1);
+});
+document.getElementById('btn-spawn-map-close')?.addEventListener('click', () => {
+  spawnMapFloatPanel?.classList.add('hidden');
+});
+
+if (spawnMapFloatPanel && spawnMapFloatHeader) {
+  let dragWin = false;
+  let winOffX = 0;
+  let winOffY = 0;
+  spawnMapFloatHeader.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('button')) return;
+    dragWin = true;
+    const rect = spawnMapFloatPanel.getBoundingClientRect();
+    spawnMapFloatPanel.style.left = `${rect.left}px`;
+    spawnMapFloatPanel.style.top = `${rect.top}px`;
+    spawnMapFloatPanel.style.right = 'auto';
+    winOffX = e.clientX - rect.left;
+    winOffY = e.clientY - rect.top;
+    spawnMapFloatHeader.setPointerCapture(e.pointerId);
+  });
+  spawnMapFloatHeader.addEventListener('pointermove', (e) => {
+    if (!dragWin) return;
+    const x = Math.max(8, Math.min(window.innerWidth - 160, e.clientX - winOffX));
+    const y = Math.max(8, Math.min(window.innerHeight - 60, e.clientY - winOffY));
+    spawnMapFloatPanel.style.left = `${x}px`;
+    spawnMapFloatPanel.style.top = `${y}px`;
+  });
+  const stopWinDrag = (e) => {
+    if (!dragWin) return;
+    dragWin = false;
+    if (spawnMapFloatHeader.hasPointerCapture?.(e.pointerId)) {
+      spawnMapFloatHeader.releasePointerCapture(e.pointerId);
+    }
+  };
+  spawnMapFloatHeader.addEventListener('pointerup', stopWinDrag);
+  spawnMapFloatHeader.addEventListener('pointercancel', stopWinDrag);
+}
+
 document.querySelectorAll('.dbg-tab').forEach((tabBtn) => {
   tabBtn.addEventListener('click', () => {
     const target = tabBtn.dataset.tab;
@@ -2601,12 +2937,22 @@ document.querySelectorAll('.dbg-tab').forEach((tabBtn) => {
       }
       return;
     }
+    if (target === 'spawnmap') {
+      spawnMapFloatPanel?.classList.toggle('hidden');
+      if (!spawnMapFloatPanel?.classList.contains('hidden')) {
+        spawnMapEditor?.refresh();
+      }
+      return;
+    }
     document.querySelectorAll('.dbg-tab').forEach((b) => {
-      if (b.dataset.tab !== 'curves') b.classList.toggle('active', b === tabBtn);
+      if (b.dataset.tab !== 'curves' && b.dataset.tab !== 'spawnmap') {
+        b.classList.toggle('active', b === tabBtn);
+      }
     });
     document.getElementById('dbg-tab-general')?.classList.toggle('hidden', target !== 'general');
     document.getElementById('dbg-tab-ship')?.classList.toggle('hidden', target !== 'ship');
     document.getElementById('dbg-tab-enemies')?.classList.toggle('hidden', target !== 'enemies');
+    document.getElementById('dbg-tab-obstacles')?.classList.toggle('hidden', target !== 'obstacles');
     document.getElementById('dbg-tab-items')?.classList.toggle('hidden', target !== 'items');
     document.getElementById('dbg-tab-ironclad')?.classList.toggle('hidden', target !== 'ironclad');
   });
@@ -2623,6 +2969,10 @@ function applyWorldScaleLive() {
   for (const s of ships) {
     s.syncToPlanetRadius();
   }
+  if (mode === 'crazy' && crazyDelivery.active) {
+    spawnField.rebuildAllSlots(crazyDelivery.getSpawnObstacles());
+  }
+  spawnMapEditor?.refresh();
 }
 
 function applyTurtleCountLive() {
@@ -2642,6 +2992,10 @@ function formatDebugVal(key, val) {
   if (
     key === 'worldScale' ||
     key === 'waterPatternScale' ||
+    key === 'waterPatternBlend' ||
+    key === 'waterFoamScale' ||
+    key === 'waterSwellBlend' ||
+    key === 'waterFoamAmount' ||
     key === 'turnRate' ||
     key === 'cannonScale' ||
     key === 'chargeSpeed' ||
@@ -2744,6 +3098,14 @@ for (const key of debugSliderKeys) {
 
     if (key === 'worldScale') {
       applyWorldScaleLive();
+    } else if (
+      key === 'waterPatternScale' ||
+      key === 'waterPatternBlend' ||
+      key === 'waterFoamScale' ||
+      key === 'waterSwellBlend' ||
+      key === 'waterFoamAmount'
+    ) {
+      environment.syncWaterUniforms();
     } else if (key === 'enemyCount' && phase === 'playing') {
       setEnemyCountLive(Math.round(val));
     } else if ((key === 'enemyBaseHp' || key === 'enemyHpPerWave') && phase === 'playing') {
@@ -2778,6 +3140,16 @@ for (const key of debugSliderKeys) {
       applyTurtleCountLive();
     } else if (key === 'icebergCount') {
       applyIcebergCountLive();
+    } else if (
+      (key === 'crazySpikeClusters' ||
+        key === 'crazySpikeClusterRadius' ||
+        key === 'crazySpikeWallCount' ||
+        key === 'crazySpikeWallScale' ||
+        key === 'crazySwitchCount') &&
+      mode === 'crazy' &&
+      crazyDelivery.active
+    ) {
+      crazyDelivery.respawnObstacles();
     } else if (key === 'uberMaxCargo' && phase === 'playing' && mode === 'uber' && deliveryManager.active) {
       deliveryManager.requiredQuota = Math.max(1, deliveryManager.getMaxCargo() - 4);
     } else if (key === 'cannonScale') {
@@ -2831,6 +3203,7 @@ document.getElementById('dbg-crazyTopology')?.addEventListener('change', (e) => 
       }
       crazyDelivery.resyncTopology(player.position);
     }
+    spawnMapEditor?.refresh();
     hud.showToast(useBoard ? '🗺️ FLAT SEA TOPOLOGY' : '🌐 SPHERICAL GLOBE TOPOLOGY', '#38bdf8');
   }
 });
@@ -3050,7 +3423,8 @@ function animate(now) {
     environment.update(
       elapsed,
       dt,
-      phase === 'playing' && player && !board ? camUp : new THREE.Vector3(0, 1, 0)
+      phase === 'playing' && player && !board ? camUp : new THREE.Vector3(0, 1, 0),
+      camera
     );
 
     if (phase === 'playing' && deliveryManager.shopOpen) {
@@ -3098,7 +3472,7 @@ function animate(now) {
       combat.update(dt, ships, monsters);
       const crazyHabitat =
         mode === 'crazy' && crazyDelivery.active && player
-          ? crazyDelivery.getHabitatAt(player.position)
+          ? { useSpawnField: true }
           : null;
       const monsterSpawnFinder =
         mode === 'crazy' && crazyDelivery.active && player
@@ -3112,7 +3486,7 @@ function animate(now) {
         combat,
         monsterSpawnFinder,
         phase === 'playing',
-        getUberSpawnScale(),
+        mode === 'crazy' ? 1.55 : getUberSpawnScale(),
         getDifficultyCurveValue('spawnTiming', getDifficultyStage()),
         getDifficultyStage(),
         crazyHabitat
@@ -3120,19 +3494,28 @@ function animate(now) {
       itemManager.update(dt, elapsed, ships);
       deliveryManager.update(dt, elapsed, player, ships, findSafeSpawnDir, phase === 'playing', camera);
       crazyDelivery.update(dt, elapsed, player);
-      if (mode === 'crazy' && phase === 'playing') {
-        crazyDelivery.recycleFarEnemies(dt, player, ships, monsters);
-        if (BASE_SHIP_STATS.enableEnemyShips) {
-          const targetPirates = Math.max(0, Math.round(BASE_SHIP_STATS.enemyCount || 5));
-          const alivePirates = ships.filter((s) => s.alive && s.team === 'yellow').length;
-          if (alivePirates < targetPirates && Math.random() < dt * 0.45) {
-            spawnSingleEnemy(wave, false);
-          }
+      if (mode === 'crazy' && phase === 'playing' && crazyDelivery.active) {
+        const curDiff = getCrazyDifficultyMult();
+        if (Math.abs(curDiff - spawnField.difficultyMult) > 0.01) {
+          spawnField.setDifficultyMult(curDiff, crazyDelivery.getSpawnObstacles());
+          spawnMapEditor?.refresh();
+        }
+        spawnField.update(dt, elapsed, {
+          player,
+          targetPos: crazyTarget,
+          ships,
+          monsters,
+          spawnCallbacks: crazySpawnCallbacks,
+        });
+      }
+      if (spawnMapFloatPanel && !spawnMapFloatPanel.classList.contains('hidden')) {
+        if (Math.floor(elapsed * 4) !== Math.floor((elapsed - dt) * 4)) {
+          spawnMapEditor?.draw();
         }
       }
 
       if (phase === 'playing') {
-        if (mode !== 'uber') {
+        if (mode !== 'uber' && mode !== 'crazy') {
           const anyWaveEnemyEnabled =
             BASE_SHIP_STATS.enableEnemyShips || BASE_SHIP_STATS.enableOctopus;
           const enemiesLeft =
@@ -3143,7 +3526,9 @@ function animate(now) {
             if (waveBannerTimer > 1.8) {
               waveBannerTimer = 0;
               wave += 1;
-              spawnWave(wave);
+              if (mode !== 'crazy') {
+    spawnWave(wave);
+  }
               hud.showToast(`WAVE ${wave} — REINFORCEMENTS INBOUND!`, '#facc15');
             }
           }
