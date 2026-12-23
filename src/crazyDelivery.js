@@ -2010,9 +2010,11 @@ export class CrazyDeliveryManager {
           ? 8
           : kind === 'octopus'
             ? 12
-            : kind === 'largeBombFish'
-              ? 5
-              : 3;
+            : kind === 'electricEel'
+              ? 7
+              : kind === 'largeBombFish'
+                ? 5
+                : 3;
     const timeBonus = baseTimeBonus + Math.max(0, Math.round(extraTimeBonus || 0));
     const multBonus =
       this.phase === 'pick_mission'
@@ -2023,9 +2025,11 @@ export class CrazyDeliveryManager {
             ? 0.35
             : kind === 'octopus'
               ? 0.5
-              : kind === 'largeBombFish'
-                ? 0.25
-                : 0.15;
+              : kind === 'electricEel'
+                ? 0.3
+                : kind === 'largeBombFish'
+                  ? 0.25
+                  : 0.15;
 
     if (this.onKillReward && worldPos) {
       this.onKillReward({ worldPos: worldPos.clone(), timeBonus, multBonus });
@@ -2118,9 +2122,10 @@ export class CrazyDeliveryManager {
   update(dt, time, player) {
     if (!this.active || this.dispatchOpen) return;
 
-    // 1. Master Clock countdown (paused during active Boss Stage fights!)
+    // 1. Master Clock countdown (paused during active Boss Stage fights or Dev Mode!)
+    const devMode = Boolean(BASE_SHIP_STATS.godMode);
     const inBossFight = this.phase === 'defending' || this.phase === 'bounty_hunt';
-    if (!this.timeUpTriggered && !inBossFight) {
+    if (!this.timeUpTriggered && !inBossFight && !devMode) {
       this.masterTimeLeft = Math.max(0, this.masterTimeLeft - dt);
       if (this.masterTimeLeft <= 0) {
         this.timeUpTriggered = true;
@@ -2141,10 +2146,12 @@ export class CrazyDeliveryManager {
         });
         return;
       }
-      this.missionTimeLeft = Math.max(0, this.missionTimeLeft - dt);
-      if (this.missionTimeLeft <= 0) {
-        this._failMission(player, 'BOUNTY ESCAPED!');
-        return;
+      if (!devMode) {
+        this.missionTimeLeft = Math.max(0, this.missionTimeLeft - dt);
+        if (this.missionTimeLeft <= 0) {
+          this._failMission(player, 'BOUNTY ESCAPED!');
+          return;
+        }
       }
     } else if (this.phase === 'defending' && this.activeMission) {
       this.missionTimeLeft = Math.max(0, this.missionTimeLeft - dt);
@@ -2164,10 +2171,12 @@ export class CrazyDeliveryManager {
         return;
       }
     } else if (this.phase !== 'pick_mission' && this.activeMission) {
-      this.missionTimeLeft = Math.max(0, this.missionTimeLeft - dt);
-      if (this.missionTimeLeft <= 0) {
-        this._failMission(player, 'FAILED TO DELIVER');
-        return;
+      if (!devMode) {
+        this.missionTimeLeft = Math.max(0, this.missionTimeLeft - dt);
+        if (this.missionTimeLeft <= 0) {
+          this._failMission(player, 'FAILED TO DELIVER');
+          return;
+        }
       }
     }
 

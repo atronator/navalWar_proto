@@ -929,6 +929,43 @@ body::after {
   padding: 4px 2px;
 }
 
+.dbg-map-sync-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-bottom: 4px;
+}
+
+.dbg-sync-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 7px;
+  border-radius: 6px;
+  border: 1px solid rgba(243, 235, 209, 0.14);
+  background: rgba(243, 235, 209, 0.05);
+  color: #dcebe8;
+  font-family: 'Consolas', 'Courier New', monospace;
+  font-size: 10px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.dbg-sync-row:hover {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: var(--sm-color, #38bdf8);
+}
+
+.dbg-sync-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.16);
+  color: #bae6fd;
+  font-weight: 700;
+  font-size: 9.5px;
+}
+
 .curve-toolbar {
   display: grid;
   grid-template-columns: 1.2fr 1.3fr repeat(7, 1fr);

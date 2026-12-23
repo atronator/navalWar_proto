@@ -91,6 +91,8 @@ export const SPAWN_ENEMY_TYPES = {
     defaultDensity: 2.2,
     defaultRadius: 48,
     defaultRespawnSec: 18,
+    defaultBatchMin: 2,
+    defaultBatchMax: 4,
     isSingleMarked: false,
     isPassing: false,
   },
@@ -109,6 +111,8 @@ export const SPAWN_ENEMY_TYPES = {
     defaultDensity: 1.4,
     defaultRadius: 46,
     defaultRespawnSec: 22,
+    defaultBatchMin: 1,
+    defaultBatchMax: 2,
     isSingleMarked: false,
     isPassing: false,
   },
@@ -127,6 +131,8 @@ export const SPAWN_ENEMY_TYPES = {
     defaultDensity: 0.85,
     defaultRadius: 58,
     defaultRespawnSec: 26,
+    defaultBatchMin: 1,
+    defaultBatchMax: 1,
     isSingleMarked: false,
     isPassing: false,
   },
@@ -145,8 +151,30 @@ export const SPAWN_ENEMY_TYPES = {
     defaultDensity: 0.75,
     defaultRadius: 54,
     defaultRespawnSec: 15,
+    defaultBatchMin: 1,
+    defaultBatchMax: 1,
     isSingleMarked: false,
     isPassing: true,
+  },
+  electricEel: {
+    id: 'electricEel',
+    category: 'monsters',
+    isObstacle: false,
+    label: 'Electric Eel',
+    short: 'Eel',
+    icon: '⚡',
+    color: '#22d3ee',
+    enableKey: 'enableElectricEel',
+    minSpace: 14,
+    maxSpace: 24,
+    defaultMaxActive: 4,
+    defaultDensity: 1.2,
+    defaultRadius: 62,
+    defaultRespawnSec: 20,
+    defaultBatchMin: 1,
+    defaultBatchMax: 2,
+    isSingleMarked: false,
+    isPassing: false,
   },
 
   // ---- Enemy Ships ----
@@ -165,6 +193,8 @@ export const SPAWN_ENEMY_TYPES = {
     defaultDensity: 1.5,
     defaultRadius: 56,
     defaultRespawnSec: 20,
+    defaultBatchMin: 1,
+    defaultBatchMax: 2,
     isSingleMarked: false,
     isPassing: false,
   },
@@ -183,6 +213,8 @@ export const SPAWN_ENEMY_TYPES = {
     defaultDensity: 0.45,
     defaultRadius: 52,
     defaultRespawnSec: 32,
+    defaultBatchMin: 1,
+    defaultBatchMax: 1,
     isSingleMarked: true,
     isPassing: false,
   },
@@ -376,6 +408,22 @@ export const DEFAULT_CRAZY_SPAWN_CLUSTERS = [
     leashMult: 1.5,
     respawnSec: 12,
     stats: { hpMult: 1.0, speedMult: 1.0, damageMult: 1.0, aggroRange: 60, timeRewardBonus: 0 },
+  },
+  {
+    id: 'eel_lagoon_east',
+    label: 'Electric Eel Shallows',
+    enemyType: 'electricEel',
+    enabled: true,
+    dir: normTuple(0.32, 0.68, -0.66),
+    boardFrac: [0.28, -0.22],
+    radius: 72,
+    peakDensity: 1.4,
+    falloff: 'gaussian',
+    falloffPower: 1.8,
+    maxActive: 4,
+    leashMult: 1.7,
+    respawnSec: 18,
+    stats: { hpMult: 1.0, speedMult: 1.0, damageMult: 1.0, aggroRange: 56, timeRewardBonus: 2 },
   },
   {
     id: 'ironclad_south',
@@ -588,6 +636,9 @@ export function cloneCluster(c) {
     falloff: c.falloff === 'smoothstep' || c.falloff === 'linear' ? c.falloff : 'gaussian',
     falloffPower: Math.max(0.5, Math.min(4.5, Number(c.falloffPower ?? 2.2))),
     maxActive: Math.max(1, Math.min(16, Math.round(Number(c.maxActive ?? typeDef.defaultMaxActive)))),
+    spawnBatchMin: Math.max(1, Math.min(12, Math.round(Number(c.spawnBatchMin ?? typeDef.defaultBatchMin ?? 1)))),
+    spawnBatchMax: Math.max(1, Math.min(12, Math.round(Number(c.spawnBatchMax ?? typeDef.defaultBatchMax ?? 2)))),
+    burstDelaySec: Math.max(0.5, Math.min(15.0, Number(c.burstDelaySec ?? 3.5))),
     leashMult: Math.max(1.0, Math.min(3.0, Number(c.leashMult ?? 1.75))),
     respawnSec: Math.max(4, Math.min(60, Math.round(Number(c.respawnSec ?? typeDef.defaultRespawnSec)))),
     stats: {
@@ -743,6 +794,9 @@ export class SpawnFieldManager {
       falloff: partial.falloff || 'gaussian',
       falloffPower: partial.falloffPower ?? 2.2,
       maxActive: partial.maxActive ?? typeDef.defaultMaxActive,
+      spawnBatchMin: partial.spawnBatchMin ?? typeDef.defaultBatchMin ?? 1,
+      spawnBatchMax: partial.spawnBatchMax ?? typeDef.defaultBatchMax ?? 2,
+      burstDelaySec: partial.burstDelaySec ?? 3.5,
       leashMult: partial.leashMult ?? 1.75,
       respawnSec: partial.respawnSec ?? typeDef.defaultRespawnSec,
       stats: partial.stats || {},
@@ -780,7 +834,7 @@ export class SpawnFieldManager {
     }
     for (const c of this.clusters) {
       if (!this.runtime.has(c.id)) {
-        this.runtime.set(c.id, { slots: [], lullUntil: 0 });
+        this.runtime.set(c.id, { slots: [], lullUntil: 0, nextBurstAt: 0 });
       }
     }
   }
@@ -940,6 +994,7 @@ export class SpawnFieldManager {
   clearAllEntities() {
     for (const rt of this.runtime.values()) {
       rt.lullUntil = 0;
+      rt.nextBurstAt = 0;
       for (const s of rt.slots) {
         s.entity = null;
         s.respawnAt = 0;
@@ -1045,11 +1100,13 @@ export class SpawnFieldManager {
     const maxShipsCap = Math.min(34, Math.round(20 * capScale));
     const maxBombCap = Math.min(38, Math.round(24 * capScale));
     const maxOctoCap = Math.min(10, Math.round(6 * capScale));
+    const maxEelCap = Math.min(12, Math.round(6 * capScale));
     const maxSchoolCap = 4;
 
     let aliveYellowShips = ships.filter((s) => s.alive && s.team === 'yellow').length;
     let aliveBombFish = monsters ? monsters.bombFish.filter((b) => b.alive && !b.harborTarget).length : 0;
     let aliveOctos = monsters ? monsters.octopuses.filter((o) => o.alive && !o.isAlpha).length : 0;
+    let aliveEels = monsters ? (monsters.electricEels || []).filter((e) => e.alive).length : 0;
     let aliveSchools = monsters ? monsters.fishSchools.filter((sc) => sc.alive).length : 0;
 
     let spawnsThisTick = 0;
@@ -1065,13 +1122,15 @@ export class SpawnFieldManager {
       const rt = this.runtime.get(c.id);
       if (!rt || rt.slots.length === 0) continue;
       if (nowSec < rt.lullUntil) continue;
+      if (nowSec < (rt.nextBurstAt || 0)) continue;
 
       const effR = getEffectiveClusterRadius(c);
       const center = this.getClusterWorldCenter(c, _tmpCenter);
       if (worldSurfaceDistance(player.position, center) > effR + 108) continue;
 
+      // Gather eligible dormant slots in the forward corridor
+      const eligible = [];
       for (const slot of rt.slots) {
-        if (spawnsThisTick >= maxSpawnsPerTick) break;
         if (slot.entity && slot.entity.alive) continue;
         if (nowSec < slot.respawnAt) continue;
 
@@ -1082,15 +1141,36 @@ export class SpawnFieldManager {
           const toHome = worldTangentDirection(player.position, player.up, slot.homePos, _tmpTan);
           if (toHome && toHome.dot(baseDir) < 0.05) continue;
         } else {
-          // Check global caps
-          if ((c.enemyType === 'pirate' || c.enemyType === 'ironclad') && aliveYellowShips >= maxShipsCap) continue;
-          if ((c.enemyType === 'smallBombFish' || c.enemyType === 'largeBombFish') && aliveBombFish >= maxBombCap) continue;
-          if (c.enemyType === 'octopus' && aliveOctos >= maxOctoCap) continue;
-
-          // Off-screen no-pop-in ring (22m..105m) + wide forward-route cone
           if (d < 22 || d > 105) continue;
           const toHome = worldTangentDirection(player.position, player.up, slot.homePos, _tmpTan);
           if (toHome && toHome.dot(baseDir) < 0.05 && d > 52) continue;
+        }
+        eligible.push(slot);
+      }
+
+      if (eligible.length === 0) continue;
+
+      // Respect per-cluster Min/Max per spawn burst!
+      const bLo = Math.max(1, Math.min(c.spawnBatchMin || 1, c.spawnBatchMax || 2));
+      const bHi = Math.max(bLo, Math.max(c.spawnBatchMin || 1, c.spawnBatchMax || 2));
+      const batchLimit = bLo + Math.floor(Math.random() * (bHi - bLo + 1));
+
+      // Shuffle eligible slots so burst spawns aren't always from the same side
+      for (let i = eligible.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        const tmp = eligible[i];
+        eligible[i] = eligible[j];
+        eligible[j] = tmp;
+      }
+
+      let spawnedInCluster = 0;
+      for (const slot of eligible) {
+        if (spawnsThisTick >= maxSpawnsPerTick || spawnedInCluster >= batchLimit) break;
+        if (!typeDef.isPassing) {
+          if ((c.enemyType === 'pirate' || c.enemyType === 'ironclad') && aliveYellowShips >= maxShipsCap) break;
+          if ((c.enemyType === 'smallBombFish' || c.enemyType === 'largeBombFish') && aliveBombFish >= maxBombCap) break;
+          if (c.enemyType === 'octopus' && aliveOctos >= maxOctoCap) break;
+          if (c.enemyType === 'electricEel' && aliveEels >= maxEelCap) break;
         }
 
         const entity = spawnCallbacks.spawnFromSlot(c, slot, effR);
@@ -1107,9 +1187,17 @@ export class SpawnFieldManager {
             aliveBombFish += 1;
           } else if (c.enemyType === 'octopus') {
             aliveOctos += 1;
+          } else if (c.enemyType === 'electricEel') {
+            aliveEels += 1;
           }
           spawnsThisTick += 1;
+          spawnedInCluster += 1;
         }
+      }
+
+      if (spawnedInCluster > 0) {
+        const gapScale = 1 / Math.sqrt(Math.max(0.25, this.difficultyMult || 1.0));
+        rt.nextBurstAt = nowSec + Math.max(0.5, (c.burstDelaySec ?? 3.5) * gapScale);
       }
     }
   }

@@ -497,11 +497,21 @@ export class Ship {
     } else if (this.stunVisual && this.stunVisual.visible) {
       this.stunVisual.visible = false;
     }
+    const devMode = this.isPlayer && BASE_SHIP_STATS.godMode;
+    if (devMode) {
+      this.boostGauge = 1.0;
+      if (this.hp < this.maxHp) {
+        this.hp = this.maxHp;
+        this._updateEnergyRing?.();
+      }
+    }
     if (this.boostInput && this.boostGauge > 0) {
       this.isBoosting = true;
-      const tankSeconds = Math.max(1.0, BASE_SHIP_STATS.uberBoostDuration || 6.0);
-      this.boostGauge = Math.max(0, this.boostGauge - dt / tankSeconds);
-      if (this.boostGauge <= 0) this.isBoosting = false;
+      if (!devMode) {
+        const tankSeconds = Math.max(1.0, BASE_SHIP_STATS.uberBoostDuration || 6.0);
+        this.boostGauge = Math.max(0, this.boostGauge - dt / tankSeconds);
+        if (this.boostGauge <= 0) this.isBoosting = false;
+      }
       if (this.bowWaveMat) this.bowWaveMat.color.setHex(0x38f8ff);
     } else {
       this.isBoosting = false;

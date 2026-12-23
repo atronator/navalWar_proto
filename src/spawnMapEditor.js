@@ -49,6 +49,7 @@ export class SpawnMapEditor {
     this.onToast = onToast;
 
     this.selectedId = spawnField.clusters[0]?.id || null;
+    this.selectedIds = new Set(this.selectedId ? [this.selectedId] : []);
     this.activeCategory = 'obstacles'; // 'obstacles' | 'monsters' | 'ships'
     this.brushType = 'pirate';
     this.toolMode = 'select'; // 'select' | 'add'
@@ -119,12 +120,53 @@ export class SpawnMapEditor {
     this.refresh();
   }
 
+  _setSingleSelection(id) {
+    this.selectedId = id || null;
+    this.selectedIds = new Set(id ? [id] : []);
+  }
+
+  _getSelectedClusters() {
+    const list = [];
+    for (const c of this.spawnField.clusters) {
+      if (this.selectedIds.has(c.id)) list.push(c);
+    }
+    if (list.length === 0 && this.selectedId) {
+      const single = this.spawnField.getClusterById(this.selectedId);
+      if (single) list.push(single);
+    }
+    return list;
+  }
+
+  _selectAllOfType(typeId) {
+    const def = SPAWN_ENEMY_TYPES[typeId];
+    if (!def) return;
+    const matches = this.spawnField.clusters.filter((c) => c.enemyType === typeId);
+    if (matches.length === 0) {
+      this.onToast?.(`No ${def.icon} ${def.label} clusters on map`, '#94a3b8');
+      return;
+    }
+    this.visibleTypes.add(typeId);
+    this.selectedIds = new Set(matches.map((c) => c.id));
+    this.selectedId = matches[0].id;
+    this.brushType = typeId;
+    this.onToast?.(
+      `✓ SELECTED ALL ${matches.length} ${def.icon} ${def.label.toUpperCase()}`,
+      def.color
+    );
+    this.refresh();
+  }
+
   deleteSelected() {
-    if (!this.selectedId) return;
+    const selected = this._getSelectedClusters();
+    if (selected.length === 0) return;
     const snap = this._captureSnapshot();
-    if (this.spawnField.removeCluster(this.selectedId)) {
+    let removed = 0;
+    for (const c of selected) {
+      if (this.spawnField.removeCluster(c.id)) removed += 1;
+    }
+    if (removed > 0) {
       this._pushUndo(snap);
-      this.selectedId = this.spawnField.clusters[0]?.id || null;
+      this._setSingleSelection(this.spawnField.clusters[0]?.id || null);
       this.onMutate?.();
       this.refresh();
     }
@@ -547,7 +589,7 @@ export class SpawnMapEditor {
       const hit = this._hitTestCluster(x, y, frame);
 
       if (hit) {
-        this.selectedId = hit.cluster.id;
+        this._setSingleSelection(hit.cluster.id);
         this.brushType = hit.cluster.enemyType;
         this._dragState = {
           mode: hit.part === 'rim' ? 'resize' : 'move',
@@ -558,7 +600,7 @@ export class SpawnMapEditor {
         this.canvas.setPointerCapture(e.pointerId);
         this.refresh();
       } else {
-        this.selectedId = null;
+        this._setSingleSelection(null);
         this.refresh();
       }
     });
@@ -642,6 +684,9 @@ export class SpawnMapEditor {
           falloff: src.falloff,
           falloffPower: src.falloffPower,
           maxActive: src.maxActive,
+          spawnBatchMin: src.spawnBatchMin,
+          spawnBatchMax: src.spawnBatchMax,
+          burstDelaySec: src.burstDelaySec,
           leashMult: src.leashMult,
           respawnSec: src.respawnSec,
           stats: { ...(src.stats || {}) },
@@ -650,7 +695,7 @@ export class SpawnMapEditor {
         obs
       );
       this._pushUndo(snap);
-      this.selectedId = added.id;
+      this._setSingleSelection(added.id);
       this.brushType = added.enemyType;
       const def = SPAWN_ENEMY_TYPES[added.enemyType];
       this.onMutate?.();
@@ -664,7 +709,7 @@ export class SpawnMapEditor {
       const frame = this._getFrame();
       const hit = this._hitTestCluster(x, y, frame);
       if (hit) {
-        this.selectedId = hit.cluster.id;
+        this._setSingleSelection(hit.cluster.id);
         this.deleteSelected();
       }
     });
@@ -725,7 +770,7 @@ export class SpawnMapEditor {
       this._pushUndo(snap);
       this.visibleTypes.add(typeId);
       this.brushType = typeId;
-      this.selectedId = added.id;
+      this._setSingleSelection(added.id);
       const def = SPAWN_ENEMY_TYPES[typeId];
       if (def?.category) this.activeCategory = def.category;
       this.onMutate?.();
@@ -914,6 +959,16 @@ export class SpawnMapEditor {
           ctx.fill();
         }
       }
+      if (this.visibleTypes.has('electricEel')) {
+        for (const e of monsters.electricEels || []) {
+          if (!e.alive) continue;
+          const pt = this._projectPosOrDir(frame.kind === 'board' ? e.position : e.up, frame.kind !== 'board', frame);
+          ctx.fillStyle = '#22d3ee';
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, 2.8, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
     }
 
     // 5. Cluster outlines, center handles, and selected cluster slot homes
@@ -922,7 +977,7 @@ export class SpawnMapEditor {
       const typeDef = SPAWN_ENEMY_TYPES[c.enemyType] || SPAWN_ENEMY_TYPES.pirate;
       const p = this._getClusterCanvasPos(c, frame);
       const r = this._getClusterCanvasRadius(c, frame);
-      const isSel = c.id === this.selectedId;
+      const isSel = this.selectedIds.has(c.id);
 
       ctx.save();
       ctx.beginPath();
@@ -1074,7 +1129,7 @@ export class SpawnMapEditor {
 
     const hint = document.createElement('div');
     hint.className = 'sm-palette-hint';
-    hint.textContent = 'Drag any item onto the map to place';
+    hint.textContent = 'Drag onto map · Double-click to select all';
     this.paletteEl.appendChild(hint);
 
     const grid = document.createElement('div');
@@ -1086,7 +1141,7 @@ export class SpawnMapEditor {
       card.draggable = true;
       card.dataset.spawnType = def.id;
       card.style.setProperty('--sm-color', def.color);
-      card.title = `Drag ${def.label} onto the map to place a new cluster`;
+      card.title = `Drag ${def.label} onto map to place · Double-click to select all on map`;
       card.innerHTML = `
         <span class="sm-drag-grip">⠿</span>
         <span class="sm-item-icon">${def.icon}</span>
@@ -1107,6 +1162,10 @@ export class SpawnMapEditor {
         card.classList.remove('dragging');
         this.canvas.classList.remove('sm-drop-active');
         this.draw();
+      });
+      card.addEventListener('dblclick', (e) => {
+        e.preventDefault();
+        this._selectAllOfType(def.id);
       });
 
       grid.appendChild(card);
@@ -1133,13 +1192,18 @@ export class SpawnMapEditor {
       return;
     }
 
+    const selectedList = this._getSelectedClusters();
+    const isMulti = selectedList.length > 1;
     const typeDef = SPAWN_ENEMY_TYPES[c.enemyType] || SPAWN_ENEMY_TYPES.pirate;
     const isObs = Boolean(typeDef.isObstacle);
 
     const diffInfo = this.getDifficultyInfo();
     const diffMult = diffInfo.enabled ? diffInfo.mult : 1.0;
     const m = getClusterMetrics(c, true, diffMult);
-    const active = this.spawnField.getActiveCountForCluster(c.id);
+    const active = selectedList.reduce(
+      (sum, item) => sum + this.spawnField.getActiveCountForCluster(item.id),
+      0
+    );
 
     // Header: label + enabled + delete
     const head = document.createElement('div');
@@ -1147,7 +1211,8 @@ export class SpawnMapEditor {
     const nameInput = document.createElement('input');
     nameInput.type = 'text';
     nameInput.className = 'sm-name-input';
-    nameInput.value = c.label;
+    nameInput.value = isMulti ? `${selectedList.length} × ${typeDef.icon} ${typeDef.label}` : c.label;
+    nameInput.disabled = isMulti;
     nameInput.addEventListener('change', () => {
       const snap = this._captureSnapshot();
       c.label = nameInput.value.trim() || 'Cluster';
@@ -1158,11 +1223,11 @@ export class SpawnMapEditor {
 
     const chk = document.createElement('input');
     chk.type = 'checkbox';
-    chk.checked = c.enabled;
-    chk.title = 'Enable / Disable Cluster';
+    chk.checked = selectedList.every((item) => item.enabled);
+    chk.title = isMulti ? 'Enable / Disable all selected clusters' : 'Enable / Disable Cluster';
     chk.addEventListener('change', () => {
       const snap = this._captureSnapshot();
-      c.enabled = chk.checked;
+      for (const item of selectedList) item.enabled = chk.checked;
       this._pushUndo(snap);
       this.spawnField.saveToStorage();
       this.onMutate?.();
@@ -1173,7 +1238,7 @@ export class SpawnMapEditor {
     delBtn.type = 'button';
     delBtn.className = 'sm-del-btn';
     delBtn.textContent = '🗑';
-    delBtn.title = 'Delete cluster';
+    delBtn.title = isMulti ? `Delete all ${selectedList.length} selected clusters` : 'Delete cluster';
     delBtn.addEventListener('click', () => this.deleteSelected());
 
     head.append(chk, nameInput, delBtn);
@@ -1218,13 +1283,13 @@ export class SpawnMapEditor {
       });
       input.addEventListener('input', () => {
         const v = parseFloat(input.value);
-        if (isStat) c.stats[field] = v;
-        else c[field] = v;
-        valEl.textContent = format(v);
-        if (rebuildSlots) {
-          const obs = this.getCrazyDelivery()?.getSpawnObstacles?.() || null;
-          this.spawnField.rebuildClusterSlots(c, obs);
+        const obs = rebuildSlots ? (this.getCrazyDelivery()?.getSpawnObstacles?.() || null) : null;
+        for (const item of selectedList) {
+          if (isStat) item.stats[field] = v;
+          else item[field] = v;
+          if (rebuildSlots) this.spawnField.rebuildClusterSlots(item, obs);
         }
+        valEl.textContent = format(v);
         this.draw();
         this._updateInspectorReadoutsOnly(c);
       });
@@ -1265,9 +1330,11 @@ export class SpawnMapEditor {
     }
     fallSel.addEventListener('change', () => {
       const snap = this._captureSnapshot();
-      c.falloff = fallSel.value;
       const obs = this.getCrazyDelivery()?.getSpawnObstacles?.() || null;
-      this.spawnField.rebuildClusterSlots(c, obs);
+      for (const item of selectedList) {
+        item.falloff = fallSel.value;
+        this.spawnField.rebuildClusterSlots(item, obs);
+      }
       this.spawnField.saveToStorage();
       this._pushUndo(snap);
       this.onMutate?.();
@@ -1280,6 +1347,9 @@ export class SpawnMapEditor {
     addSlider({ label: isObs ? 'Max Count' : 'Max Active', field: 'maxActive', min: 1, max: 16, step: 1, value: c.maxActive, format: (v) => `${Math.round(v)}`, rebuildSlots: true });
 
     if (!isObs) {
+      addSlider({ label: 'Min / Spawn', field: 'spawnBatchMin', min: 1, max: 12, step: 1, value: c.spawnBatchMin ?? 1, format: (v) => `${Math.round(v)}` });
+      addSlider({ label: 'Max / Spawn', field: 'spawnBatchMax', min: 1, max: 12, step: 1, value: c.spawnBatchMax ?? 2, format: (v) => `${Math.round(v)}` });
+      addSlider({ label: 'Spawn Gap', field: 'burstDelaySec', min: 0.5, max: 15.0, step: 0.5, value: c.burstDelaySec ?? 3.5, format: (v) => `${v.toFixed(1)}s` });
       addSlider({ label: 'Leash', field: 'leashMult', min: 1.0, max: 3.0, step: 0.05, value: c.leashMult, format: (v) => `${v.toFixed(2)}×` });
       addSlider({ label: 'Respawn', field: 'respawnSec', min: 4, max: 60, step: 1, value: c.respawnSec, format: (v) => `${Math.round(v)}s` });
 
@@ -1319,7 +1389,12 @@ export class SpawnMapEditor {
       }
       modeSel.addEventListener('change', () => {
         const snap = this._captureSnapshot();
-        sc.rotateMode = modeSel.value;
+        for (const item of selectedList) {
+          if (!item.spikeConfig) {
+            item.spikeConfig = { rotateMode: 'switch', spikeScale: 1.0, rotateSpeed: 1.0, intervalSec: 3.5, intervalAngleDeg: 90 };
+          }
+          item.spikeConfig.rotateMode = modeSel.value;
+        }
         this.spawnField.saveToStorage();
         this._pushUndo(snap);
         this.onMutate?.();
@@ -1347,7 +1422,12 @@ export class SpawnMapEditor {
         });
         input.addEventListener('input', () => {
           const v = parseFloat(input.value);
-          sc[field] = v;
+          for (const item of selectedList) {
+            if (!item.spikeConfig) {
+              item.spikeConfig = { rotateMode: 'switch', spikeScale: 1.0, rotateSpeed: 1.0, intervalSec: 3.5, intervalAngleDeg: 90 };
+            }
+            item.spikeConfig[field] = v;
+          }
           valEl.textContent = format(v);
         });
         input.addEventListener('change', () => {

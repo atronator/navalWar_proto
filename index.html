@@ -157,10 +157,10 @@
         <div class="dbg-tabs">
           <button class="dbg-tab active" data-tab="general">WORLD</button>
           <button class="dbg-tab" data-tab="ship">SHIP</button>
-          <button class="dbg-tab" data-tab="enemies">ENEMIES</button>
           <button class="dbg-tab" data-tab="obstacles">OBSTACLES</button>
+          <button class="dbg-tab" data-tab="monsters">MONSTERS</button>
+          <button class="dbg-tab" data-tab="ships">ENEMY SHIPS</button>
           <button class="dbg-tab" data-tab="items">ITEMS</button>
-          <button class="dbg-tab" data-tab="ironclad">IRONCLAD</button>
           <button class="dbg-tab" data-tab="curves">CURVES</button>
           <button class="dbg-tab" data-tab="spawnmap">SPAWN MAP</button>
         </div>
@@ -246,7 +246,7 @@
           </label>
           <label class="dbg-check">
             <input type="checkbox" id="dbg-godMode" />
-            <span>Invincible Flagship</span>
+            <span>Dev Mode (∞ Energy, Boost &amp; Time)</span>
           </label>
           <label class="dbg-check" data-modes="bomber">
             <input type="checkbox" id="dbg-debugBlastGrid" />
@@ -400,49 +400,10 @@
           </label>
         </div>
 
-        <div class="debug-body hidden" id="dbg-tab-enemies">
-          <div class="dbg-subtabs" id="dbg-enemy-subtabs">
-            <button type="button" class="dbg-subtab active" data-enemy-tab="pirate">⛵ Pirate</button>
-            <button type="button" class="dbg-subtab" data-enemy-tab="smallBomb">💣 S-Bomb</button>
-            <button type="button" class="dbg-subtab" data-enemy-tab="largeBomb">💥 L-Bomb</button>
-            <button type="button" class="dbg-subtab" data-enemy-tab="school">🐟 School</button>
-            <button type="button" class="dbg-subtab" data-enemy-tab="octopus">🐙 Octo</button>
-          </div>
+        <div class="debug-body hidden" id="dbg-tab-monsters">
+          <div class="dbg-subtabs" id="dbg-subtabs-monsters"></div>
 
-          <div class="dbg-enemy-pane" id="dbg-enemy-pane-pirate">
-            <label class="dbg-row">
-              <span>Enemy Ships</span>
-              <input type="range" id="dbg-enemyCount" min="0" max="20" step="1" value="7" />
-              <span class="dbg-val" id="val-enemyCount">7</span>
-            </label>
-            <label class="dbg-row">
-              <span>Enemy HP</span>
-              <input type="range" id="dbg-enemyBaseHp" min="15" max="250" step="5" value="75" />
-              <span class="dbg-val" id="val-enemyBaseHp">75</span>
-            </label>
-            <label class="dbg-row">
-              <span>HP / Wave</span>
-              <input type="range" id="dbg-enemyHpPerWave" min="0" max="60" step="5" value="15" />
-              <span class="dbg-val" id="val-enemyHpPerWave">15</span>
-            </label>
-            <label class="dbg-row">
-              <span>Enemy Speed</span>
-              <input type="range" id="dbg-enemySpeed" min="1" max="20" step="0.2" value="7.2" />
-              <span class="dbg-val" id="val-enemySpeed">7.2</span>
-            </label>
-            <label class="dbg-row">
-              <span>Enemy Cannon</span>
-              <input type="range" id="dbg-enemyBallSpeed" min="8" max="45" step="0.5" value="21.0" />
-              <span class="dbg-val" id="val-enemyBallSpeed">21.0</span>
-            </label>
-            <label class="dbg-row">
-              <span>Enemy Reload</span>
-              <input type="range" id="dbg-enemyReloadTime" min="0.4" max="6.0" step="0.1" value="2.6" />
-              <span class="dbg-val" id="val-enemyReloadTime">2.6</span>
-            </label>
-          </div>
-
-          <div class="dbg-enemy-pane hidden" id="dbg-enemy-pane-smallBomb">
+          <div class="dbg-enemy-pane" data-spawn-pane="smallBombFish">
             <label class="dbg-row">
               <span>Small HP</span>
               <input type="range" id="dbg-smallBombHp" min="4" max="80" step="2" value="14" />
@@ -465,7 +426,7 @@
             </label>
           </div>
 
-          <div class="dbg-enemy-pane hidden" id="dbg-enemy-pane-largeBomb">
+          <div class="dbg-enemy-pane hidden" data-spawn-pane="largeBombFish">
             <label class="dbg-row">
               <span>Large HP</span>
               <input type="range" id="dbg-largeBombHp" min="15" max="160" step="5" value="52" />
@@ -488,20 +449,7 @@
             </label>
           </div>
 
-          <div class="dbg-enemy-pane hidden" id="dbg-enemy-pane-school">
-            <label class="dbg-row">
-              <span>Dart Speed</span>
-              <input type="range" id="dbg-fishSchoolSpeed" min="6" max="30" step="0.5" value="16.5" />
-              <span class="dbg-val" id="val-fishSchoolSpeed">16.5</span>
-            </label>
-            <label class="dbg-row">
-              <span>Ram Dmg</span>
-              <input type="range" id="dbg-fishSchoolDamage" min="4" max="50" step="1" value="18" />
-              <span class="dbg-val" id="val-fishSchoolDamage">18</span>
-            </label>
-          </div>
-
-          <div class="dbg-enemy-pane hidden" id="dbg-enemy-pane-octopus">
+          <div class="dbg-enemy-pane hidden" data-spawn-pane="octopus">
             <label class="dbg-row">
               <span>Octo HP</span>
               <input type="range" id="dbg-octopusHp" min="30" max="300" step="5" value="95" />
@@ -523,17 +471,68 @@
               <span class="dbg-val" id="val-octopusDamage">28</span>
             </label>
           </div>
-          <label class="dbg-row" data-modes="uber">
-            <span>Wave Timing (s)</span>
-            <input type="range" id="dbg-uberWaveInterval" min="15" max="120" step="5" value="45" />
-            <span class="dbg-val" id="val-uberWaveInterval">45</span>
-          </label>
-          <div class="dbg-section-title">ENEMY TYPES</div>
-          <div class="dbg-enemy-grid">
-            <label class="dbg-check compact">
-              <input type="checkbox" id="dbg-enableEnemyShips" checked />
-              <span>Pirate Ships</span>
+
+          <div class="dbg-enemy-pane hidden" data-spawn-pane="fishSchool">
+            <label class="dbg-row">
+              <span>Dart Speed</span>
+              <input type="range" id="dbg-fishSchoolSpeed" min="6" max="30" step="0.5" value="16.5" />
+              <span class="dbg-val" id="val-fishSchoolSpeed">16.5</span>
             </label>
+            <label class="dbg-row">
+              <span>Ram Dmg</span>
+              <input type="range" id="dbg-fishSchoolDamage" min="4" max="50" step="1" value="18" />
+              <span class="dbg-val" id="val-fishSchoolDamage">18</span>
+            </label>
+          </div>
+
+          <div class="dbg-enemy-pane hidden" data-spawn-pane="electricEel">
+            <label class="dbg-row">
+              <span>Eel HP</span>
+              <input type="range" id="dbg-electricEelHp" min="20" max="220" step="4" value="68" />
+              <span class="dbg-val" id="val-electricEelHp">68</span>
+            </label>
+            <label class="dbg-row">
+              <span>Jump Speed</span>
+              <input type="range" id="dbg-electricEelSpeed" min="0.4" max="2.5" step="0.1" value="1.0" />
+              <span class="dbg-val" id="val-electricEelSpeed">1.0</span>
+            </label>
+            <label class="dbg-row">
+              <span>Jump Delay (s)</span>
+              <input type="range" id="dbg-electricEelTelegraph" min="0.3" max="4.0" step="0.1" value="1.4" />
+              <span class="dbg-val" id="val-electricEelTelegraph">1.4</span>
+            </label>
+            <label class="dbg-row">
+              <span>Shock Dmg</span>
+              <input type="range" id="dbg-electricEelDamage" min="6" max="70" step="2" value="24" />
+              <span class="dbg-val" id="val-electricEelDamage">24</span>
+            </label>
+            <label class="dbg-row">
+              <span>Shock Rad</span>
+              <input type="range" id="dbg-electricEelShockRadius" min="3.5" max="15" step="0.5" value="7.2" />
+              <span class="dbg-val" id="val-electricEelShockRadius">7.2</span>
+            </label>
+            <label class="dbg-row">
+              <span>Jump Range</span>
+              <input type="range" id="dbg-electricEelJumpRange" min="10" max="55" step="1" value="28" />
+              <span class="dbg-val" id="val-electricEelJumpRange">28</span>
+            </label>
+            <label class="dbg-row">
+              <span>Jump Height</span>
+              <input type="range" id="dbg-electricEelJumpHeight" min="5" max="28" step="0.5" value="13.0" />
+              <span class="dbg-val" id="val-electricEelJumpHeight">13.0</span>
+            </label>
+            <label class="dbg-row">
+              <span>Rest (s)</span>
+              <input type="range" id="dbg-electricEelRestSec" min="0.5" max="8.0" step="0.1" value="2.2" />
+              <span class="dbg-val" id="val-electricEelRestSec">2.2</span>
+            </label>
+          </div>
+
+          <div class="dbg-section-title" data-modes="crazy">SPAWN MAP CLUSTERS</div>
+          <div class="dbg-map-sync-list" id="dbg-sync-monsters" data-modes="crazy"></div>
+
+          <div class="dbg-section-title">MONSTER TYPES</div>
+          <div class="dbg-enemy-grid">
             <label class="dbg-check compact">
               <input type="checkbox" id="dbg-enableSmallBombFish" checked />
               <span>Small Bomb</span>
@@ -550,35 +549,21 @@
               <input type="checkbox" id="dbg-enableOctopus" checked />
               <span>Octopus</span>
             </label>
+            <label class="dbg-check compact">
+              <input type="checkbox" id="dbg-enableElectricEel" checked />
+              <span>Electric Eel</span>
+            </label>
           </div>
         </div>
 
         <div class="debug-body hidden" id="dbg-tab-obstacles">
-          <div class="dbg-section-title" data-modes="crazy">CRAZY DELIVERY OBSTACLES</div>
+          <div class="dbg-section-title" data-modes="crazy">SPAWN MAP OBSTACLES</div>
+          <div class="dbg-subtabs" id="dbg-subtabs-obstacles" data-modes="crazy"></div>
+          <div class="dbg-map-sync-list" id="dbg-sync-obstacles" data-modes="crazy"></div>
           <label class="dbg-row" data-modes="crazy">
-            <span>Spike Clusters</span>
-            <input type="range" id="dbg-crazySpikeClusters" min="0" max="8" step="1" value="3" />
-            <span class="dbg-val" id="val-crazySpikeClusters">3</span>
-          </label>
-          <label class="dbg-row" data-modes="crazy">
-            <span>Cluster Area</span>
-            <input type="range" id="dbg-crazySpikeClusterRadius" min="12" max="50" step="2" value="24" />
-            <span class="dbg-val" id="val-crazySpikeClusterRadius">24</span>
-          </label>
-          <label class="dbg-row" data-modes="crazy">
-            <span>Walls / Cluster</span>
-            <input type="range" id="dbg-crazySpikeWallCount" min="0" max="12" step="1" value="4" />
-            <span class="dbg-val" id="val-crazySpikeWallCount">4</span>
-          </label>
-          <label class="dbg-row" data-modes="crazy">
-            <span>Spike Scale</span>
+            <span>Default Scale</span>
             <input type="range" id="dbg-crazySpikeWallScale" min="0.4" max="2.2" step="0.1" value="1.0" />
             <span class="dbg-val" id="val-crazySpikeWallScale">1.0</span>
-          </label>
-          <label class="dbg-row" data-modes="crazy">
-            <span>Buttons / Cluster</span>
-            <input type="range" id="dbg-crazySwitchCount" min="0" max="8" step="1" value="2" />
-            <span class="dbg-val" id="val-crazySwitchCount">2</span>
           </label>
           <div class="dbg-section-title" data-modes="bomber">BOMBER SEA OBSTACLES</div>
           <label class="dbg-row" data-modes="bomber">
@@ -676,61 +661,113 @@
           </div>
         </div>
 
-        <div class="debug-body hidden" id="dbg-tab-ironclad">
-          <div class="dbg-section-title">🛡 IRONCLAD GALLEON</div>
-          <label class="dbg-row">
-            <span>Ship Speed</span>
-            <input type="range" id="dbg-ironcladSpeed" min="1.0" max="12.0" step="0.2" value="3.8" />
-            <span class="dbg-val" id="val-ironcladSpeed">3.8</span>
-          </label>
-          <label class="dbg-row">
-            <span>Reload Time</span>
-            <input type="range" id="dbg-ironcladReloadTime" min="0.8" max="8.0" step="0.1" value="2.6" />
-            <span class="dbg-val" id="val-ironcladReloadTime">2.6</span>
-          </label>
-          <label class="dbg-row">
-            <span>Energy (HP)</span>
-            <input type="range" id="dbg-ironcladHp" min="40" max="600" step="5" value="165" />
-            <span class="dbg-val" id="val-ironcladHp">165</span>
-          </label>
-          <label class="dbg-row">
-            <span>Cannon Speed</span>
-            <input type="range" id="dbg-ironcladBallSpeed" min="8.0" max="45.0" step="0.5" value="21.0" />
-            <span class="dbg-val" id="val-ironcladBallSpeed">21.0</span>
-          </label>
-          <label class="dbg-row">
-            <span>Cannons Min</span>
-            <input type="range" id="dbg-ironcladCannonMin" min="1" max="10" step="1" value="4" />
-            <span class="dbg-val" id="val-ironcladCannonMin">4</span>
-          </label>
-          <label class="dbg-row">
-            <span>Cannons Max</span>
-            <input type="range" id="dbg-ironcladCannonMax" min="1" max="10" step="1" value="6" />
-            <span class="dbg-val" id="val-ironcladCannonMax">6</span>
-          </label>
-          <div class="dbg-section-title">FIRING PATTERN</div>
-          <label class="dbg-row dbg-select-row">
-            <span>Shot Pattern</span>
-            <select id="dbg-ironcladShotPattern" class="dbg-select">
-              <option value="linear">Linear (o o o o)</option>
-              <option value="staggered">Staggered (o  o /  o  o)</option>
-              <option value="wedge">V-Wedge (  o o / o   o)</option>
-              <option value="diagonal">Diagonal Sweep</option>
-              <option value="ripple">Ripple Volley</option>
-              <option value="random">Random / Volley</option>
-            </select>
-          </label>
-          <label class="dbg-row">
-            <span>Pattern Depth</span>
-            <input type="range" id="dbg-ironcladPatternSpread" min="0.05" max="0.50" step="0.02" value="0.26" />
-            <span class="dbg-val" id="val-ironcladPatternSpread">0.26</span>
-          </label>
-          <label class="dbg-row">
-            <span>Fan Gap</span>
-            <input type="range" id="dbg-ironcladFanSpread" min="0.04" max="0.35" step="0.01" value="0.16" />
-            <span class="dbg-val" id="val-ironcladFanSpread">0.16</span>
-          </label>
-          <button id="btn-spawn-ironclad" class="dbg-btn" type="button" style="margin-top:6px;width:100%;">Spawn Ironclad Now</button>
+        <div class="debug-body hidden" id="dbg-tab-ships">
+          <div class="dbg-subtabs" id="dbg-subtabs-ships"></div>
+
+          <div class="dbg-enemy-pane" data-spawn-pane="pirate">
+            <label class="dbg-row">
+              <span>Enemy Ships</span>
+              <input type="range" id="dbg-enemyCount" min="0" max="20" step="1" value="7" />
+              <span class="dbg-val" id="val-enemyCount">7</span>
+            </label>
+            <label class="dbg-row">
+              <span>Enemy HP</span>
+              <input type="range" id="dbg-enemyBaseHp" min="15" max="250" step="5" value="75" />
+              <span class="dbg-val" id="val-enemyBaseHp">75</span>
+            </label>
+            <label class="dbg-row">
+              <span>HP / Wave</span>
+              <input type="range" id="dbg-enemyHpPerWave" min="0" max="60" step="5" value="15" />
+              <span class="dbg-val" id="val-enemyHpPerWave">15</span>
+            </label>
+            <label class="dbg-row">
+              <span>Enemy Speed</span>
+              <input type="range" id="dbg-enemySpeed" min="1" max="20" step="0.2" value="7.2" />
+              <span class="dbg-val" id="val-enemySpeed">7.2</span>
+            </label>
+            <label class="dbg-row">
+              <span>Enemy Cannon</span>
+              <input type="range" id="dbg-enemyBallSpeed" min="8" max="45" step="0.5" value="21.0" />
+              <span class="dbg-val" id="val-enemyBallSpeed">21.0</span>
+            </label>
+            <label class="dbg-row">
+              <span>Enemy Reload</span>
+              <input type="range" id="dbg-enemyReloadTime" min="0.4" max="6.0" step="0.1" value="2.6" />
+              <span class="dbg-val" id="val-enemyReloadTime">2.6</span>
+            </label>
+            <label class="dbg-row" data-modes="uber">
+              <span>Wave Timing (s)</span>
+              <input type="range" id="dbg-uberWaveInterval" min="15" max="120" step="5" value="45" />
+              <span class="dbg-val" id="val-uberWaveInterval">45</span>
+            </label>
+          </div>
+
+          <div class="dbg-enemy-pane hidden" data-spawn-pane="ironclad">
+            <label class="dbg-row">
+              <span>Ship Speed</span>
+              <input type="range" id="dbg-ironcladSpeed" min="1.0" max="12.0" step="0.2" value="3.8" />
+              <span class="dbg-val" id="val-ironcladSpeed">3.8</span>
+            </label>
+            <label class="dbg-row">
+              <span>Reload Time</span>
+              <input type="range" id="dbg-ironcladReloadTime" min="0.8" max="8.0" step="0.1" value="2.6" />
+              <span class="dbg-val" id="val-ironcladReloadTime">2.6</span>
+            </label>
+            <label class="dbg-row">
+              <span>Energy (HP)</span>
+              <input type="range" id="dbg-ironcladHp" min="40" max="600" step="5" value="165" />
+              <span class="dbg-val" id="val-ironcladHp">165</span>
+            </label>
+            <label class="dbg-row">
+              <span>Cannon Speed</span>
+              <input type="range" id="dbg-ironcladBallSpeed" min="8.0" max="45.0" step="0.5" value="21.0" />
+              <span class="dbg-val" id="val-ironcladBallSpeed">21.0</span>
+            </label>
+            <label class="dbg-row">
+              <span>Cannons Min</span>
+              <input type="range" id="dbg-ironcladCannonMin" min="1" max="10" step="1" value="4" />
+              <span class="dbg-val" id="val-ironcladCannonMin">4</span>
+            </label>
+            <label class="dbg-row">
+              <span>Cannons Max</span>
+              <input type="range" id="dbg-ironcladCannonMax" min="1" max="10" step="1" value="6" />
+              <span class="dbg-val" id="val-ironcladCannonMax">6</span>
+            </label>
+            <div class="dbg-section-title">FIRING PATTERN</div>
+            <label class="dbg-row dbg-select-row">
+              <span>Shot Pattern</span>
+              <select id="dbg-ironcladShotPattern" class="dbg-select">
+                <option value="linear">Linear (o o o o)</option>
+                <option value="staggered">Staggered (o  o /  o  o)</option>
+                <option value="wedge">V-Wedge (  o o / o   o)</option>
+                <option value="diagonal">Diagonal Sweep</option>
+                <option value="ripple">Ripple Volley</option>
+                <option value="random">Random / Volley</option>
+              </select>
+            </label>
+            <label class="dbg-row">
+              <span>Pattern Depth</span>
+              <input type="range" id="dbg-ironcladPatternSpread" min="0.05" max="0.50" step="0.02" value="0.26" />
+              <span class="dbg-val" id="val-ironcladPatternSpread">0.26</span>
+            </label>
+            <label class="dbg-row">
+              <span>Fan Gap</span>
+              <input type="range" id="dbg-ironcladFanSpread" min="0.04" max="0.35" step="0.01" value="0.16" />
+              <span class="dbg-val" id="val-ironcladFanSpread">0.16</span>
+            </label>
+            <button id="btn-spawn-ironclad" class="dbg-btn" type="button" style="margin-top:6px;width:100%;">Spawn Ironclad Now</button>
+          </div>
+
+          <div class="dbg-section-title" data-modes="crazy">SPAWN MAP CLUSTERS</div>
+          <div class="dbg-map-sync-list" id="dbg-sync-ships" data-modes="crazy"></div>
+
+          <div class="dbg-section-title">SHIP TYPES</div>
+          <div class="dbg-enemy-grid">
+            <label class="dbg-check compact">
+              <input type="checkbox" id="dbg-enableEnemyShips" checked />
+              <span>Enemy Ships</span>
+            </label>
+          </div>
         </div>
 
         <div class="dbg-actions">

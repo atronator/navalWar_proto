@@ -14,7 +14,12 @@ import {
   setActiveIslandMode,
 } from './config.js';
 import { DifficultyCurveEditor } from './curveEditor.js';
-import { SpawnFieldManager, evalFalloffWeight } from './spawnField.js';
+import {
+  SPAWN_CATEGORIES,
+  SPAWN_ENEMY_TYPE_LIST,
+  SpawnFieldManager,
+  evalFalloffWeight,
+} from './spawnField.js';
 import { SpawnMapEditor } from './spawnMapEditor.js';
 import {
   getBoardHalfSize,
@@ -1091,6 +1096,18 @@ const crazySpawnCallbacks = {
 
     if (cluster.enemyType === 'octopus') {
       return monsters.spawnOctopus(spawnPt, {
+        hpMult,
+        speedMult,
+        damageMult,
+        homePos: slot.homePos,
+        clusterRadius: effRadius,
+        leashRadius,
+        aggroRange,
+      });
+    }
+
+    if (cluster.enemyType === 'electricEel') {
+      return monsters.spawnElectricEel(spawnPt, {
         hpMult,
         speedMult,
         damageMult,
@@ -2614,6 +2631,14 @@ const debugSliderKeys = [
   'largeBombBlastRadius',
   'fishSchoolSpeed',
   'fishSchoolDamage',
+  'electricEelHp',
+  'electricEelSpeed',
+  'electricEelDamage',
+  'electricEelShockRadius',
+  'electricEelTelegraph',
+  'electricEelJumpRange',
+  'electricEelJumpHeight',
+  'electricEelRestSec',
   'turnRate',
   'splashMinAngle',
   'splashDuration',
@@ -2733,6 +2758,9 @@ if (curvesTabContainer) {
       } else if (enemyId === 'octopus') {
         monsters.spawnOctopus(findSafeSpawnDir(near, 26, 48));
         hud.showToast('🐙 OCTOPUS SPAWNED!', '#c084fc');
+      } else if (enemyId === 'electricEel') {
+        monsters.spawnElectricEel(findSafeSpawnDir(near, 24, 46));
+        hud.showToast('⚡ ELECTRIC EEL SPAWNED!', '#22d3ee');
       }
     },
   });
@@ -2752,6 +2780,7 @@ function applyCurvesUiScale(next) {
     curvesScaleReadout.textContent = `${Math.round(curvesUiScale * 100)}%`;
   }
   curveEditor?.refresh();
+  syncDebugSpawnMapLists();
 }
 
 document.getElementById('btn-curves-scale-down')?.addEventListener('click', () => {
@@ -2818,6 +2847,9 @@ function respawnCrazySpawnFieldNow() {
     for (const o of monsters.octopuses) {
       if (o.alive && o.spawnCluster) o.alive = false;
     }
+    for (const e of monsters.electricEels || []) {
+      if (e.alive && e.spawnCluster) e.alive = false;
+    }
     spawnField.clearAllEntities();
     crazyDelivery.syncFieldObstacles();
     spawnField.rebuildAllSlots(crazyDelivery.getSpawnObstacles());
@@ -2867,6 +2899,7 @@ if (spawnMapContainer) {
       if (mode === 'crazy' && crazyDelivery.active) {
         crazyDelivery.syncFieldObstacles();
       }
+      syncDebugSpawnMapLists();
       if (crazyDelivery.dispatchOpen) {
         drawCrazySeaChart(previewedCrazyMission);
         renderCrazyMissionSelection();
@@ -2951,12 +2984,75 @@ document.querySelectorAll('.dbg-tab').forEach((tabBtn) => {
     });
     document.getElementById('dbg-tab-general')?.classList.toggle('hidden', target !== 'general');
     document.getElementById('dbg-tab-ship')?.classList.toggle('hidden', target !== 'ship');
-    document.getElementById('dbg-tab-enemies')?.classList.toggle('hidden', target !== 'enemies');
     document.getElementById('dbg-tab-obstacles')?.classList.toggle('hidden', target !== 'obstacles');
+    document.getElementById('dbg-tab-monsters')?.classList.toggle('hidden', target !== 'monsters');
+    document.getElementById('dbg-tab-ships')?.classList.toggle('hidden', target !== 'ships');
     document.getElementById('dbg-tab-items')?.classList.toggle('hidden', target !== 'items');
-    document.getElementById('dbg-tab-ironclad')?.classList.toggle('hidden', target !== 'ironclad');
   });
 });
+
+// Single-source-of-truth Debug UI subtabs & live Spawn Map counts synced with SPAWN_CATEGORIES / SPAWN_ENEMY_TYPE_LIST
+function buildDebugCategorySubtabs() {
+  for (const cat of SPAWN_CATEGORIES) {
+    const bar = document.getElementById(`dbg-subtabs-${cat.id}`);
+    const tabPane = document.getElementById(`dbg-tab-${cat.id}`);
+    if (!bar || !tabPane) continue;
+    bar.innerHTML = '';
+    const items = SPAWN_ENEMY_TYPE_LIST.filter((t) => t.category === cat.id);
+    items.forEach((def, idx) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'dbg-subtab' + (idx === 0 ? ' active' : '');
+      btn.dataset.spawnSubtab = def.id;
+      btn.textContent = `${def.icon} ${def.short}`;
+      btn.addEventListener('click', () => {
+        bar.querySelectorAll('.dbg-subtab').forEach((b) => b.classList.toggle('active', b === btn));
+        tabPane.querySelectorAll('[data-spawn-pane]').forEach((pane) => {
+          pane.classList.toggle('hidden', pane.dataset.spawnPane !== def.id);
+        });
+      });
+      bar.appendChild(btn);
+    });
+    if (items.length > 0) {
+      const firstId = items[0].id;
+      tabPane.querySelectorAll('[data-spawn-pane]').forEach((pane) => {
+        pane.classList.toggle('hidden', pane.dataset.spawnPane !== firstId);
+      });
+    }
+  }
+}
+
+function syncDebugSpawnMapLists() {
+  for (const cat of SPAWN_CATEGORIES) {
+    const listEl = document.getElementById(`dbg-sync-${cat.id}`);
+    if (!listEl) continue;
+    listEl.innerHTML = '';
+    const items = SPAWN_ENEMY_TYPE_LIST.filter((t) => t.category === cat.id);
+    for (const def of items) {
+      const count = spawnField.clusters.filter((c) => c.enemyType === def.id).length;
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'dbg-sync-row';
+      row.style.setProperty('--sm-color', def.color);
+      row.title = `Open Spawn Map & select all ${def.label} clusters`;
+      row.innerHTML = `
+        <span>${def.icon} ${def.label}</span>
+        <span class="dbg-sync-badge">${count} on map</span>
+      `;
+      row.addEventListener('click', () => {
+        if (spawnMapFloatPanel) spawnMapFloatPanel.classList.remove('hidden');
+        if (spawnMapEditor) {
+          spawnMapEditor.activeCategory = cat.id;
+          spawnMapEditor._selectAllOfType(def.id);
+        }
+      });
+      listEl.appendChild(row);
+    }
+  }
+}
+
+buildDebugCategorySubtabs();
+syncDebugSpawnMapLists();
 
 function applyWorldScaleLive() {
   const prevB = player ? player.lastBoardHalf : getBoardHalfSize();
@@ -3030,6 +3126,7 @@ const enemyToggleKeys = [
   'enableLargeBombFish',
   'enableFishSchools',
   'enableOctopus',
+  'enableElectricEel',
 ];
 
 const itemToggleMap = {
@@ -3085,6 +3182,7 @@ function syncDebugInputs() {
   const uberCashEl = document.getElementById('dbg-uberCash');
   if (uberCashEl) uberCashEl.value = String(deliveryManager.cash || 0);
   curveEditor?.refresh();
+  syncDebugSpawnMapLists();
 }
 
 for (const key of debugSliderKeys) {
@@ -3229,24 +3327,20 @@ document.getElementById('btn-dbg-reset-cash')?.addEventListener('click', () => {
   if (dbgUberCashEl) dbgUberCashEl.value = '0';
 });
 
-document.querySelectorAll('#dbg-enemy-subtabs .dbg-subtab').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    const target = btn.dataset.enemyTab;
-    document.querySelectorAll('#dbg-enemy-subtabs .dbg-subtab').forEach((b) => {
-      b.classList.toggle('active', b === btn);
-    });
-    document.querySelectorAll('#dbg-tab-enemies .dbg-enemy-pane').forEach((pane) => {
-      pane.classList.toggle('hidden', pane.id !== `dbg-enemy-pane-${target}`);
-    });
-  });
-});
-
 document.getElementById('dbg-rainEnabled')?.addEventListener('change', (e) => {
   BASE_SHIP_STATS.rainEnabled = e.target.checked;
 });
 
 document.getElementById('dbg-godMode')?.addEventListener('change', (e) => {
   BASE_SHIP_STATS.godMode = e.target.checked;
+  if (BASE_SHIP_STATS.godMode && player && player.alive) {
+    player.hp = player.maxHp;
+    player.boostGauge = 1.0;
+    player._updateEnergyRing?.();
+    hud.showToast('🛠 DEV MODE ON (∞ ENERGY, BOOST & TIME)', '#4ade80');
+  } else if (!BASE_SHIP_STATS.godMode) {
+    hud.showToast('🛠 DEV MODE OFF', '#94a3b8');
+  }
 });
 
 document.getElementById('dbg-debugBlastGrid')?.addEventListener('change', (e) => {
@@ -3287,6 +3381,11 @@ function applyEnemyToggleLive(key, enabled) {
     if (!enabled) monsters.removeByType('octopus');
     else if (monsters.octopuses.length === 0) {
       monsters.spawnOctopus(findSafeSpawnDir(player.position, 28, 46));
+    }
+  } else if (key === 'enableElectricEel') {
+    if (!enabled) monsters.removeByType('electricEel');
+    else if ((monsters.electricEels || []).length === 0) {
+      monsters.spawnElectricEel(findSafeSpawnDir(player.position, 24, 44));
     }
   }
 }

@@ -113,6 +113,14 @@ export const DEFAULT_SHIP_STATS = {
   largeBombBlastRadius: 12.5, // Large bomb fish blast radius
   fishSchoolSpeed: 16.5,  // Fish school dart speed
   fishSchoolDamage: 18,   // Fish school ram damage
+  electricEelHp: 68,      // Jumping electric eel HP
+  electricEelSpeed: 1.0,  // Jumping electric eel leap speed multiplier
+  electricEelDamage: 24,  // Electric eel launch/landing AoE shock damage
+  electricEelShockRadius: 7.2, // Electric eel AoE shock radius at launch & landing zones
+  electricEelTelegraph: 1.4,   // Seconds launch & landing zones telegraph before jumping out of water
+  electricEelJumpRange: 28,    // Max leap distance (m)
+  electricEelJumpHeight: 13.0, // Peak jump arc height (m)
+  electricEelRestSec: 2.2,     // Seconds submerged between jumps
   turtleCount: 5,         // Colossal sea turtles roaming the Bomber Sea arena
   turtleSpeed: 2.2,       // Base turtle swim speed (units/sec)
   icebergCount: 7,        // Drifting & fixed icebergs in the Bomber Sea arena
@@ -127,6 +135,7 @@ export const DEFAULT_SHIP_STATS = {
   enableLargeBombFish: true,
   enableFishSchools: true,
   enableOctopus: true,
+  enableElectricEel: true,
   uberCargoCount: 8,      // Max free-floating cargo crates in Uber Delivery
   uberMaxCargo: 7,        // Base max cargo capacity player can tow (mission = maxCargo - 4)
   uberCargoSpacing: 4.6,  // Follow distance between towed cargo trailers
@@ -268,6 +277,7 @@ export const ENEMY_UNLOCK_DEFS = [
   { id: 'largeBombFish', icon: '💥', label: 'Large Bomb', color: '#f87171', defaultStage: 1, uberStage: 2, defaultInterval: -1 },
   { id: 'fishSchool', icon: '🐟', label: 'Fish School', color: '#38bdf8', defaultStage: 1, defaultInterval: -1 },
   { id: 'octopus', icon: '🐙', label: 'Octopus', color: '#c084fc', defaultStage: 1, uberStage: 4, defaultInterval: -1 },
+  { id: 'electricEel', icon: '⚡', label: 'Electric Eel', color: '#22d3ee', defaultStage: 1, uberStage: 3, defaultInterval: -1 },
   { id: 'ironclad', icon: '🛡', label: 'Ironclad', color: '#94a3b8', defaultStage: 3, uberStage: 3, defaultInterval: 2 },
 ];
 

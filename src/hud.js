@@ -715,6 +715,17 @@ export class HudController {
         ctx.lineWidth = 1.2;
         ctx.stroke();
       }
+      for (const eel of monsters.electricEels || []) {
+        if (!eel.alive) continue;
+        const p = projectXZ(eel.position.x, eel.position.z);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 3.4, 0, Math.PI * 2);
+        ctx.fillStyle = '#22d3ee';
+        ctx.fill();
+        ctx.strokeStyle = '#fef08a';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+      }
     }
 
     // Ships
@@ -1069,6 +1080,20 @@ export class HudController {
         ctx.fillStyle = '#c084fc';
         ctx.fill();
         ctx.strokeStyle = '#f5efe0';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        ctx.restore();
+      }
+      for (const eel of monsters.electricEels || []) {
+        if (!eel.alive) continue;
+        const p = projectDir(eel.up);
+        ctx.save();
+        ctx.globalAlpha = p.farSide ? 0.45 : 1.0;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 3.5, 0, Math.PI * 2);
+        ctx.fillStyle = '#22d3ee';
+        ctx.fill();
+        ctx.strokeStyle = '#fef08a';
         ctx.lineWidth = 1.2;
         ctx.stroke();
         ctx.restore();

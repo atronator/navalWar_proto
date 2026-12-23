@@ -1490,8 +1490,8 @@ export class DeliveryManager {
 
     if (!isPlaying) return;
 
-    // 2b. Shipment countdown timer
-    if (!this.timeUpTriggered) {
+    // 2b. Shipment countdown timer (paused in Dev Mode)
+    if (!this.timeUpTriggered && !BASE_SHIP_STATS.godMode) {
       this.orderTimeLeft = Math.max(0, this.orderTimeLeft - dt);
       if (this.orderTimeLeft <= 0) {
         this.timeUpTriggered = true;
