@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { ISLANDS } from './config.js';
+import { DEFAULT_SHIP_BEHAVIOR, getModeConfig } from './modes/modeConfigs.js';
 import {
   getBoardHalfSize,
   getPlanetRadius,
@@ -15,6 +16,11 @@ const _repel = new THREE.Vector3();
 const _predPos = new THREE.Vector3();
 const _obsPos = new THREE.Vector3();
 
+/**
+ * Data-driven ship AI controller.
+ * Mode-specific tactics come from `modeCtx.shipBehavior` (from MODE_CONFIGS)
+ * rather than hardcoded mode-name branches.
+ */
 export function updateShipAI(ship, dt, allShips, items, combat, coverManager = null, modeCtx = null) {
   if (!ship.alive || ship.isPlayer) return;
   if (ship.stunTimer > 0) {
@@ -23,7 +29,11 @@ export function updateShipAI(ship, dt, allShips, items, combat, coverManager = n
     return;
   }
 
-  const mode = modeCtx?.mode || 'skirmish';
+  const behavior =
+    modeCtx?.shipBehavior ||
+    getModeConfig(modeCtx?.mode || 'skirmish').enemyBehavior?.ship ||
+    DEFAULT_SHIP_BEHAVIOR;
+  const islands = modeCtx?.islands || ISLANDS;
   const board = isBoardMode();
   const R = getPlanetRadius();
   ship.ai.retargetTimer -= dt;
@@ -40,9 +50,9 @@ export function updateShipAI(ship, dt, allShips, items, combat, coverManager = n
     }
   }
 
-  // Opportunistic nearby buoy check (Solo/Crazy ignore distant buoys when engaging)
+  // Opportunistic nearby buoy check driven by behavior profile
   let nearItem = null;
-  let bestItemDist = mode === 'solo' || mode === 'crazy' ? 13 : 22;
+  let bestItemDist = behavior.buoyRange ?? 22;
   for (const it of items) {
     const d = worldSurfaceDistance(ship.position, it.pos);
     if (d < bestItemDist) {
@@ -77,7 +87,11 @@ export function updateShipAI(ship, dt, allShips, items, combat, coverManager = n
     }
   }
 
-  // Mode-specific steering behaviors
+  const objectivePos = modeCtx?.objectivePos ?? modeCtx?.crazyTargetPos ?? null;
+  const interceptAnchorPos = modeCtx?.interceptAnchorPos ?? modeCtx?.uberHarborPos ?? null;
+  const interceptActive = Boolean(modeCtx?.interceptActive ?? (modeCtx?.uberTrainLen > 0));
+
+  // Profile-driven steering behaviors
   if (leashedReturning || outOfAggro) {
     // Disengage and return / patrol calmly around cluster homePos
     const homeDist = worldSurfaceDistance(ship.position, ship.homePos);
@@ -95,49 +109,55 @@ export function updateShipAI(ship, dt, allShips, items, combat, coverManager = n
       _steer.copy(ship.forward);
       ship.throttle = 0.55;
     }
-  } else if (mode === 'crazy' && ship.team === 'yellow' && !ship.homePos && modeCtx?.crazyTargetPos && bestDist > 62) {
-    // Fallback for non-cluster crazy enemies: converge toward active contract harbor
-    const dir = worldTangentDirection(ship.position, ship.up, modeCtx.crazyTargetPos, _toTarget);
+  } else if (
+    behavior.interceptObjectiveRange > 0 &&
+    ship.team === 'yellow' &&
+    !ship.homePos &&
+    objectivePos &&
+    bestDist > behavior.interceptObjectiveRange
+  ) {
+    // Fallback for non-cluster roaming enemies: converge toward mode objective
+    const dir = worldTangentDirection(ship.position, ship.up, objectivePos, _toTarget);
     if (dir) {
       _tangentOrbit.crossVectors(ship.up, dir).multiplyScalar(ship.ai.orbitDir).normalize();
       _steer.copy(dir).addScaledVector(_tangentOrbit, 0.35);
     }
     ship.throttle = 0.92;
-  } else if (nearItem && (!target || bestDist > (mode === 'solo' ? 28 : 16))) {
+  } else if (nearItem && (!target || bestDist > (behavior.ignoreBuoyEnemyDist ?? 16))) {
     const dir = worldTangentDirection(ship.position, ship.up, nearItem.pos, _toTarget);
     if (dir) _steer.copy(dir);
     ship.throttle = 0.85;
   } else if (target) {
     const dir = worldTangentDirection(ship.position, ship.up, target.position, _toTarget);
     if (dir) {
-      let idealDist = ship.getCannonRange() * 0.65;
-      let minThrottle = 0.72;
+      let idealFrac = behavior.idealRangeFrac ?? 0.65;
+      let minThrottle = behavior.minThrottle ?? 0.72;
 
-      if (mode === 'bomber') {
-        // Bomber Sea: stay at longer range so wide self-hit blasts don't sink themselves
-        idealDist = ship.getCannonRange() * 0.88;
-      } else if (mode === 'uber' && modeCtx?.uberTrainLen > 0) {
-        // Uber Delivery: intercept closer when player is towing cargo
-        idealDist = ship.getCannonRange() * 0.56;
-        minThrottle = 0.86;
-      } else if (mode === 'solo' || mode === 'crazy') {
-        idealDist = ship.getCannonRange() * 0.58;
-        minThrottle = 0.86;
+      if (interceptActive && behavior.cargoInterceptRangeFrac) {
+        idealFrac = behavior.cargoInterceptRangeFrac;
+        if (behavior.cargoInterceptThrottle) minThrottle = behavior.cargoInterceptThrottle;
       }
+
+      const idealDist = ship.getCannonRange() * idealFrac;
 
       // Tangent vector perpendicular to `ship.up` and `toTarget` to circle for broadside!
       _tangentOrbit.crossVectors(ship.up, dir).multiplyScalar(ship.ai.orbitDir).normalize();
 
       let radialWeight = 0;
       if (bestDist > idealDist + 6) radialWeight = 0.78;
-      else if (bestDist < idealDist - 7) radialWeight = mode === 'bomber' ? -0.9 : -0.65;
+      else if (bestDist < idealDist - 7) radialWeight = behavior.retreatWeight ?? -0.65;
       else radialWeight = 0.08;
 
-      // Uber Delivery: subtly bias between player and Harbor when player is hauling cargo
-      if (mode === 'uber' && modeCtx?.uberHarborPos && modeCtx.uberTrainLen > 0 && bestDist > 24) {
-        const toHarbor = worldTangentDirection(ship.position, ship.up, modeCtx.uberHarborPos, _predPos);
-        if (toHarbor) _steer.copy(_tangentOrbit).addScaledVector(dir, radialWeight).addScaledVector(toHarbor, 0.25);
-        else _steer.copy(_tangentOrbit).addScaledVector(dir, radialWeight);
+      if (interceptActive && interceptAnchorPos && behavior.harborBiasWeight > 0 && bestDist > 24) {
+        const toAnchor = worldTangentDirection(ship.position, ship.up, interceptAnchorPos, _predPos);
+        if (toAnchor) {
+          _steer
+            .copy(_tangentOrbit)
+            .addScaledVector(dir, radialWeight)
+            .addScaledVector(toAnchor, behavior.harborBiasWeight);
+        } else {
+          _steer.copy(_tangentOrbit).addScaledVector(dir, radialWeight);
+        }
       } else {
         _steer.copy(_tangentOrbit).addScaledVector(dir, radialWeight);
       }
@@ -159,7 +179,7 @@ export function updateShipAI(ship, dt, allShips, items, combat, coverManager = n
     _steer.copy(ship.forward);
   }
 
-  // Obstacle & Bomber-cover avoidance in tangent plane
+  // Obstacle, island & blast-zone avoidance in tangent plane
   const addRepulsion = (obsPos, obsRadius, pad = 11, mult = 2.6) => {
     const dist = worldSurfaceDistance(ship.position, obsPos);
     const safeDist = obsRadius + pad;
@@ -178,9 +198,18 @@ export function updateShipAI(ship, dt, allShips, items, combat, coverManager = n
 
   if (board) {
     const B = getBoardHalfSize();
-    // Avoid top-corner harbor fortress bastion
-    _obsPos.set(-B + 7.5, 0, -B + 7.5);
-    addRepulsion(_obsPos, 14.5, 11, 3.0);
+    // Avoid top-corner harbor fortress bastion when no multi-island archipelago is active
+    if (islands.length <= 1) {
+      _obsPos.set(-B + 7.5, 0, -B + 7.5);
+      addRepulsion(_obsPos, 14.5, 11, 3.0);
+    } else {
+      // Avoid archipelago islands on Flat Board topology too!
+      for (const isl of islands) {
+        const [fx, fz] = isl.boardFrac || [0, 0];
+        _obsPos.set(fx * B, 0, fz * B);
+        addRepulsion(_obsPos, isl.radius, 12, 2.8);
+      }
+    }
 
     // Smoothly curve away from the 4 cutaway board edges so AI ships maneuver cleanly inside the arena
     const wallPad = 14;
@@ -195,7 +224,7 @@ export function updateShipAI(ship, dt, allShips, items, combat, coverManager = n
       _steer.z += ((-B + wallPad - ship.position.z) / wallPad) * 2.4;
     }
   } else {
-    for (const isl of ISLANDS) {
+    for (const isl of islands) {
       _obsPos.copy(isl.dir).multiplyScalar(R);
       addRepulsion(_obsPos, isl.radius, 14, 2.8);
     }
@@ -207,8 +236,9 @@ export function updateShipAI(ship, dt, allShips, items, combat, coverManager = n
       if (ice.alive) addRepulsion(ice.position, ice.radius, 6.5, 2.2);
     }
     for (const p of coverManager.pillars) addRepulsion(p.position, p.radius, 6.5, 2.4);
+  }
 
-    // In Bomber Mode, flee active bomb blast zones!
+  if (behavior.avoidBlastZones || (coverManager && coverManager.active)) {
     for (const z of combat.getActiveDangerZones()) {
       const d = worldSurfaceDistance(ship.position, z.pos);
       if (d < z.radius + 3) {
@@ -268,8 +298,8 @@ export function updateShipAI(ship, dt, allShips, items, combat, coverManager = n
     const aimTan = worldTangentDirection(ship.position, ship.up, _predPos, _toTarget);
     if (!aimTan) continue;
 
-    // In Bomber mode, keep minimum safe firing distance so AI doesn't blow itself up at point-blank!
-    if (ship.bomberMode && predDist < ship.getBlastRadius() + 2.5) continue;
+    // Keep minimum safe firing distance when self-hit blasts are active!
+    if ((ship.bomberMode || behavior.bomberSafeDist) && predDist < ship.getBlastRadius() + 2.5) continue;
 
     const aiPower = Math.max(0, Math.min(1, (predDist - minR) / Math.max(1, maxR - minR)));
 

@@ -1,7 +1,8 @@
 import * as THREE from 'three';
-import { CRAZY_ISLANDS } from './config.js';
+import { BASE_SHIP_STATS, ISLANDS } from './config.js';
 import { getBoardHalfSize, getPlanetRadius, isBoardMode } from './planet.js';
 import {
+  OCTOPUS_BASE_DIAMETER,
   SPAWN_CATEGORIES,
   SPAWN_ENEMY_TYPES,
   SPAWN_ENEMY_TYPE_LIST,
@@ -10,6 +11,7 @@ import {
   getClusterMetrics,
   getEffectiveClusterRadius,
 } from './spawnField.js';
+import { IslandEditorController } from './islandEditorPanel.js';
 
 function hexToRgba(hex, alpha) {
   const clean = (hex || '#38bdf8').replace('#', '');
@@ -24,33 +26,94 @@ export class SpawnMapEditor {
   constructor({
     container,
     spawnField,
+    islandField = null,
     getPlayer = () => null,
+    getIslands = () => ISLANDS,
+    getObstacles = null,
+    getModeLabel = () => 'CRAZY DELIVERY',
     getCrazyDelivery = () => null,
     getShips = () => [],
     getMonsters = () => null,
     getDifficultyInfo = () => ({ enabled: false, mult: 1.0, stage: 1 }),
     onToggleDifficultyCurve = null,
+    onApplyLoadedSettings = null,
     onOpenCurves = null,
     onMutate = null,
+    onSpikeClusterLive = null,
+    onMovePlayerToCluster = null,
+    onIslandDragMove = null,
+    onIslandsChanged = null,
+    onMovePlayerToIsland = null,
+    onCoralPaintChange = null,
     onRespawnNow = null,
+    onRespawnCluster = null,
+    onToggleLivePause = null,
+    onLiveModeChange = null,
     onToast = null,
   }) {
     this.container = container;
     this.spawnField = spawnField;
+    this.islandField = islandField;
     this.getPlayer = getPlayer;
+    this.getIslands = getIslands;
+    this.getObstacles = getObstacles;
+    this.getModeLabel = getModeLabel;
     this.getCrazyDelivery = getCrazyDelivery;
     this.getShips = getShips;
     this.getMonsters = getMonsters;
     this.getDifficultyInfo = getDifficultyInfo;
     this.onToggleDifficultyCurve = onToggleDifficultyCurve;
+    this.onApplyLoadedSettings = onApplyLoadedSettings;
     this.onOpenCurves = onOpenCurves;
     this.onMutate = onMutate;
+    this.onSpikeClusterLive = onSpikeClusterLive;
+    this.onMovePlayerToCluster = onMovePlayerToCluster;
+    this.onIslandDragMove = onIslandDragMove;
+    this.onIslandsChanged = onIslandsChanged;
+    this.onMovePlayerToIsland = onMovePlayerToIsland;
+    this.onCoralPaintChange = onCoralPaintChange;
     this.onRespawnNow = onRespawnNow;
+    this.onRespawnCluster = onRespawnCluster;
+    this.onToggleLivePause = onToggleLivePause;
+    this.onLiveModeChange = onLiveModeChange;
     this.onToast = onToast;
+
+    this.editorMode = 'clusters'; // 'clusters' | 'islands'
+    this.islandEditor = this.islandField
+      ? new IslandEditorController({
+          islandField: this.islandField,
+          getPlayer: this.getPlayer,
+          onIslandDragMove: this.onIslandDragMove,
+          onIslandsChanged: this.onIslandsChanged,
+          onMovePlayerToIsland: this.onMovePlayerToIsland,
+          onCoralPaintChange: this.onCoralPaintChange,
+          onRequestDraw: () => this.draw(),
+          onToast: this.onToast,
+        })
+      : null;
+
+    this.liveMode = false;
+    this.lockSelection = false;
+    this.pauseWhileLive = false;
+    this._lastOverlapKey = '';
+    this._saveDrawerOpen = false;
+    this._activeSaveName = '';
+    this._lastSpikeConfig = {
+      rotateMode: 'switch',
+      spikeScale: 1.0,
+      minDistMult: 1.15,
+      rotateSpeed: 1.0,
+      intervalSec: 3.5,
+      intervalAngleDeg: 90,
+    };
+    this._lastOctopusConfig = {
+      minDistMult: 2.0,
+    };
 
     this.selectedId = spawnField.clusters[0]?.id || null;
     this.selectedIds = new Set(this.selectedId ? [this.selectedId] : []);
-    this.activeCategory = 'obstacles'; // 'obstacles' | 'monsters' | 'ships'
+    this.activeCategory = 'obstacles'; // 'islands' | 'obstacles' | 'monsters' | 'ships'
+    this.showIslands = true;
     this.brushType = 'pirate';
     this.toolMode = 'select'; // 'select' | 'add'
     this.sphereView = 'globe'; // 'globe' (equirectangular) | 'ship' (ship-centered azimuthal)
@@ -71,6 +134,21 @@ export class SpawnMapEditor {
     this._bindEvents();
     this._observeResize();
     this.refresh();
+  }
+
+  _getObstacleExclusions() {
+    if (this.getObstacles) return this.getObstacles() || null;
+    return this.getCrazyDelivery()?.getSpawnObstacles?.() || null;
+  }
+
+  _getLiveObstacleVisuals() {
+    const obs = this._getObstacleExclusions();
+    if (obs) return obs;
+    const crazy = this.getCrazyDelivery();
+    if (crazy?.active) {
+      return { reefs: crazy.reefs, spikeWalls: crazy.spikeWalls, mortarForts: crazy.mortarForts, volcanoes: crazy.volcanoes };
+    }
+    return null;
   }
 
   _captureSnapshot() {
@@ -95,10 +173,18 @@ export class SpawnMapEditor {
   }
 
   undo() {
+    if (this.editorMode === 'islands' && this.islandEditor) {
+      if (this.islandField.undo()) {
+        this.islandEditor._ensureValidSelection();
+        this.onIslandsChanged?.('structural');
+        this.refresh();
+      }
+      return;
+    }
     if (this.undoStack.length === 0) return;
     const prev = this.undoStack.pop();
     this.redoStack.push(this._captureSnapshot());
-    const obs = this.getCrazyDelivery()?.getSpawnObstacles?.() || null;
+    const obs = this._getObstacleExclusions();
     this.spawnField.replaceClustersSnapshot(prev, obs);
     if (!this.spawnField.getClusterById(this.selectedId)) {
       this.selectedId = this.spawnField.clusters[0]?.id || null;
@@ -108,10 +194,18 @@ export class SpawnMapEditor {
   }
 
   redo() {
+    if (this.editorMode === 'islands' && this.islandEditor) {
+      if (this.islandField.redo()) {
+        this.islandEditor._ensureValidSelection();
+        this.onIslandsChanged?.('structural');
+        this.refresh();
+      }
+      return;
+    }
     if (this.redoStack.length === 0) return;
     const next = this.redoStack.pop();
     this.undoStack.push(this._captureSnapshot());
-    const obs = this.getCrazyDelivery()?.getSpawnObstacles?.() || null;
+    const obs = this._getObstacleExclusions();
     this.spawnField.replaceClustersSnapshot(next, obs);
     if (!this.spawnField.getClusterById(this.selectedId)) {
       this.selectedId = this.spawnField.clusters[0]?.id || null;
@@ -157,6 +251,10 @@ export class SpawnMapEditor {
   }
 
   deleteSelected() {
+    if (this.editorMode === 'islands' && this.islandEditor) {
+      this.islandEditor.deleteSelected();
+      return;
+    }
     const selected = this._getSelectedClusters();
     if (selected.length === 0) return;
     const snap = this._captureSnapshot();
@@ -173,24 +271,207 @@ export class SpawnMapEditor {
   }
 
   _syncUndoButtons() {
+    if (this.editorMode === 'islands' && this.islandField) {
+      if (this.btnUndo) this.btnUndo.disabled = !this.islandField.canUndo();
+      if (this.btnRedo) this.btnRedo.disabled = !this.islandField.canRedo();
+      return;
+    }
     if (this.btnUndo) this.btnUndo.disabled = this.undoStack.length === 0;
     if (this.btnRedo) this.btnRedo.disabled = this.redoStack.length === 0;
+  }
+
+  _syncSaveLoadButtons() {
+    const isIsl = this.editorMode === 'islands' && this.islandEditor;
+    const count = isIsl
+      ? this.islandEditor.getSavedSlotCount()
+      : this.spawnField.listSavedSlots().length;
+    if (this.btnLoadSetting) {
+      this.btnLoadSetting.textContent = count > 0 ? `📂 Files (${count})` : '📂 Files';
+      this.btnLoadSetting.disabled = false;
+      this.btnLoadSetting.title =
+        count > 0
+          ? `Open Saved ${isIsl ? 'Island' : 'Map'} manager (${count} saved file${count === 1 ? '' : 's'})`
+          : `Open Saved ${isIsl ? 'Island' : 'Map'} manager to save multiple named files`;
+    }
+    if (this.btnGoTo) {
+      const hasSel = isIsl
+        ? Boolean(this.islandField?.getById(this.islandEditor.selectedId))
+        : Boolean(this.spawnField.getClusterById(this.selectedId));
+      const player = this.getPlayer();
+      this.btnGoTo.disabled = !hasSel || !player || !player.alive;
+    }
+    this._renderSavesList();
+  }
+
+  _toggleSaveDrawer(forceOpen = null, focusInput = false) {
+    this._saveDrawerOpen = forceOpen === null ? !this._saveDrawerOpen : Boolean(forceOpen);
+    this.savesDrawer?.classList.toggle('hidden', !this._saveDrawerOpen);
+    if (this._saveDrawerOpen) {
+      this._renderSavesList();
+      if (focusInput && this.saveNameInput) {
+        if (!this.saveNameInput.value.trim()) {
+          const topo = isBoardMode() ? 'board' : 'sphere';
+          const n = this.spawnField.listSavedSlots().length + 1;
+          this.saveNameInput.value = this._activeSaveName || `${topo}-map-${n}`;
+        }
+        setTimeout(() => {
+          this.saveNameInput?.focus();
+          this.saveNameInput?.select();
+        }, 0);
+      }
+    }
+  }
+
+  _renderSavesList() {
+    if (!this.savesListEl) return;
+    const slots = this.spawnField.listSavedSlots();
+    this.savesListEl.innerHTML = '';
+    if (slots.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'sm-save-empty';
+      empty.textContent = 'No saved map files yet — enter a name above and click Save As.';
+      this.savesListEl.appendChild(empty);
+      return;
+    }
+
+    for (const slot of slots) {
+      const row = document.createElement('div');
+      row.className = `sm-save-item${slot.name === this._activeSaveName ? ' active' : ''}`;
+
+      const info = document.createElement('div');
+      info.className = 'sm-save-item-info';
+      const nameEl = document.createElement('span');
+      nameEl.className = 'sm-save-item-name';
+      nameEl.textContent = slot.name;
+      const metaEl = document.createElement('span');
+      metaEl.className = 'sm-save-item-meta';
+      const when = slot.savedAt ? new Date(slot.savedAt).toLocaleString() : '';
+      const topo = slot.meta?.topology ? ` · ${slot.meta.topology}` : '';
+      const spd = slot.meta?.shipSpeed ? ` · v=${Number(slot.meta.shipSpeed).toFixed(1)}` : '';
+      metaEl.textContent = `${slot.count} zones${topo}${spd}${when ? ` · ${when}` : ''}`;
+      info.append(nameEl, metaEl);
+
+      const actions = document.createElement('div');
+      actions.className = 'sm-save-item-actions';
+
+      const loadBtn = this._makeToolBtn('Load', `Load "${slot.name}"`);
+      loadBtn.classList.add('sm-btn-load');
+      loadBtn.addEventListener('click', () => {
+        try {
+          const snap = this._captureSnapshot();
+          const obs = this._getObstacleExclusions();
+          const res = this.spawnField.loadNamedSlot(slot.name, obs);
+          this._pushUndo(snap);
+          this._activeSaveName = slot.name;
+          if (this.saveNameInput) this.saveNameInput.value = slot.name;
+          this._setSingleSelection(this.spawnField.clusters[0]?.id || null);
+          if (res.settings) this.onApplyLoadedSettings?.(res.settings);
+          this.onMutate?.();
+          this.onRespawnNow?.();
+          this.onToast?.(`📂 LOADED "${slot.name}" (${res.count} CLUSTERS)`, '#38bdf8');
+          this.refresh();
+        } catch (err) {
+          this.onToast?.(`❌ ${err.message}`, '#f87171');
+        }
+      });
+
+      const overwriteBtn = this._makeToolBtn('💾', `Overwrite "${slot.name}" with current map`);
+      overwriteBtn.classList.add('sm-btn-save');
+      overwriteBtn.addEventListener('click', () => {
+        const res = this.spawnField.saveNamedSlot(slot.name);
+        this._activeSaveName = res.name;
+        this._syncSaveLoadButtons();
+        this.onToast?.(`💾 UPDATED "${res.name}" (${res.count} CLUSTERS)`, '#fde047');
+      });
+
+      const dlBtn = this._makeToolBtn('⬇', `Download "${slot.name}" as .json file`);
+      dlBtn.addEventListener('click', () => {
+        try {
+          const json = this.spawnField.exportNamedSlotJSON(slot.name);
+          const safeFile = slot.name.replace(/[^a-z0-9_-]+/gi, '-').toLowerCase() || 'spawn-map';
+          const blob = new Blob([json], { type: 'application/json' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `${safeFile}.json`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+          this.onToast?.(`⬇ EXPORTED ${safeFile}.json`, '#4ade80');
+        } catch (err) {
+          this.onToast?.(`❌ ${err.message}`, '#f87171');
+        }
+      });
+
+      const delBtn = this._makeToolBtn('✕', `Delete saved map "${slot.name}"`);
+      delBtn.addEventListener('click', () => {
+        this.spawnField.deleteNamedSlot(slot.name);
+        if (this._activeSaveName === slot.name) this._activeSaveName = '';
+        this._syncSaveLoadButtons();
+        this.onToast?.(`🗑 DELETED "${slot.name}"`, '#94a3b8');
+      });
+
+      actions.append(loadBtn, overwriteBtn, dlBtn, delBtn);
+      row.append(info, actions);
+      this.savesListEl.appendChild(row);
+    }
+  }
+
+  goToSelectedCluster() {
+    const sel = this.spawnField.getClusterById(this.selectedId);
+    if (!sel) {
+      this.onToast?.('Select a cluster first!', '#94a3b8');
+      return;
+    }
+    const player = this.getPlayer();
+    if (!player || !player.alive) {
+      this.onToast?.('Start playing to move your ship!', '#94a3b8');
+      return;
+    }
+    this.onMovePlayerToCluster?.(sel);
+    this._lastOverlapKey = '';
+    this.draw();
   }
 
   _buildDom() {
     this.container.innerHTML = '';
 
-    // 1. Top Toolbar
+    // 1. Single Unified Toolbar (common across Islands, Obstacles, Monsters & Enemy Ships!)
     const toolbar = document.createElement('div');
     toolbar.className = 'sm-toolbar';
+    this.clusterToolbarEl = toolbar;
 
+    this.btnLive = this._makeToolBtn('⛵ Live', 'Toggle compact Live Playtest dock so you can sail while editing clusters');
+    this.btnLive.classList.add('sm-btn-live');
+    this.btnDropHere = this._makeToolBtn('📍 Here', 'Drop a new cluster of the selected item right at your ship');
+    this.btnDropHere.classList.add('sm-btn-drop');
+    this.btnDropAhead = this._makeToolBtn('🧭 Ahead', 'Drop & spawn a cluster ahead of your bow for instant testing');
+    this.btnDropAhead.classList.add('sm-btn-drop');
+    this.btnGoTo = this._makeToolBtn('🚀 Go To', 'Move your ship to the selected cluster area');
+    this.btnGoTo.classList.add('sm-btn-goto');
     this.btnView = this._makeToolBtn('🌐 Globe', 'Toggle Sphere view: Full Globe vs Ship-Centered');
+    this.btnView.classList.add('sm-btn-globe-only');
     this.btnUndo = this._makeToolBtn('↺', 'Undo (Ctrl+Z)');
     this.btnRedo = this._makeToolBtn('↻', 'Redo (Ctrl+Y)');
     this.btnRespawn = this._makeToolBtn('⚡ Respawn', 'Rebuild slots & respawn nearby clusters');
-    this.btnExport = this._makeToolBtn('📋 JSON', 'Copy Spawn Map JSON to clipboard');
-    this.btnImport = this._makeToolBtn('📥 Import', 'Paste Spawn Map JSON');
-    this.btnReset = this._makeToolBtn('⟳ Reset', 'Restore default Crazy Delivery preset');
+    this.btnPopulate = this._makeToolBtn(
+      '🎲 Populate',
+      'Procedurally populate a challenging ocean scaled to current Ship Speed and Map Size'
+    );
+    this.btnPopulate.classList.add('sm-btn-populate');
+    this.btnSaveSetting = this._makeToolBtn('💾 Save', 'Save current Spawn Map as a named file');
+    this.btnSaveSetting.classList.add('sm-btn-save');
+    this.btnLoadSetting = this._makeToolBtn('📂 Files', 'Open Saved Maps manager to load/manage multiple saved files');
+    this.btnLoadSetting.classList.add('sm-btn-load');
+    this.btnExport = this._makeToolBtn('⬇ File', 'Download current Spawn Map setting as a .json file');
+    this.btnImport = this._makeToolBtn('⬆ File', 'Load a saved Spawn Map .json file from disk');
+    this.btnReset = this._makeToolBtn('⟳ Default', 'Restore default procedural challenging preset');
+
+    this.fileInput = document.createElement('input');
+    this.fileInput.type = 'file';
+    this.fileInput.accept = '.json,application/json';
+    this.fileInput.style.display = 'none';
 
     // Difficulty Curve Override checkbox + quick link to CURVES editor
     const diffWrap = document.createElement('label');
@@ -213,21 +494,107 @@ export class SpawnMapEditor {
     });
 
     toolbar.append(
+      this.btnLive,
+      this.btnDropHere,
+      this.btnDropAhead,
+      this.btnGoTo,
       this.btnView,
       this.btnUndo,
       this.btnRedo,
       this.btnRespawn,
+      this.btnPopulate,
+      this.btnSaveSetting,
+      this.btnLoadSetting,
       this.btnExport,
       this.btnImport,
       this.btnReset,
       diffWrap,
-      this.btnOpenCurves
+      this.btnOpenCurves,
+      this.fileInput
     );
     this.container.appendChild(toolbar);
+
+    // 1.25 Collapsible Multi-File Saves Manager
+    this.savesDrawer = document.createElement('div');
+    this.savesDrawer.className = 'sm-saves-drawer hidden';
+    const saveRow = document.createElement('div');
+    saveRow.className = 'sm-save-row';
+    this.saveNameInput = document.createElement('input');
+    this.saveNameInput.type = 'text';
+    this.saveNameInput.className = 'sm-save-input';
+    this.saveNameInput.placeholder = 'Map file name (e.g. spike-maze)';
+    const saveConfirmBtn = this._makeToolBtn('💾 Save As', 'Save current map under this name');
+    saveConfirmBtn.classList.add('sm-btn-save');
+    const doSaveNamed = () => {
+      const name = this.saveNameInput.value.trim();
+      const res = this.spawnField.saveNamedSlot(name);
+      this._activeSaveName = res.name;
+      this.saveNameInput.value = res.name;
+      this._syncSaveLoadButtons();
+      this.onToast?.(`💾 SAVED "${res.name}" (${res.count} CLUSTERS)`, '#fde047');
+    };
+    saveConfirmBtn.addEventListener('click', doSaveNamed);
+    this.saveNameInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        doSaveNamed();
+      }
+    });
+    const saveCloseBtn = this._makeToolBtn('✕', 'Close saved maps panel');
+    saveCloseBtn.addEventListener('click', () => this._toggleSaveDrawer(false));
+    saveRow.append(this.saveNameInput, saveConfirmBtn, saveCloseBtn);
+    this.savesListEl = document.createElement('div');
+    this.savesListEl.className = 'sm-save-list';
+    this.savesDrawer.append(saveRow, this.savesListEl);
+    this.container.appendChild(this.savesDrawer);
+    if (this.islandEditor) {
+      this.container.appendChild(this.islandEditor.savesDrawerEl);
+    }
+
+    // 1.5 Compact Live Playtest Strip (auto-select under ship, lock, pause, respawn cluster)
+    this.liveBar = document.createElement('div');
+    this.liveBar.className = 'sm-live-bar hidden';
+    const liveCtrls = document.createElement('div');
+    liveCtrls.className = 'sm-live-controls';
+
+    const lockWrap = document.createElement('label');
+    lockWrap.className = 'sm-live-chk';
+    this.chkLiveLock = document.createElement('input');
+    this.chkLiveLock.type = 'checkbox';
+    this.chkLiveLock.addEventListener('change', () => {
+      this.lockSelection = this.chkLiveLock.checked;
+    });
+    lockWrap.append(this.chkLiveLock, document.createTextNode('🔒 Lock'));
+
+    const pauseWrap = document.createElement('label');
+    pauseWrap.className = 'sm-live-chk';
+    this.chkLivePause = document.createElement('input');
+    this.chkLivePause.type = 'checkbox';
+    this.chkLivePause.addEventListener('change', () => {
+      this.pauseWhileLive = this.chkLivePause.checked;
+      this.onToggleLivePause?.(this.pauseWhileLive);
+    });
+    pauseWrap.append(this.chkLivePause, document.createTextNode('⏸ Pause'));
+
+    this.btnRespawnCluster = this._makeToolBtn('🔄 Respawn Cluster', 'Immediately refresh & spawn enemies for the selected cluster');
+    this.btnRespawnCluster.addEventListener('click', () => {
+      const sel = this.spawnField.getClusterById(this.selectedId);
+      if (sel) this.onRespawnCluster?.(sel);
+    });
+
+    liveCtrls.append(lockWrap, pauseWrap, this.btnRespawnCluster);
+    this.liveOverlapsEl = document.createElement('div');
+    this.liveOverlapsEl.className = 'sm-live-overlaps';
+    const live3dHint = document.createElement('span');
+    live3dHint.className = 'sm-live-hint';
+    live3dHint.textContent = '3D: Drag item · Right/Empty Orbit · Mid/Shift Pan · Scroll Zoom';
+    this.liveBar.append(liveCtrls, this.liveOverlapsEl, live3dHint);
+    this.container.appendChild(this.liveBar);
 
     // 2. Layer Filter Pills
     const layers = document.createElement('div');
     layers.className = 'sm-layers';
+    this.layersEl = layers;
     this.layerPills = new Map();
     for (const def of SPAWN_ENEMY_TYPE_LIST) {
       const pill = document.createElement('button');
@@ -268,12 +635,15 @@ export class SpawnMapEditor {
     this.rightPane = document.createElement('div');
     this.rightPane.className = 'sm-right-pane';
 
-    // 3 Category Tabs: Obstacles | Monsters | Enemy Ships (each with visibility checkbox)
+    // 4 Category Tabs: Islands | Obstacles | Monsters | Enemy Ships (each with visibility checkbox!)
     this.catTabsEl = document.createElement('div');
     this.catTabsEl.className = 'sm-cat-tabs';
     this.catTabBtns = new Map();
     this.catTabChecks = new Map();
-    for (const cat of SPAWN_CATEGORIES) {
+    const allTabs = this.islandEditor
+      ? [{ id: 'islands', icon: '🏝️', label: 'Islands' }, ...SPAWN_CATEGORIES]
+      : SPAWN_CATEGORIES;
+    for (const cat of allTabs) {
       const btn = document.createElement('div');
       btn.className = 'sm-cat-tab';
       btn.dataset.smCat = cat.id;
@@ -287,10 +657,14 @@ export class SpawnMapEditor {
       chk.addEventListener('change', (e) => {
         e.stopPropagation();
         const show = chk.checked;
-        for (const t of SPAWN_ENEMY_TYPE_LIST) {
-          if (t.category === cat.id) {
-            if (show) this.visibleTypes.add(t.id);
-            else this.visibleTypes.delete(t.id);
+        if (cat.id === 'islands') {
+          this.showIslands = show;
+        } else {
+          for (const t of SPAWN_ENEMY_TYPE_LIST) {
+            if (t.category === cat.id) {
+              if (show) this.visibleTypes.add(t.id);
+              else this.visibleTypes.delete(t.id);
+            }
           }
         }
         this.refresh();
@@ -301,8 +675,7 @@ export class SpawnMapEditor {
       lbl.textContent = `${cat.icon} ${cat.label}`;
 
       btn.addEventListener('click', () => {
-        this.activeCategory = cat.id;
-        this._renderPalette();
+        this.setActiveTab(cat.id);
       });
 
       btn.append(chk, lbl);
@@ -317,11 +690,39 @@ export class SpawnMapEditor {
     this.inspector = document.createElement('div');
     this.inspector.className = 'sm-inspector';
 
-    this.rightPane.append(this.catTabsEl, this.paletteEl, this.inspector);
+    this.rightPane.append(this.catTabsEl);
+    if (this.islandEditor) {
+      this.rightPane.appendChild(this.islandEditor.sidebarEl);
+    }
+    this.rightPane.append(this.paletteEl, this.inspector);
     split.append(canvasWrap, this.rightPane);
     this.container.appendChild(split);
 
-    // Wire toolbar clicks
+    // Wire unified toolbar clicks (dispatch to Islands OR Clusters depending on active tab!)
+    this.btnLive.addEventListener('click', () => {
+      this.setLiveMode(!this.liveMode);
+    });
+    this.btnDropHere.addEventListener('click', () => {
+      if (this.editorMode === 'islands' && this.islandEditor) {
+        this.islandEditor.dropNearPlayer(false);
+        return;
+      }
+      this.dropClusterAtShip(false);
+    });
+    this.btnDropAhead.addEventListener('click', () => {
+      if (this.editorMode === 'islands' && this.islandEditor) {
+        this.islandEditor.dropNearPlayer(true);
+        return;
+      }
+      this.dropClusterAtShip(true);
+    });
+    this.btnGoTo.addEventListener('click', () => {
+      if (this.editorMode === 'islands' && this.islandEditor) {
+        this.islandEditor.goToSelectedIsland();
+        return;
+      }
+      this.goToSelectedCluster();
+    });
     this.btnView.addEventListener('click', () => {
       this.sphereView = this.sphereView === 'globe' ? 'ship' : 'globe';
       this.refresh();
@@ -329,42 +730,126 @@ export class SpawnMapEditor {
     this.btnUndo.addEventListener('click', () => this.undo());
     this.btnRedo.addEventListener('click', () => this.redo());
     this.btnRespawn.addEventListener('click', () => {
+      if (this.editorMode === 'islands') {
+        this.onIslandsChanged?.('structural');
+        this.refresh();
+        return;
+      }
       this.onRespawnNow?.();
       this.refresh();
     });
-    this.btnExport.addEventListener('click', async () => {
-      const json = this.spawnField.exportJSON();
-      try {
-        await navigator.clipboard.writeText(json);
-        this.onToast?.('📋 SPAWN MAP JSON COPIED!', '#4ade80');
-      } catch {
-        window.prompt('Copy Spawn Map JSON:', json);
+    this.btnPopulate.addEventListener('click', () => {
+      if (this.editorMode === 'islands' && this.islandEditor) {
+        this.islandEditor.addBatch(4);
+        return;
       }
+      const snap = this._captureSnapshot();
+      const obs = this._getObstacleExclusions();
+      const res = this.spawnField.proceduralPopulate(
+        {
+          shipSpeed: BASE_SHIP_STATS.shipSpeed || 9.6,
+          worldScale: BASE_SHIP_STATS.worldScale || this.spawnField.defaultWorldScale,
+          boardMode: isBoardMode(),
+        },
+        obs
+      );
+      this._pushUndo(snap);
+      this._setSingleSelection(this.spawnField.clusters[0]?.id || null);
+      this.onMutate?.();
+      this.onRespawnNow?.();
+      const m = res.metrics;
+      const sizeTxt = m.boardMode
+        ? `${Math.round(m.boardHalf * 2)}m²`
+        : `R=${Math.round(m.planetR)}m`;
+      this.onToast?.(
+        `🎲 POPULATED ${res.count} ZONES (v=${m.shipSpeed.toFixed(1)} · ${sizeTxt} · r≈${Math.round(m.baseWorldRadius)}m)`,
+        '#4ade80'
+      );
+      this.refresh();
+    });
+    this.btnSaveSetting.addEventListener('click', () => {
+      if (this.editorMode === 'islands' && this.islandEditor) {
+        this.savesDrawer?.classList.add('hidden');
+        this._saveDrawerOpen = false;
+        this.islandEditor.toggleSaveDrawer(true, true);
+        return;
+      }
+      this.islandEditor?.toggleSaveDrawer(false);
+      this._toggleSaveDrawer(true, true);
+    });
+    this.btnLoadSetting.addEventListener('click', () => {
+      if (this.editorMode === 'islands' && this.islandEditor) {
+        this.savesDrawer?.classList.add('hidden');
+        this._saveDrawerOpen = false;
+        this.islandEditor.toggleSaveDrawer();
+        return;
+      }
+      this.islandEditor?.toggleSaveDrawer(false);
+      this._toggleSaveDrawer(null, false);
+    });
+    this.btnExport.addEventListener('click', () => {
+      if (this.editorMode === 'islands' && this.islandEditor) {
+        this.islandEditor.exportJson();
+        return;
+      }
+      const json = this.spawnField.exportJSON();
+      const topo = isBoardMode() ? 'board' : 'sphere';
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `broadside-spawn-map-${topo}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      this.onToast?.(`⬇ SAVED broadside-spawn-map-${topo}.json`, '#4ade80');
     });
     this.btnImport.addEventListener('click', () => {
-      const raw = window.prompt('Paste Spawn Map JSON array:');
-      if (!raw) return;
+      if (this.editorMode === 'islands' && this.islandEditor) {
+        this.islandEditor.triggerImport();
+        return;
+      }
+      this.fileInput.value = '';
+      this.fileInput.click();
+    });
+    this.fileInput.addEventListener('change', async () => {
+      const file = this.fileInput.files?.[0];
+      if (!file) return;
       try {
+        const raw = await file.text();
         const snap = this._captureSnapshot();
-        const obs = this.getCrazyDelivery()?.getSpawnObstacles?.() || null;
-        const count = this.spawnField.importJSON(raw, obs);
+        const obs = this._getObstacleExclusions();
+        const res = this.spawnField.importJSON(raw, obs);
         this._pushUndo(snap);
-        this.selectedId = this.spawnField.clusters[0]?.id || null;
+        this._setSingleSelection(this.spawnField.clusters[0]?.id || null);
+        const importedName = file.name.replace(/\.json$/i, '').trim();
+        if (importedName) {
+          this._activeSaveName = importedName;
+          if (this.saveNameInput) this.saveNameInput.value = importedName;
+        }
+        if (res.settings) this.onApplyLoadedSettings?.(res.settings);
         this.onMutate?.();
-        this.onToast?.(`📥 IMPORTED ${count} SPAWN CLUSTERS!`, '#4ade80');
+        this.onRespawnNow?.();
+        this.onToast?.(`⬆ LOADED ${file.name} (${res.count} CLUSTERS)`, '#4ade80');
         this.refresh();
       } catch (err) {
         this.onToast?.(`❌ INVALID JSON: ${err.message}`, '#f87171');
       }
     });
     this.btnReset.addEventListener('click', () => {
+      if (this.editorMode === 'islands' && this.islandEditor) {
+        this.islandEditor.resetDefaults();
+        return;
+      }
       const snap = this._captureSnapshot();
-      const obs = this.getCrazyDelivery()?.getSpawnObstacles?.() || null;
+      const obs = this._getObstacleExclusions();
       this.spawnField.resetToDefault(obs);
       this._pushUndo(snap);
-      this.selectedId = this.spawnField.clusters[0]?.id || null;
+      this._setSingleSelection(this.spawnField.clusters[0]?.id || null);
       this.onMutate?.();
-      this.onToast?.('⟳ SPAWN MAP RESET TO PRESET', '#38bdf8');
+      this.onRespawnNow?.();
+      this.onToast?.('⟳ RESTORED DEFAULT PROCEDURAL OCEAN', '#38bdf8');
       this.refresh();
     });
   }
@@ -525,7 +1010,7 @@ export class SpawnMapEditor {
   }
 
   _getClusterCanvasRadius(cluster, frame) {
-    const effR = getEffectiveClusterRadius(cluster);
+    const effR = getEffectiveClusterRadius(cluster, this.spawnField.defaultWorldScale);
     return Math.max(10, effR * frame.pxPerMeter);
   }
 
@@ -586,6 +1071,18 @@ export class SpawnMapEditor {
       if (e.button === 2) return;
       const { x, y } = this._getCanvasCoords(e);
       const frame = this._getFrame();
+      if (this.editorMode === 'islands' && this.islandEditor) {
+        this.islandEditor.handlePointerDown(
+          e,
+          x,
+          y,
+          frame,
+          (pos, isDir, f) => this._projectPosOrDir(pos, isDir, f),
+          (px, py, f) => this._unprojectToClusterCoord(px, py, f),
+          this.canvas
+        );
+        return;
+      }
       const hit = this._hitTestCluster(x, y, frame);
 
       if (hit) {
@@ -608,6 +1105,18 @@ export class SpawnMapEditor {
     this.canvas.addEventListener('pointermove', (e) => {
       const { x, y } = this._getCanvasCoords(e);
       const frame = this._getFrame();
+
+      if (this.editorMode === 'islands' && this.islandEditor) {
+        this.islandEditor.handlePointerMove(
+          x,
+          y,
+          frame,
+          (pos, isDir, f) => this._projectPosOrDir(pos, isDir, f),
+          (px, py, f) => this._unprojectToClusterCoord(px, py, f),
+          this.canvas
+        );
+        return;
+      }
 
       if (!this._dragState) {
         const hit = this._hitTestCluster(x, y, frame);
@@ -636,13 +1145,17 @@ export class SpawnMapEditor {
         c.radius = Math.max(12, Math.min(130, Math.round(meters)));
       }
 
-      const obs = this.getCrazyDelivery()?.getSpawnObstacles?.() || null;
+      const obs = this._getObstacleExclusions();
       this.spawnField.rebuildClusterSlots(c, obs);
       this.draw();
       this._updateInspectorReadoutsOnly(c);
     });
 
     const endDrag = (e) => {
+      if (this.editorMode === 'islands' && this.islandEditor) {
+        this.islandEditor.handlePointerUp(e, this.canvas);
+        return;
+      }
       if (!this._dragState) return;
       const st = this._dragState;
       this._dragState = null;
@@ -662,11 +1175,20 @@ export class SpawnMapEditor {
     this.canvas.addEventListener('dblclick', (e) => {
       const { x, y } = this._getCanvasCoords(e);
       const frame = this._getFrame();
+      if (this.editorMode === 'islands' && this.islandEditor) {
+        this.islandEditor.handleDoubleClick(
+          x,
+          y,
+          frame,
+          (pos, isDir, f) => this._projectPosOrDir(pos, isDir, f)
+        );
+        return;
+      }
       const hit = this._hitTestCluster(x, y, frame);
       if (!hit) return;
 
       const snap = this._captureSnapshot();
-      const obs = this.getCrazyDelivery()?.getSpawnObstacles?.() || null;
+      const obs = this._getObstacleExclusions();
       const src = hit.cluster;
       const p = this._getClusterCanvasPos(src, frame);
       const offX = p.x + 22 > this.cssWidth - 18 ? p.x - 22 : p.x + 22;
@@ -691,6 +1213,7 @@ export class SpawnMapEditor {
           respawnSec: src.respawnSec,
           stats: { ...(src.stats || {}) },
           spikeConfig: { ...(src.spikeConfig || {}) },
+          octopusConfig: { ...(src.octopusConfig || {}) },
         },
         obs
       );
@@ -723,7 +1246,7 @@ export class SpawnMapEditor {
         const snap = this._captureSnapshot();
         const step = e.deltaY < 0 ? 2 : -2;
         sel.radius = Math.max(12, Math.min(130, Math.round(sel.radius + step)));
-        const obs = this.getCrazyDelivery()?.getSpawnObstacles?.() || null;
+        const obs = this._getObstacleExclusions();
         this.spawnField.rebuildClusterSlots(sel, obs);
         this.spawnField.saveToStorage();
         this._pushUndo(snap);
@@ -765,8 +1288,14 @@ export class SpawnMapEditor {
       const frame = this._getFrame();
       const snap = this._captureSnapshot();
       const coord = this._unprojectToClusterCoord(x, y, frame);
-      const obs = this.getCrazyDelivery()?.getSpawnObstacles?.() || null;
-      const added = this.spawnField.addCluster({ enemyType: typeId, ...coord }, obs);
+      const obs = this._getObstacleExclusions();
+      const extra =
+        typeId === 'spikeWall' && this._lastSpikeConfig
+          ? { spikeConfig: { ...this._lastSpikeConfig } }
+          : typeId === 'octopus' && this._lastOctopusConfig
+            ? { octopusConfig: { ...this._lastOctopusConfig } }
+            : {};
+      const added = this.spawnField.addCluster({ enemyType: typeId, ...coord, ...extra }, obs);
       this._pushUndo(snap);
       this.visibleTypes.add(typeId);
       this.brushType = typeId;
@@ -839,29 +1368,41 @@ export class SpawnMapEditor {
     ctx.restore();
 
     // 2. Additive radial probability heatmap for all visible clusters
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    for (const c of this.spawnField.clusters) {
-      if (!c.enabled || !this.visibleTypes.has(c.enemyType)) continue;
-      const typeDef = SPAWN_ENEMY_TYPES[c.enemyType] || SPAWN_ENEMY_TYPES.pirate;
-      const p = this._getClusterCanvasPos(c, frame);
-      const r = this._getClusterCanvasRadius(c, frame);
-      const densityAlpha = Math.max(0.14, Math.min(0.62, 0.14 + (c.peakDensity / 6.0) * 0.45));
+    const isIslandMode = this.editorMode === 'islands' && this.islandEditor;
+    if (!isIslandMode || this.islandEditor.showClustersUnderlay) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      if (isIslandMode) ctx.globalAlpha = 0.28;
+      for (const c of this.spawnField.clusters) {
+        if (!c.enabled || !this.visibleTypes.has(c.enemyType)) continue;
+        const typeDef = SPAWN_ENEMY_TYPES[c.enemyType] || SPAWN_ENEMY_TYPES.pirate;
+        const p = this._getClusterCanvasPos(c, frame);
+        const r = this._getClusterCanvasRadius(c, frame);
+        const densityAlpha = Math.max(0.14, Math.min(0.62, 0.14 + (c.peakDensity / 6.0) * 0.45));
 
-      const grad = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r);
-      for (const stop of [0, 0.25, 0.5, 0.75, 1.0]) {
-        const wt = evalFalloffWeight(stop, c.falloff, c.falloffPower);
-        grad.addColorStop(stop, hexToRgba(typeDef.color, densityAlpha * wt));
+        const grad = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r);
+        for (const stop of [0, 0.25, 0.5, 0.75, 1.0]) {
+          const wt = evalFalloffWeight(stop, c.falloff, c.falloffPower);
+          grad.addColorStop(stop, hexToRgba(typeDef.color, densityAlpha * wt));
+        }
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+        ctx.fill();
       }
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.restore();
     }
-    ctx.restore();
 
-    // 3. Islands + safe-zone halos
-    for (const isl of CRAZY_ISLANDS) {
+    // 3. Islands + safe-zone halos (uses active mode's island provider!)
+    if (isIslandMode) {
+      if (this.showIslands) {
+        this.islandEditor.drawIslands(ctx, frame, (pos, isDir, f) => this._projectPosOrDir(pos, isDir, f));
+      }
+      this._updateCanvasHud();
+      return;
+    }
+    const islands = this.showIslands ? (this.getIslands?.() || ISLANDS) : [];
+    for (const isl of islands) {
       const pos = frame.kind === 'board'
         ? new THREE.Vector3((isl.boardFrac?.[0] || 0) * frame.half, 0, (isl.boardFrac?.[1] || 0) * frame.half)
         : isl.dir;
@@ -894,11 +1435,11 @@ export class SpawnMapEditor {
     }
 
     // 4. Live active enemies & placed obstacles (filtered by category/type visibility)
-    const crazy = this.getCrazyDelivery();
-    if (crazy?.active) {
+    const liveObs = this._getLiveObstacleVisuals();
+    if (liveObs) {
       if (this.visibleTypes.has('reef')) {
         ctx.fillStyle = 'rgba(148, 163, 184, 0.72)';
-        for (const r of crazy.reefs || []) {
+        for (const r of liveObs.reefs || []) {
           const pt = this._projectPosOrDir(frame.kind === 'board' ? r.position : r.up, frame.kind !== 'board', frame);
           ctx.beginPath();
           ctx.arc(pt.x, pt.y, 2.0, 0, Math.PI * 2);
@@ -908,7 +1449,7 @@ export class SpawnMapEditor {
       if (this.visibleTypes.has('spikeWall')) {
         ctx.strokeStyle = 'rgba(239, 68, 68, 0.85)';
         ctx.lineWidth = 1.6;
-        for (const sw of crazy.spikeWalls || []) {
+        for (const sw of liveObs.spikeWalls || []) {
           const pt = this._projectPosOrDir(frame.kind === 'board' ? sw.position : sw.up, frame.kind !== 'board', frame);
           ctx.beginPath();
           ctx.moveTo(pt.x - 3.5, pt.y);
@@ -918,10 +1459,22 @@ export class SpawnMapEditor {
       }
       if (this.visibleTypes.has('mortarFort')) {
         ctx.fillStyle = '#f97316';
-        for (const f of crazy.mortarForts || []) {
+        for (const f of liveObs.mortarForts || []) {
           if (!f.alive) continue;
           const pt = this._projectPosOrDir(frame.kind === 'board' ? f.position : f.up, frame.kind !== 'board', frame);
           ctx.fillRect(pt.x - 2.5, pt.y - 2.5, 5, 5);
+        }
+      }
+      if (this.visibleTypes.has('volcano')) {
+        ctx.fillStyle = '#ef4444';
+        for (const v of liveObs.volcanoes || []) {
+          const pt = this._projectPosOrDir(frame.kind === 'board' ? v.position : v.up, frame.kind !== 'board', frame);
+          ctx.beginPath();
+          ctx.moveTo(pt.x, pt.y - 4);
+          ctx.lineTo(pt.x - 3.5, pt.y + 3);
+          ctx.lineTo(pt.x + 3.5, pt.y + 3);
+          ctx.closePath();
+          ctx.fill();
         }
       }
     }
@@ -966,6 +1519,16 @@ export class SpawnMapEditor {
           ctx.fillStyle = '#22d3ee';
           ctx.beginPath();
           ctx.arc(pt.x, pt.y, 2.8, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      if (this.visibleTypes.has('sawShark')) {
+        for (const ss of monsters.sawSharks || []) {
+          if (!ss.alive) continue;
+          const pt = this._projectPosOrDir(frame.kind === 'board' ? ss.position : ss.up, frame.kind !== 'board', frame);
+          ctx.fillStyle = '#f97316';
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, 2.9, 0, Math.PI * 2);
           ctx.fill();
         }
       }
@@ -1080,37 +1643,63 @@ export class SpawnMapEditor {
 
   _updateCanvasHud() {
     if (!this.hudOverlay) return;
+    if (this.editorMode === 'islands' && this.islandEditor) {
+      this.hudOverlay.textContent = this.islandEditor.getHudText();
+      return;
+    }
     const sel = this.spawnField.getClusterById(this.selectedId);
     const diffInfo = this.getDifficultyInfo();
     const diffMult = diffInfo.enabled ? diffInfo.mult : 1.0;
     const diffTag = diffInfo.enabled ? `D${diffInfo.stage} · ${diffMult.toFixed(2)}×` : 'Manual';
-    const topoTag = isBoardMode() ? 'BOARD' : this.sphereView === 'globe' ? 'SPHERE · GLOBE' : 'SPHERE · SHIP';
+    const topoTag = isBoardMode()
+      ? `BOARD ${Math.round(getBoardHalfSize() * 2)}m`
+      : `${this.sphereView === 'globe' ? 'SPHERE' : 'SHIP'} R=${Math.round(getPlanetRadius())}m`;
+    const spdTag = `v=${Number(BASE_SHIP_STATS.shipSpeed || 9.6).toFixed(1)}`;
     if (!sel) {
       const totalExp = this.spawnField.clusters.reduce(
-        (acc, c) => acc + (c.enabled ? getClusterMetrics(c, true, diffMult).target : 0),
+        (acc, c) =>
+          acc +
+          (c.enabled
+            ? getClusterMetrics(c, true, diffMult, this.spawnField.defaultWorldScale).target
+            : 0),
         0
       );
-      this.hudOverlay.textContent = `${topoTag} · ${diffTag} · ${this.spawnField.clusters.length} clusters · ~${totalExp} total slots`;
+      this.hudOverlay.textContent = `${topoTag} · ${spdTag} · ${diffTag} · ${this.spawnField.clusters.length} clusters · ~${totalExp} slots`;
       return;
     }
-    const m = getClusterMetrics(sel, true, diffMult);
+    const m = getClusterMetrics(sel, true, diffMult, this.spawnField.defaultWorldScale);
     const active = this.spawnField.getActiveCountForCluster(sel.id);
     this.hudOverlay.textContent =
       `${sel.label} · ${diffTag} · r=${Math.round(m.radius)}m · ${Math.round(m.area).toLocaleString()} m² · ~${m.target} slots (${active} live)`;
+  }
+
+  _getLiveCountForCluster(cluster) {
+    if (!cluster) return 0;
+    const typeDef = SPAWN_ENEMY_TYPES[cluster.enemyType];
+    if (typeDef?.isObstacle) {
+      const liveObs = this._getLiveObstacleVisuals();
+      if (!liveObs) return 0;
+      if (cluster.enemyType === 'reef') return (liveObs.reefs || []).filter((x) => x.clusterId === cluster.id).length;
+      if (cluster.enemyType === 'spikeWall') return (liveObs.spikeWalls || []).filter((x) => x.clusterId === cluster.id).length;
+      if (cluster.enemyType === 'mortarFort') return (liveObs.mortarForts || []).filter((x) => x.alive && x.clusterId === cluster.id).length;
+      if (cluster.enemyType === 'volcano') return (liveObs.volcanoes || []).filter((x) => x.clusterId === cluster.id).length;
+      return 0;
+    }
+    return this.spawnField.getActiveCountForCluster(cluster.id);
   }
 
   _updateInspectorReadoutsOnly(c) {
     if (!c) return;
     const diffInfo = this.getDifficultyInfo();
     const diffMult = diffInfo.enabled ? diffInfo.mult : 1.0;
-    const m = getClusterMetrics(c, true, diffMult);
+    const m = getClusterMetrics(c, true, diffMult, this.spawnField.defaultWorldScale);
     const radEl = this.inspector.querySelector('[data-sm-field="radius"]');
     const radVal = this.inspector.querySelector('[data-sm-val="radius"]');
     if (radEl) radEl.value = String(c.radius);
     if (radVal) radVal.textContent = `${c.radius}m`;
     const summaryEl = this.inspector.querySelector('.sm-metrics-box');
     if (summaryEl) {
-      const active = this.spawnField.getActiveCountForCluster(c.id);
+      const active = this._getLiveCountForCluster(c);
       summaryEl.innerHTML = `
         <span>Area: <strong>${Math.round(m.area).toLocaleString()} m²</strong></span>
         <span>2D avgW: <strong>${m.avgWeight.toFixed(2)}</strong></span>
@@ -1137,16 +1726,23 @@ export class SpawnMapEditor {
     const items = SPAWN_ENEMY_TYPE_LIST.filter((t) => t.category === this.activeCategory);
     for (const def of items) {
       const card = document.createElement('div');
-      card.className = 'sm-palette-item';
+      card.className = `sm-palette-item${this.brushType === def.id ? ' active' : ''}`;
       card.draggable = true;
       card.dataset.spawnType = def.id;
       card.style.setProperty('--sm-color', def.color);
-      card.title = `Drag ${def.label} onto map to place · Double-click to select all on map`;
+      card.title = `Click to select for 📍 Here / 🧭 Ahead · Drag onto map · Double-click to select all`;
       card.innerHTML = `
         <span class="sm-drag-grip">⠿</span>
         <span class="sm-item-icon">${def.icon}</span>
         <span class="sm-item-name">${def.label}</span>
       `;
+
+      card.addEventListener('click', () => {
+        this.brushType = def.id;
+        grid.querySelectorAll('.sm-palette-item').forEach((el) => {
+          el.classList.toggle('active', el.dataset.spawnType === def.id);
+        });
+      });
 
       card.addEventListener('dragstart', (e) => {
         this._paletteDragType = def.id;
@@ -1199,9 +1795,9 @@ export class SpawnMapEditor {
 
     const diffInfo = this.getDifficultyInfo();
     const diffMult = diffInfo.enabled ? diffInfo.mult : 1.0;
-    const m = getClusterMetrics(c, true, diffMult);
+    const m = getClusterMetrics(c, true, diffMult, this.spawnField.defaultWorldScale);
     const active = selectedList.reduce(
-      (sum, item) => sum + this.spawnField.getActiveCountForCluster(item.id),
+      (sum, item) => sum + this._getLiveCountForCluster(item),
       0
     );
 
@@ -1254,6 +1850,16 @@ export class SpawnMapEditor {
     `;
     this.inspector.appendChild(metricsBox);
 
+    const goToInspBtn = document.createElement('button');
+    goToInspBtn.type = 'button';
+    goToInspBtn.className = 'sm-goto-insp-btn';
+    goToInspBtn.textContent = '⛵ Move Ship to Cluster';
+    const player = this.getPlayer();
+    goToInspBtn.disabled = !player || !player.alive;
+    goToInspBtn.title = 'Teleport your ship directly to this cluster area';
+    goToInspBtn.addEventListener('click', () => this.goToSelectedCluster());
+    this.inspector.appendChild(goToInspBtn);
+
     const addSection = (title) => {
       const s = document.createElement('div');
       s.className = 'sm-sec-title';
@@ -1283,7 +1889,7 @@ export class SpawnMapEditor {
       });
       input.addEventListener('input', () => {
         const v = parseFloat(input.value);
-        const obs = rebuildSlots ? (this.getCrazyDelivery()?.getSpawnObstacles?.() || null) : null;
+        const obs = rebuildSlots ? this._getObstacleExclusions() : null;
         for (const item of selectedList) {
           if (isStat) item.stats[field] = v;
           else item[field] = v;
@@ -1292,6 +1898,7 @@ export class SpawnMapEditor {
         valEl.textContent = format(v);
         this.draw();
         this._updateInspectorReadoutsOnly(c);
+        this.onMutate?.();
       });
       input.addEventListener('change', () => {
         if (this._sliderSnapshot) {
@@ -1330,7 +1937,7 @@ export class SpawnMapEditor {
     }
     fallSel.addEventListener('change', () => {
       const snap = this._captureSnapshot();
-      const obs = this.getCrazyDelivery()?.getSpawnObstacles?.() || null;
+      const obs = this._getObstacleExclusions();
       for (const item of selectedList) {
         item.falloff = fallSel.value;
         this.spawnField.rebuildClusterSlots(item, obs);
@@ -1359,13 +1966,14 @@ export class SpawnMapEditor {
       addSlider({ label: 'Dmg Mult', field: 'damageMult', min: 0.3, max: 3.0, step: 0.05, value: c.stats.damageMult, format: (v) => `${v.toFixed(2)}×`, isStat: true });
       addSlider({ label: 'Aggro', field: 'aggroRange', min: 18, max: 95, step: 2, value: c.stats.aggroRange, format: (v) => `${Math.round(v)}m`, isStat: true });
       addSlider({ label: 'Time Bonus', field: 'timeRewardBonus', min: 0, max: 20, step: 1, value: c.stats.timeRewardBonus, format: (v) => `+${Math.round(v)}s`, isStat: true });
+      addSlider({ label: 'Gem Mult', field: 'gemMult', min: 0, max: 2.5, step: 0.1, value: c.stats.gemMult ?? 1.0, format: (v) => `${v.toFixed(1)}×`, isStat: true });
     } else if (c.enemyType === 'mortarFort') {
       addSection('FORT ATTRIBUTES');
       addSlider({ label: 'HP Mult', field: 'hpMult', min: 0.3, max: 3.0, step: 0.05, value: c.stats.hpMult, format: (v) => `${v.toFixed(2)}×`, isStat: true });
       addSlider({ label: 'Fire Range', field: 'aggroRange', min: 24, max: 95, step: 2, value: c.stats.aggroRange, format: (v) => `${Math.round(v)}m`, isStat: true });
     } else if (c.enemyType === 'spikeWall') {
       if (!c.spikeConfig) {
-        c.spikeConfig = { rotateMode: 'switch', spikeScale: 1.0, rotateSpeed: 1.0, intervalSec: 3.5, intervalAngleDeg: 90 };
+        c.spikeConfig = { rotateMode: 'switch', spikeScale: 1.0, minDistMult: 1.15, rotateSpeed: 1.0, intervalSec: 3.5, intervalAngleDeg: 90 };
       }
       const sc = c.spikeConfig;
       addSection('SPIKE WALL SETTINGS');
@@ -1391,9 +1999,12 @@ export class SpawnMapEditor {
         const snap = this._captureSnapshot();
         for (const item of selectedList) {
           if (!item.spikeConfig) {
-            item.spikeConfig = { rotateMode: 'switch', spikeScale: 1.0, rotateSpeed: 1.0, intervalSec: 3.5, intervalAngleDeg: 90 };
+            item.spikeConfig = { rotateMode: 'switch', spikeScale: 1.0, minDistMult: 1.15, rotateSpeed: 1.0, intervalSec: 3.5, intervalAngleDeg: 90 };
           }
           item.spikeConfig.rotateMode = modeSel.value;
+        }
+        if (selectedList[0]?.spikeConfig) {
+          this._lastSpikeConfig = { ...selectedList[0].spikeConfig };
         }
         this.spawnField.saveToStorage();
         this._pushUndo(snap);
@@ -1416,6 +2027,7 @@ export class SpawnMapEditor {
         input.value = String(value);
         const valEl = document.createElement('span');
         valEl.className = 'sm-val';
+        valEl.dataset.spikeVal = field;
         valEl.textContent = format(value);
         input.addEventListener('pointerdown', () => {
           this._sliderSnapshot = this._captureSnapshot();
@@ -1424,11 +2036,22 @@ export class SpawnMapEditor {
           const v = parseFloat(input.value);
           for (const item of selectedList) {
             if (!item.spikeConfig) {
-              item.spikeConfig = { rotateMode: 'switch', spikeScale: 1.0, rotateSpeed: 1.0, intervalSec: 3.5, intervalAngleDeg: 90 };
+              item.spikeConfig = { rotateMode: 'switch', spikeScale: 1.0, minDistMult: 1.15, rotateSpeed: 1.0, intervalSec: 3.5, intervalAngleDeg: 90 };
             }
             item.spikeConfig[field] = v;
+            this.onSpikeClusterLive?.(item);
+          }
+          if (selectedList[0]?.spikeConfig) {
+            this._lastSpikeConfig = { ...selectedList[0].spikeConfig };
           }
           valEl.textContent = format(v);
+          if (field === 'spikeScale') {
+            const minDistValEl = this.inspector.querySelector('[data-spike-val="minDistMult"]');
+            if (minDistValEl) {
+              const md = Number(sc.minDistMult ?? 1.15);
+              minDistValEl.textContent = `${md.toFixed(2)}× (${Math.round(18.5 * v * md)}m)`;
+            }
+          }
         });
         input.addEventListener('change', () => {
           if (this._sliderSnapshot) {
@@ -1436,13 +2059,13 @@ export class SpawnMapEditor {
             this._sliderSnapshot = null;
           }
           this.spawnField.saveToStorage();
-          this.onMutate?.();
         });
         row.append(span, input, valEl);
         this.inspector.appendChild(row);
       };
 
       addSpikeSlider({ label: 'Spike Scale', field: 'spikeScale', min: 0.4, max: 2.2, step: 0.1, value: sc.spikeScale, format: (v) => `${v.toFixed(1)}×` });
+      addSpikeSlider({ label: 'Min Distance', field: 'minDistMult', min: 0.8, max: 2.5, step: 0.05, value: sc.minDistMult ?? 1.15, format: (v) => `${v.toFixed(2)}× (${Math.round(18.5 * (sc.spikeScale ?? 1.0) * v)}m)` });
       addSpikeSlider({ label: 'Rot Speed', field: 'rotateSpeed', min: 0.2, max: 4.0, step: 0.1, value: sc.rotateSpeed, format: (v) => `${v.toFixed(1)}` });
       if (sc.rotateMode === 'interval') {
         addSpikeSlider({ label: 'Interval', field: 'intervalSec', min: 0.5, max: 15.0, step: 0.5, value: sc.intervalSec, format: (v) => `${v.toFixed(1)}s` });
@@ -1450,7 +2073,340 @@ export class SpawnMapEditor {
       if (sc.rotateMode === 'interval' || sc.rotateMode === 'switch') {
         addSpikeSlider({ label: 'Rot Angle', field: 'intervalAngleDeg', min: 15, max: 180, step: 15, value: sc.intervalAngleDeg, format: (v) => `${Math.round(v)}°` });
       }
+      addSlider({ label: 'Gem Mult', field: 'gemMult', min: 0, max: 2.5, step: 0.1, value: c.stats?.gemMult ?? 1.0, format: (v) => `${v.toFixed(1)}×`, isStat: true });
     }
+
+    if (c.enemyType === 'volcano') {
+      if (!c.volcanoConfig) {
+        c.volcanoConfig = { scale: 1.0, minDistMult: 1.5, stoneCount: 5, eruptInterval: 6.5, maxRange: 46 };
+      }
+      const vc = c.volcanoConfig;
+      addSection('VOLCANO SETTINGS');
+      const addVolcSlider = ({ label, field, min, max, step, value, format }) => {
+        const row = document.createElement('label');
+        row.className = 'sm-row';
+        const lbl = document.createElement('span');
+        lbl.textContent = label;
+        const input = document.createElement('input');
+        input.type = 'range';
+        input.min = String(min);
+        input.max = String(max);
+        input.step = String(step);
+        input.value = String(value);
+        const valEl = document.createElement('span');
+        valEl.className = 'sm-val';
+        valEl.dataset.volcVal = field;
+        valEl.textContent = format(Number(value));
+        input.addEventListener('pointerdown', () => {
+          this._sliderSnapshot = this._captureSnapshot();
+        });
+        input.addEventListener('input', () => {
+          const v = Number(input.value);
+          for (const item of selectedList) {
+            if (!item.volcanoConfig) item.volcanoConfig = { scale: 1.0, minDistMult: 1.5, stoneCount: 5, eruptInterval: 6.5, maxRange: 46 };
+            item.volcanoConfig[field] = v;
+            this.getCrazyDelivery?.()?.obstacles?.updateVolcanoClusterLive?.(item);
+          }
+          valEl.textContent = format(v);
+          if (field === 'scale') {
+            const mdEl = this.inspector.querySelector('[data-volc-val="minDistMult"]');
+            if (mdEl) {
+              const md = Number(vc.minDistMult ?? 1.5);
+              mdEl.textContent = `${md.toFixed(2)}× (${Math.round(14.4 * v * md)}m)`;
+            }
+          }
+          this._updateInspectorReadoutsOnly(c);
+          this.draw();
+        });
+        input.addEventListener('change', () => {
+          this.spawnField.saveToStorage();
+          if (this._sliderSnapshot) {
+            this._pushUndo(this._sliderSnapshot);
+            this._sliderSnapshot = null;
+          }
+          this.onMutate?.();
+        });
+        row.append(lbl, input, valEl);
+        this.inspector.appendChild(row);
+      };
+      addVolcSlider({ label: 'Scale', field: 'scale', min: 0.6, max: 2.4, step: 0.1, value: vc.scale ?? 1.0, format: (v) => `${v.toFixed(1)}×` });
+      addVolcSlider({ label: 'Min Distance', field: 'minDistMult', min: 0.8, max: 12.0, step: 0.1, value: vc.minDistMult ?? 1.5, format: (v) => `${v.toFixed(2)}× (${Math.round(14.4 * (vc.scale ?? 1.0) * v)}m)` });
+      addVolcSlider({ label: 'Stones', field: 'stoneCount', min: 2, max: 10, step: 1, value: vc.stoneCount ?? 5, format: (v) => `${Math.round(v)}` });
+      addVolcSlider({ label: 'Interval', field: 'eruptInterval', min: 2.5, max: 16.0, step: 0.5, value: vc.eruptInterval ?? 6.5, format: (v) => `${v.toFixed(1)}s` });
+      addVolcSlider({ label: 'Max Range', field: 'maxRange', min: 20, max: 90, step: 2, value: vc.maxRange ?? 46, format: (v) => `${Math.round(v)}m` });
+    }
+
+    if (c.enemyType === 'octopus') {
+      if (!c.octopusConfig) {
+        c.octopusConfig = { minDistMult: 2.0 };
+      }
+      const oc = c.octopusConfig;
+      addSection('OCTOPUS SETTINGS');
+      const octoDiam = OCTOPUS_BASE_DIAMETER * Math.max(0.4, Math.min(4.0, Number(BASE_SHIP_STATS.octopusScale) || 1.0));
+      const row = document.createElement('label');
+      row.className = 'sm-row';
+      row.title = 'Minimum spacing between Octopuses in this cluster (in multiples of Octopus body diameter)';
+      const lbl = document.createElement('span');
+      lbl.textContent = 'Min Distance';
+      const input = document.createElement('input');
+      input.type = 'range';
+      input.min = '0.5';
+      input.max = '8.0';
+      input.step = '0.25';
+      input.value = String(oc.minDistMult ?? 2.0);
+      const valEl = document.createElement('span');
+      valEl.className = 'sm-val';
+      const fmtOcto = (v) => {
+        const curDiam = OCTOPUS_BASE_DIAMETER * Math.max(0.4, Math.min(4.0, Number(BASE_SHIP_STATS.octopusScale) || 1.0));
+        return `${v.toFixed(2)}× (${Math.round(v * curDiam)}m)`;
+      };
+      valEl.textContent = fmtOcto(Number(oc.minDistMult ?? 2.0));
+      input.addEventListener('pointerdown', () => {
+        this._sliderSnapshot = this._captureSnapshot();
+      });
+      input.addEventListener('input', () => {
+        const v = Number(input.value);
+        const obs = this._getObstacleExclusions();
+        for (const item of selectedList) {
+          if (!item.octopusConfig) item.octopusConfig = { minDistMult: 2.0 };
+          item.octopusConfig.minDistMult = v;
+          this.spawnField.rebuildClusterSlots(item, obs);
+        }
+        this._lastOctopusConfig = { minDistMult: v };
+        valEl.textContent = fmtOcto(v);
+        this.draw();
+        this.onMutate?.();
+      });
+      input.addEventListener('change', () => {
+        this.spawnField.saveToStorage();
+        if (this._sliderSnapshot) {
+          this._pushUndo(this._sliderSnapshot);
+          this._sliderSnapshot = null;
+        }
+        this.onMutate?.();
+        this.refresh();
+      });
+      row.append(lbl, input, valEl);
+      this.inspector.appendChild(row);
+      const unitNote = document.createElement('div');
+      unitNote.className = 'sm-hint';
+      unitNote.textContent = `1.0× = 1 Octopus size (${octoDiam.toFixed(1)}m at current Scale)`;
+      this.inspector.appendChild(unitNote);
+    }
+  }
+
+  setLiveMode(enabled) {
+    this.liveMode = Boolean(enabled);
+    this.btnLive?.classList.toggle('active', this.liveMode);
+    this.liveBar?.classList.toggle('hidden', !this.liveMode);
+    if (!this.liveMode && this.pauseWhileLive) {
+      this.pauseWhileLive = false;
+      if (this.chkLivePause) this.chkLivePause.checked = false;
+      this.onToggleLivePause?.(false);
+    }
+    this.onLiveModeChange?.(this.liveMode);
+    if (this.liveMode) {
+      this._lastOverlapKey = '';
+      this.syncWithPlayerLocation();
+    }
+    this.refresh();
+  }
+
+  dropClusterAtShip(ahead = false) {
+    const player = this.getPlayer();
+    if (!player) {
+      this.onToast?.('Start playing to drop clusters at your ship!', '#94a3b8');
+      return null;
+    }
+    const board = isBoardMode();
+    const R = getPlanetRadius();
+    const target = player.position.clone();
+    if (ahead && player.forward) {
+      const spd = Math.max(8, Number(BASE_SHIP_STATS.shipSpeed || 9.6));
+      const leadDist = Math.max(22, Math.min(68, spd * 2.5));
+      if (board) {
+        const half = getBoardHalfSize() - 10;
+        target.x = Math.max(-half, Math.min(half, target.x + player.forward.x * leadDist));
+        target.z = Math.max(-half, Math.min(half, target.z + player.forward.z * leadDist));
+        target.y = 0;
+      } else {
+        target.addScaledVector(player.forward, leadDist).normalize().multiplyScalar(R);
+      }
+    }
+    const coords = this.spawnField.worldPointToCoords(target);
+    const snap = this._captureSnapshot();
+    const obs = this._getObstacleExclusions();
+    const def = SPAWN_ENEMY_TYPES[this.brushType] || SPAWN_ENEMY_TYPES.pirate;
+    const extra =
+      def.id === 'spikeWall' && this._lastSpikeConfig
+        ? { spikeConfig: { ...this._lastSpikeConfig } }
+        : def.id === 'octopus' && this._lastOctopusConfig
+          ? { octopusConfig: { ...this._lastOctopusConfig } }
+          : {};
+    const created = this.spawnField.addCluster(
+      {
+        enemyType: def.id,
+        dir: coords.dir,
+        boardFrac: coords.boardFrac,
+        ...extra,
+      },
+      obs
+    );
+    this._pushUndo(snap);
+    this._setSingleSelection(created.id);
+    this.visibleTypes.add(def.id);
+    this.onMutate?.();
+    if (!def.isObstacle) {
+      this.onRespawnCluster?.(created);
+    }
+    this.onToast?.(
+      `${ahead ? '🧭 DROPPED AHEAD' : '📍 DROPPED HERE'}: ${def.icon} ${created.label}`,
+      def.color
+    );
+    this.refresh();
+    return created;
+  }
+
+  syncWithPlayerLocation() {
+    if (!this.liveMode) return;
+    const player = this.getPlayer();
+    if (!player || !player.alive) return;
+    if (this.editorMode === 'islands' && this.islandEditor && this.islandField) {
+      let best = null;
+      let bestD = Infinity;
+      const board = isBoardMode();
+      const half = getBoardHalfSize();
+      for (const isl of this.islandField.islands) {
+        const d = board
+          ? Math.hypot((isl.boardFrac?.[0] || 0) * half - player.position.x, (isl.boardFrac?.[1] || 0) * half - player.position.z)
+          : Math.acos(Math.max(-1, Math.min(1, isl.dir.dot(player.up)))) * getPlanetRadius();
+        if (d < bestD) {
+          bestD = d;
+          best = isl;
+        }
+      }
+      if (!this.lockSelection && best && best.id !== this.islandEditor.selectedId) {
+        this.islandEditor.selectedId = best.id;
+        this.islandEditor._renderList();
+        this.islandEditor._renderInspector();
+      }
+      const key = `isl|${best?.id || ''}|${Math.round(bestD / 5)}`;
+      if (key === this._lastOverlapKey || !this.liveOverlapsEl) return;
+      this._lastOverlapKey = key;
+      this.liveOverlapsEl.innerHTML = '';
+      if (best) {
+        const pill = document.createElement('button');
+        pill.type = 'button';
+        pill.className = 'sm-live-pill active';
+        pill.style.setProperty('--sm-color', best.color || '#facc15');
+        pill.textContent = `🏝️ ${best.name} (${Math.round(bestD)}m)`;
+        pill.addEventListener('click', () => {
+          this.islandEditor.selectedId = best.id;
+          this.refresh();
+        });
+        this.liveOverlapsEl.appendChild(pill);
+      }
+      return;
+    }
+    const hits = this.spawnField.getClustersAtPoint(player.position);
+    if (!this.lockSelection && hits.length > 0 && !hits.some((h) => h.id === this.selectedId)) {
+      this._setSingleSelection(hits[0].id);
+      this._renderInspector();
+    }
+    const key = `${this.selectedId}|${hits.map((h) => h.id).join(',')}`;
+    if (key === this._lastOverlapKey || !this.liveOverlapsEl) return;
+    this._lastOverlapKey = key;
+    this.liveOverlapsEl.innerHTML = '';
+    if (hits.length === 0) {
+      const hint = document.createElement('span');
+      hint.className = 'sm-live-hint';
+      hint.textContent = 'Open water — sail into a zone or click 📍 Here / 🧭 Ahead';
+      this.liveOverlapsEl.appendChild(hint);
+      return;
+    }
+    for (const c of hits) {
+      const def = SPAWN_ENEMY_TYPES[c.enemyType] || SPAWN_ENEMY_TYPES.pirate;
+      const pill = document.createElement('button');
+      pill.type = 'button';
+      pill.className = `sm-live-pill${c.id === this.selectedId ? ' active' : ''}`;
+      pill.style.setProperty('--sm-color', def.color);
+      pill.textContent = `${def.icon} ${c.label}`;
+      pill.addEventListener('click', () => {
+        this._setSingleSelection(c.id);
+        this._lastOverlapKey = '';
+        this.refresh();
+      });
+      this.liveOverlapsEl.appendChild(pill);
+    }
+  }
+
+  setActiveTab(tabId = 'obstacles') {
+    const isIsl = tabId === 'islands' && Boolean(this.islandEditor);
+    this.activeCategory = isIsl ? 'islands' : tabId;
+    this.editorMode = isIsl ? 'islands' : 'clusters';
+    this.paletteEl?.classList.toggle('hidden', isIsl);
+    this.inspector?.classList.toggle('hidden', isIsl);
+    if (isIsl) {
+      this.savesDrawer?.classList.add('hidden');
+      this._saveDrawerOpen = false;
+    } else {
+      this.islandEditor?.toggleSaveDrawer(false);
+    }
+    this.islandEditor?.setVisible(isIsl);
+    for (const [id, btn] of this.catTabBtns.entries()) {
+      btn.classList.toggle('active', id === this.activeCategory);
+    }
+    if (this.btnPopulate) {
+      this.btnPopulate.textContent = isIsl ? '🎲 +4' : '🎲 Populate';
+      this.btnPopulate.title = isIsl
+        ? 'Add 4 islands into the largest open ocean gaps'
+        : 'Procedurally populate a challenging ocean scaled to current Ship Speed and Map Size';
+    }
+    if (this.btnRespawn) {
+      this.btnRespawn.textContent = isIsl ? '↻ Rebuild' : '⚡ Respawn';
+      this.btnRespawn.title = isIsl
+        ? 'Rebuild 3D island meshes & water shore foam'
+        : 'Rebuild slots & respawn nearby clusters';
+    }
+    if (this.btnSaveSetting) {
+      this.btnSaveSetting.title = isIsl
+        ? 'Save Island layout as a named file'
+        : 'Save current Spawn Map as a named file';
+    }
+    if (this.btnLoadSetting) {
+      this.btnLoadSetting.title = isIsl
+        ? 'Open saved Island layouts'
+        : 'Open Saved Maps manager to load/manage multiple saved files';
+    }
+    this._lastOverlapKey = '';
+    this.refresh();
+  }
+
+  setEditorMode(mode = 'clusters') {
+    if (mode === 'islands') {
+      this.setActiveTab('islands');
+    } else {
+      this.setActiveTab(this.activeCategory === 'islands' ? 'obstacles' : this.activeCategory);
+    }
+  }
+
+  getSelectedRingInfo() {
+    if (this.editorMode === 'islands' && this.islandEditor) {
+      const isl = this.islandField?.getById(this.islandEditor.selectedId);
+      if (!isl) return null;
+      const pos = isBoardMode()
+        ? new THREE.Vector3((isl.boardFrac?.[0] || 0) * getBoardHalfSize(), 0, (isl.boardFrac?.[1] || 0) * getBoardHalfSize())
+        : isl.dir.clone().multiplyScalar(getPlanetRadius());
+      const up = isBoardMode() ? new THREE.Vector3(0, 1, 0) : isl.dir.clone();
+      return { pos, up, radius: isl.radius + 4, color: isl.color || '#facc15', enabled: true };
+    }
+    const c = this.spawnField.getClusterById(this.selectedId);
+    if (!c) return null;
+    const def = SPAWN_ENEMY_TYPES[c.enemyType] || SPAWN_ENEMY_TYPES.pirate;
+    const pos = this.spawnField.getClusterWorldCenter(c, new THREE.Vector3());
+    const up = isBoardMode() ? new THREE.Vector3(0, 1, 0) : pos.clone().normalize();
+    const radius = getEffectiveClusterRadius(c, this.spawnField.defaultWorldScale);
+    return { pos, up, radius, color: def.color || '#38bdf8', enabled: c.enabled !== false };
   }
 
   refresh() {
@@ -1463,6 +2419,11 @@ export class SpawnMapEditor {
     }
     for (const [id, pill] of this.layerPills.entries()) {
       pill.classList.toggle('active', this.visibleTypes.has(id));
+    }
+    const islChk = this.catTabChecks?.get('islands');
+    if (islChk) islChk.checked = Boolean(this.showIslands);
+    for (const [id, btn] of this.catTabBtns.entries()) {
+      btn.classList.toggle('active', id === this.activeCategory);
     }
     for (const cat of SPAWN_CATEGORIES) {
       const chk = this.catTabChecks?.get(cat.id);
@@ -1482,6 +2443,18 @@ export class SpawnMapEditor {
       }
     }
     this._syncUndoButtons();
+    this._syncSaveLoadButtons();
+    const titleEl = this.container.ownerDocument.getElementById('spawn-map-float-title');
+    if (titleEl) {
+      titleEl.textContent = `🗺️ MAP EDITOR (${this.getModeLabel()})`;
+    }
+    if (this.editorMode === 'islands' && this.islandEditor) {
+      this.islandEditor._renderList();
+      this.islandEditor._renderInspector();
+      this.islandEditor._syncToolBtns();
+      this.draw();
+      return;
+    }
     this._renderPalette();
     this._renderInspector();
     this.draw();

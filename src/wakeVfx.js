@@ -107,11 +107,14 @@ export function getSprayTexture() {
  */
 export function getFoamPuffTexture() {
   if (sharedFoamPuffTex) return sharedFoamPuffTex;
+  const size = 512;
   const c = document.createElement('canvas');
-  c.width = 128;
-  c.height = 128;
+  c.width = size;
+  c.height = size;
   const ctx = c.getContext('2d');
-  ctx.clearRect(0, 0, 128, 128);
+  ctx.clearRect(0, 0, size, size);
+  ctx.save();
+  ctx.scale(4, 4);
 
   // Soft ice-blue outer rim / cel underside
   const lobes = [
@@ -136,7 +139,23 @@ export function getFoamPuffTexture() {
     ctx.fill();
   }
 
+  // Subtle high-res rim micro-bubbles for extra crispness up close
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.75)';
+  const flecks = [
+    [22, 42, 4.2], [96, 44, 3.8], [32, 86, 3.5], [96, 82, 3.2],
+    [48, 22, 3.0], [82, 28, 3.4], [58, 102, 2.8], [108, 62, 2.6],
+  ];
+  for (const [fx, fy, fr] of flecks) {
+    ctx.beginPath();
+    ctx.arc(fx, fy, fr, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+
   sharedFoamPuffTex = new THREE.CanvasTexture(c);
+  sharedFoamPuffTex.generateMipmaps = true;
+  sharedFoamPuffTex.minFilter = THREE.LinearMipmapLinearFilter;
+  sharedFoamPuffTex.magFilter = THREE.LinearFilter;
   sharedFoamPuffTex.needsUpdate = true;
   return sharedFoamPuffTex;
 }

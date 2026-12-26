@@ -5,6 +5,24 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 5173);
+const SHARED_STORAGE_FILE = path.join(__dirname, 'saved_settings.json');
+
+function readSharedStorage() {
+  try {
+    if (!fs.existsSync(SHARED_STORAGE_FILE)) return {};
+    const raw = fs.readFileSync(SHARED_STORAGE_FILE, 'utf8');
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeSharedStorage(obj) {
+  const tmp = `${SHARED_STORAGE_FILE}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(obj, null, 2), 'utf8');
+  fs.renameSync(tmp, SHARED_STORAGE_FILE);
+}
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -22,6 +40,51 @@ const MIME = {
 
 const server = http.createServer((req, res) => {
   const urlPath = (req.url || '/').split('?')[0];
+
+  // Shared local settings persistence across browsers (Chrome, Edge, Antigravity)
+  if (urlPath === '/api/storage') {
+    if (req.method === 'GET') {
+      const data = readSharedStorage();
+      const body = JSON.stringify(data);
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'Content-Length': Buffer.byteLength(body),
+      });
+      res.end(body);
+      return;
+    }
+    if (req.method === 'POST') {
+      let raw = '';
+      req.on('data', (chunk) => {
+        raw += chunk;
+        if (raw.length > 10 * 1024 * 1024) req.destroy();
+      });
+      req.on('end', () => {
+        try {
+          const payload = JSON.parse(raw || '{}');
+          const store = readSharedStorage();
+          if (payload.bulk && typeof payload.bulk === 'object') {
+            for (const [k, v] of Object.entries(payload.bulk)) {
+              if (typeof v === 'string') store[k] = v;
+            }
+          } else if (typeof payload.removeKey === 'string') {
+            delete store[payload.removeKey];
+          } else if (typeof payload.key === 'string' && typeof payload.value === 'string') {
+            store[payload.key] = payload.value;
+          }
+          writeSharedStorage(store);
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end('{"ok":true}');
+        } catch {
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end('{"ok":false}');
+        }
+      });
+      return;
+    }
+  }
+
   let filePath = path.join(__dirname, urlPath === '/' ? 'index.html' : urlPath);
 
   if (!filePath.startsWith(__dirname)) {

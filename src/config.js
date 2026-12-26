@@ -9,9 +9,20 @@ function norm(x, y, z) {
   return new THREE.Vector3(x, y, z).normalize();
 }
 
+export const MAX_WATER_ISLANDS = 48;
+
+export const ISLAND_THEMES = {
+  harbor: { label: 'Harbor', color: '#facc15', icon: '⚓' },
+  foundry: { label: 'Foundry', color: '#fb923c', icon: '⚒️' },
+  lagoon: { label: 'Lagoon', color: '#38bdf8', icon: '🐚' },
+  citadel: { label: 'Citadel', color: '#c084fc', icon: '🏰' },
+  garden: { label: 'Garden', color: '#4ade80', icon: '🌴' },
+  market: { label: 'Market', color: '#f472b6', icon: '🏮' },
+};
+
 const BASE_ISLANDS = [
   // Single cozy lighthouse harbor island on the ocean planet
-  { dir: norm(0.42, 0.78, -0.46), radius: 17, height: 12, hasLighthouse: true, palms: 7, name: 'Harbor Port', color: '#facc15', boardFrac: [0, 0] },
+  { id: 'isl_base_harbor', dir: norm(0.42, 0.78, -0.46), radius: 17, height: 12, hasLighthouse: true, palms: 7, name: 'Harbor Port', theme: 'harbor', color: '#facc15', pierAngle: 0, seed: 0, boardFrac: [0, 0] },
 ];
 
 export const ISLANDS = [...BASE_ISLANDS];
@@ -23,30 +34,32 @@ function fibSphereDir(i, n, yawOffset = 0.4) {
   return norm(Math.cos(phi) * r, y, Math.sin(phi) * r);
 }
 
-const CRAZY_ISLAND_DEFS = [
-  { radius: 17, height: 12, hasLighthouse: true, palms: 7, name: 'Harbor Port', theme: 'harbor', color: '#facc15', boardFrac: [-0.66, -0.62] },
-  { radius: 13, height: 10, hasLighthouse: false, palms: 5, name: 'Foundry Atoll', theme: 'foundry', color: '#fb923c', boardFrac: [0.64, -0.64] },
-  { radius: 12, height: 9, hasLighthouse: false, palms: 6, name: 'Coral Lagoon', theme: 'lagoon', color: '#38bdf8', boardFrac: [-0.70, 0.48] },
-  { radius: 11, height: 11, hasLighthouse: false, palms: 4, name: 'Watchtower Rock', theme: 'citadel', color: '#c084fc', boardFrac: [0.06, 0.72] },
-  { radius: 13, height: 9, hasLighthouse: false, palms: 8, name: 'Emerald Cay', theme: 'garden', color: '#4ade80', boardFrac: [0.68, 0.56] },
-  { radius: 12, height: 10, hasLighthouse: false, palms: 5, name: "Smuggler's Cove", theme: 'market', color: '#f472b6', boardFrac: [0.14, -0.14] },
-  { radius: 11, height: 10, hasLighthouse: false, palms: 5, name: 'Suncrest Bastion', theme: 'citadel', color: '#fbbf24', boardFrac: [-0.28, 0.28] },
-  { radius: 11, height: 9, hasLighthouse: false, palms: 6, name: 'Cobalt Shoals', theme: 'lagoon', color: '#60a5fa', boardFrac: [-0.14, -0.68] },
-  { radius: 12, height: 10, hasLighthouse: false, palms: 5, name: 'Saffron Bay', theme: 'market', color: '#f59e0b', boardFrac: [0.62, 0.04] },
-  { radius: 11, height: 11, hasLighthouse: false, palms: 4, name: 'Obsidian Reef', theme: 'foundry', color: '#f87171', boardFrac: [-0.54, 0.02] },
-  { radius: 12, height: 9, hasLighthouse: false, palms: 6, name: 'Ambergris Key', theme: 'garden', color: '#34d399', boardFrac: [-0.36, 0.68] },
-  { radius: 13, height: 11, hasLighthouse: false, palms: 7, name: 'Starlight Isle', theme: 'harbor', color: '#a78bfa', boardFrac: [0.36, -0.36] },
-  { radius: 12, height: 10, hasLighthouse: false, palms: 5, name: 'Crescent Atoll', theme: 'lagoon', color: '#22d3ee', boardFrac: [0.34, 0.28] },
-  { radius: 11, height: 11, hasLighthouse: false, palms: 4, name: 'Crimson Cliffs', theme: 'foundry', color: '#fb7185', boardFrac: [-0.38, -0.34] },
-  { radius: 12, height: 9, hasLighthouse: false, palms: 6, name: 'Driftwood Key', theme: 'garden', color: '#a3e635', boardFrac: [0.24, -0.66] },
-  { radius: 11, height: 10, hasLighthouse: false, palms: 5, name: 'Gale Point', theme: 'citadel', color: '#93c5fd', boardFrac: [-0.68, -0.26] },
-  { radius: 12, height: 10, hasLighthouse: false, palms: 6, name: 'Pearl Haven', theme: 'market', color: '#f9a8d4', boardFrac: [0.40, 0.66] },
-  { radius: 11, height: 11, hasLighthouse: false, palms: 4, name: 'Tempest Spire', theme: 'citadel', color: '#c4b5fd', boardFrac: [-0.06, 0.38] },
+export const CRAZY_ISLAND_DEFS = [
+  { id: 'isl_harbor_port', radius: 17, height: 12, hasLighthouse: true, palms: 7, name: 'Harbor Port', theme: 'harbor', color: '#facc15', boardFrac: [-0.66, -0.62] },
+  { id: 'isl_foundry_atoll', radius: 13, height: 10, hasLighthouse: false, palms: 5, name: 'Foundry Atoll', theme: 'foundry', color: '#fb923c', boardFrac: [0.64, -0.64] },
+  { id: 'isl_coral_lagoon', radius: 12, height: 9, hasLighthouse: false, palms: 6, name: 'Coral Lagoon', theme: 'lagoon', color: '#38bdf8', boardFrac: [-0.70, 0.48] },
+  { id: 'isl_watchtower_rock', radius: 11, height: 11, hasLighthouse: false, palms: 4, name: 'Watchtower Rock', theme: 'citadel', color: '#c084fc', boardFrac: [0.06, 0.72] },
+  { id: 'isl_emerald_cay', radius: 13, height: 9, hasLighthouse: false, palms: 8, name: 'Emerald Cay', theme: 'garden', color: '#4ade80', boardFrac: [0.68, 0.56] },
+  { id: 'isl_smugglers_cove', radius: 12, height: 10, hasLighthouse: false, palms: 5, name: "Smuggler's Cove", theme: 'market', color: '#f472b6', boardFrac: [0.14, -0.14] },
+  { id: 'isl_suncrest_bastion', radius: 11, height: 10, hasLighthouse: false, palms: 5, name: 'Suncrest Bastion', theme: 'citadel', color: '#fbbf24', boardFrac: [-0.28, 0.28] },
+  { id: 'isl_cobalt_shoals', radius: 11, height: 9, hasLighthouse: false, palms: 6, name: 'Cobalt Shoals', theme: 'lagoon', color: '#60a5fa', boardFrac: [-0.14, -0.68] },
+  { id: 'isl_saffron_bay', radius: 12, height: 10, hasLighthouse: false, palms: 5, name: 'Saffron Bay', theme: 'market', color: '#f59e0b', boardFrac: [0.62, 0.04] },
+  { id: 'isl_obsidian_reef', radius: 11, height: 11, hasLighthouse: false, palms: 4, name: 'Obsidian Reef', theme: 'foundry', color: '#f87171', boardFrac: [-0.54, 0.02] },
+  { id: 'isl_ambergris_key', radius: 12, height: 9, hasLighthouse: false, palms: 6, name: 'Ambergris Key', theme: 'garden', color: '#34d399', boardFrac: [-0.36, 0.68] },
+  { id: 'isl_starlight_isle', radius: 13, height: 11, hasLighthouse: false, palms: 7, name: 'Starlight Isle', theme: 'harbor', color: '#a78bfa', boardFrac: [0.36, -0.36] },
+  { id: 'isl_crescent_atoll', radius: 12, height: 10, hasLighthouse: false, palms: 5, name: 'Crescent Atoll', theme: 'lagoon', color: '#22d3ee', boardFrac: [0.34, 0.28] },
+  { id: 'isl_crimson_cliffs', radius: 11, height: 11, hasLighthouse: false, palms: 4, name: 'Crimson Cliffs', theme: 'foundry', color: '#fb7185', boardFrac: [-0.38, -0.34] },
+  { id: 'isl_driftwood_key', radius: 12, height: 9, hasLighthouse: false, palms: 6, name: 'Driftwood Key', theme: 'garden', color: '#a3e635', boardFrac: [0.24, -0.66] },
+  { id: 'isl_gale_point', radius: 11, height: 10, hasLighthouse: false, palms: 5, name: 'Gale Point', theme: 'citadel', color: '#93c5fd', boardFrac: [-0.68, -0.26] },
+  { id: 'isl_pearl_haven', radius: 12, height: 10, hasLighthouse: false, palms: 6, name: 'Pearl Haven', theme: 'market', color: '#f9a8d4', boardFrac: [0.40, 0.66] },
+  { id: 'isl_tempest_spire', radius: 11, height: 11, hasLighthouse: false, palms: 4, name: 'Tempest Spire', theme: 'citadel', color: '#c4b5fd', boardFrac: [-0.06, 0.38] },
 ];
 
 export const CRAZY_ISLANDS = CRAZY_ISLAND_DEFS.map((def, i) => ({
   ...def,
   dir: fibSphereDir(i, CRAZY_ISLAND_DEFS.length),
+  pierAngle: (i * 1.45) % (Math.PI * 2),
+  seed: i,
 }));
 
 export function setActiveIslandMode(mode = 'skirmish') {
@@ -62,15 +75,34 @@ export function getActiveIslands(mode = 'skirmish') {
 // Deliberately slow naval movement and slow arcing cannonballs
 export const DEFAULT_SHIP_STATS = {
   maxHp: 100,
-  worldScale: 1.0,        // Planet radius multiplier (0.55x to 2.2x)
-  waterPatternScale: 1.0, // Voronoi ocean pattern scale multiplier (0.05x to 2.5x)
-  waterPatternBlend: 1.0, // 1st-layer Voronoi caustic color blend (0.0 to 2.0)
-  waterFoamScale: 1.0,    // 2nd-layer ocean swell & foam pattern scale (0.05x to 2.5x)
-  waterSwellBlend: 1.0,   // 2nd-layer ocean swell/crest color blend (0.0 to 2.0)
-  waterFoamAmount: 1.0,   // 2nd-layer whitecap foam blend (0.0 to 2.0)
+  worldScale: 1.0,        // Planet radius multiplier (0.55x to 12.0x)
+  waterPatternScale: 1.0, // Bubble-web ocean pattern scale multiplier (0.05x to 2.5x)
+  waterPatternBlend: 1.0, // Layer 1 surface bubble-web blend (0.0 to 2.0)
+  waterSubCausticBlend: 1.0, // Layer 2 deeper underwater caustic web blend (0.0 to 2.0)
+  waterFoamScale: 1.0,    // Ocean swell & whitecap foam scale (0.05x to 2.5x)
+  waterSwellBlend: 1.0,   // Layer 3 ocean swell/crest color blend (0.0 to 2.0)
+  waterFoamAmount: 1.0,   // Layer 4 whitecap foam blend (0.0 to 2.0)
+  waterSurfaceWebEnabled: true,
+  waterSubCausticEnabled: true,
+  waterSwellEnabled: true,
+  waterFoamEnabled: true,
+  waterGlareEnabled: true,
+  waterSunGlare: 1.0,     // Sun specular glint & sheen intensity (0.0 to 2.5)
+  waterReflection: 0.52,  // PBR environment/sky reflection intensity (0.0 to 2.0)
+  waterFresnel: 1.0,      // Fresnel grazing-angle sky reflection (0.0 to 2.5)
+  waterRoughness: 0.28,   // Base water surface roughness (0.05 to 0.90; lower = sharper mirror glare)
+  islandShoreWidth: 1.0,  // Island sandy beach apron & shallow lagoon width multiplier (0.0 to 2.2)
+  islandShoreFoam: 1.15,  // Shoreline surf waves & foaming lap intensity (0.0 to 2.0)
+  coralReefEnabled: true, // Toggle spiky coral reefs around island shallows
+  coralReefDensity: 1.3,  // Density of spiky coral clusters ringing each island (0.0 to 2.5)
+  coralReefScale: 1.0,    // Overall scale multiplier for spiky coral reefs (0.4 to 2.5)
+  coralReefSpikiness: 1.0,// Elongation & sharpness of spiky coral prongs (0.4 to 2.4)
+  coralReefVibrance: 1.0, // Tropical color vibrance of coral reefs (0.0 weathered stone to 1.8 vivid)
   shipSpeed: 7.2,         // Player & ally sailing speed (units/sec)
   enemySpeed: 7.2,        // Enemy AI sailing speed (units/sec)
-  turnRate: 0.72,         // Deliberate rudder turning (rad/sec)
+  playerShipType: 'broadside', // 'broadside' | 'bowCannon'
+  turnRate: 1.10,         // Rudder turning (rad/sec)
+  hitInvulnDuration: 11.5,// Seconds player blinks & is immune after taking a normal hit
   splashMinAngle: 20,     // Min continuous turning angle (degrees) while boosting before drift splash triggers
   splashDuration: 1.25,   // How long each drift splash curtain lingers to block flames (s)
   splashMaxBurst: 1.35,   // Max continuous duration of a single splash burst (s)
@@ -99,10 +131,11 @@ export const DEFAULT_SHIP_STATS = {
   ironcladPatternSpread: 0.26,   // Depth spread ratio for staggered/wedge/diagonal shots
   ironcladFanSpread: 0.16,       // Lateral fan angle step per cannon (radians)
   chargeSpeed: 1.25,      // Power bar oscillation speed (sweeps/sec)
-  octopusDelay: 2.0,      // Seconds red warning circle shows before octopus tentacle erupts
+  octopusDelay: 2.0,      // Seconds warning circle shows before octopus legs slam down
   octopusHp: 95,          // Octopus base HP
   octopusSpeed: 3.8,      // Octopus movement speed
   octopusDamage: 28,      // Octopus tentacle slam damage
+  octopusScale: 1.0,      // Octopus size multiplier (0.5x - 3.5x)
   smallBombHp: 14,        // Small bomb fish HP
   smallBombSpeed: 6.2,    // Small bomb fish speed
   smallBombDamage: 28,    // Small bomb fish explosion damage
@@ -121,6 +154,18 @@ export const DEFAULT_SHIP_STATS = {
   electricEelJumpRange: 28,    // Max leap distance (m)
   electricEelJumpHeight: 13.0, // Peak jump arc height (m)
   electricEelRestSec: 2.2,     // Seconds submerged between jumps
+  sawSharkHp: 56,              // Circular Saw Shark HP
+  sawSharkFovDeg: 50,          // Front vision cone angle in degrees (blind behind!)
+  sawSharkViewRange: 34,       // Max vision cone range (m)
+  sawSharkSurfaceSec: 7.5,     // Seconds patrolling at surface before diving back down
+  sawSharkSubmergeSec: 3.2,    // Seconds submerged between surface patrols
+  sawSharkLockSec: 0.48,       // Lock-on telegraph delay before rocketing straight forward
+  sawSharkRocketSpeed: 38,     // Straight-line rocket-torpedo charge speed (m/s)
+  sawSharkDamage: 30,          // Saw Shark explosion damage
+  sawSharkBlastRadius: 6.8,    // Saw Shark explosion blast radius (m)
+  sawSharkPackSize: 3,         // Default cluster pack count per spawn
+  sawSharkPackAlert: false,    // When true, alerted packmates swivel toward the spotted target
+  sawSharkBooMode: false,      // When true, follows player ship like Mario's Boo (freezes when looked at!)
   turtleCount: 5,         // Colossal sea turtles roaming the Bomber Sea arena
   turtleSpeed: 2.2,       // Base turtle swim speed (units/sec)
   icebergCount: 7,        // Drifting & fixed icebergs in the Bomber Sea arena
@@ -136,11 +181,12 @@ export const DEFAULT_SHIP_STATS = {
   enableFishSchools: true,
   enableOctopus: true,
   enableElectricEel: true,
+  enableSawShark: true,
   uberCargoCount: 8,      // Max free-floating cargo crates in Uber Delivery
   uberMaxCargo: 7,        // Base max cargo capacity player can tow (mission = maxCargo - 4)
   uberCargoSpacing: 4.6,  // Follow distance between towed cargo trailers
   uberCargoDrag: 0.035,   // Speed penalty per towed crate (0 - 0.12)
-  uberCargoElasticity: 0.35, // Spring elasticity of towed cargo chain (0 = rigid, 1 = bouncy)
+  uberCargoElasticity: 0,    // Spring elasticity of towed cargo chain (0 = rigid, 1 = bouncy)
   uberWaveInterval: 45,   // Seconds between hard enemy waves in Uber Delivery
   uberBoostDuration: 6.0, // Duration of Speed Boost pickup (seconds)
   uberBoostMult: 1.55,    // Speed multiplier while Speed Boost is active
@@ -152,6 +198,7 @@ export const DEFAULT_SHIP_STATS = {
   crazyTimeMult: 1.28,    // Crazy Delivery contract timer multiplier
   crazyFlatBuffer: 10,    // Crazy Delivery flat safety buffer (s)
   crazyTopology: 'sphere',// Crazy Delivery topology ('sphere' | 'board')
+  difficultyCurvesEnabled: true, // When false, all Difficulty Curves & unlock gates are bypassed (1.00x neutral)
   crazyUseDifficultyCurve: true, // When true, master Difficulty curve scales all Spawn Map clusters & overrides individual curves
   crazySpecialEvery: 2,   // Spawn a Special Mission on the Sea Chart every N deliveries
   crazyDefenseDuration: 28,// Island Defense siege duration (seconds)
@@ -163,6 +210,22 @@ export const DEFAULT_SHIP_STATS = {
   crazySwitchCount: 2,    // Crazy Delivery broadside switch buttons per cluster
   itemSpawnInterval: 4.5, // Seconds between item buoy spawns
   maxAmbientItems: 14,    // Max ambient item buoys on the ocean at once
+  monsterPrizeEveryN: 2,  // Every Nth spawned monster carries a grab-it-alive prize (in monsterLoot modes)
+  monsterPairGemChance: 0.85, // Probability (0-1) a Sea Gem spawns between close monsters (excluding fish schools)
+  monsterPairGemDist: 38, // Max distance (m) between two monsters to pair a Sea Gem between them
+  monsterPairGemMax: 16,  // Max simultaneous active pair Sea Gems on the ocean
+  smallBombGemChance: 1.0,    // Per-type gem chance multiplier (0-1)
+  largeBombGemChance: 1.0,    // Per-type gem chance multiplier (0-1)
+  octopusGemChance: 1.0,      // Per-type gem chance multiplier (0-1)
+  electricEelGemChance: 1.0,  // Per-type gem chance multiplier (0-1)
+  sawSharkGemChance: 1.0,     // Per-type gem chance multiplier (0-1)
+  monsterPrizeMaxPowerUps: 2, // Max active power-up prizes at once (excess become Sea Gems)
+  monsterPrizeBonusPoints: 250, // Score awarded per Sea Gem (plus fills Gem Roulette gauge!)
+  gemRevealRange: 30,     // Distance (m) within which hidden monster/spike-wall gems reveal
+  gemFillPerGem: 25,      // % added to Gem Gauge per collected gem (4 gems -> Roulette!)
+  gemBarDecayRate: 2.2,   // % per second slow drain on Gem Gauge after grace period
+  wheelFailChance: 0.15,  // Fraction (0-0.75) of main Treasure Wheel that is "BUST!" (Fail)
+  gambleFailChance: 0.50, // Fraction (0-0.95) of Risk 2x Double-Down wheel that is "BUST!" (Fail)
   enemyDropChance: 1.0,   // Probability (0-1) a sunk enemy ship drops an item
   weightRepair: 0.45,     // Spawn weight for Hull Timber (repair)
   weightWaveBomb: 0.35,   // Spawn weight for Wave Bomb
@@ -201,10 +264,10 @@ export const MODE_DEFAULT_OVERRIDES = {
   crazy: {
     worldScale: 3.1,
     shipSpeed: 9.6,
-    turnRate: 2.8,
+    turnRate: 3.6,
     enemyCount: 7,
     uberCargoDrag: 0.025,
-    uberCargoElasticity: 0.45,
+    uberCargoElasticity: 0,
   },
 };
 
@@ -278,13 +341,35 @@ export const ENEMY_UNLOCK_DEFS = [
   { id: 'fishSchool', icon: '🐟', label: 'Fish School', color: '#38bdf8', defaultStage: 1, defaultInterval: -1 },
   { id: 'octopus', icon: '🐙', label: 'Octopus', color: '#c084fc', defaultStage: 1, uberStage: 4, defaultInterval: -1 },
   { id: 'electricEel', icon: '⚡', label: 'Electric Eel', color: '#22d3ee', defaultStage: 1, uberStage: 3, defaultInterval: -1 },
+  { id: 'sawShark', icon: '🦈', label: 'Saw Shark', color: '#f97316', defaultStage: 1, uberStage: 2, defaultInterval: -1 },
   { id: 'ironclad', icon: '🛡', label: 'Ironclad', color: '#94a3b8', defaultStage: 3, uberStage: 3, defaultInterval: 2 },
 ];
 
+// Per-mode curve & enemy unlock overrides (add new modes cleanly by key!)
+export const MODE_CURVE_OVERRIDES = {
+  uber: {
+    spawnRate: [0.4, 0.6, 0.8, 1.0, 1.0, 1.1, 1.15, 1.2, 1.25, 1.3],
+  },
+  crazy: {
+    difficulty: [1.0, 1.2, 1.4, 1.65, 1.9, 2.15, 2.4, 2.65, 2.85, 3.0],
+  },
+};
+
+export const MODE_UNLOCK_OVERRIDES = {
+  uber: {
+    largeBombFish: 2,
+    sawShark: 2,
+    electricEel: 3,
+    ironclad: 3,
+    octopus: 4,
+  },
+};
+
 export function getDefaultEnemyUnlocks(mode = 'skirmish') {
+  const modeMap = MODE_UNLOCK_OVERRIDES[mode] || {};
   const map = {};
   for (const def of ENEMY_UNLOCK_DEFS) {
-    map[def.id] = mode === 'uber' && def.uberStage ? def.uberStage : def.defaultStage;
+    map[def.id] = modeMap[def.id] ?? def.defaultStage;
   }
   return map;
 }
@@ -298,14 +383,10 @@ export function getDefaultEnemyIntervals() {
 }
 
 export function getDefaultDifficultyCurves(mode = 'skirmish') {
+  const modeCurves = MODE_CURVE_OVERRIDES[mode] || {};
   const curves = {};
   for (const def of DIFFICULTY_CURVE_DEFS) {
-    const src =
-      mode === 'uber' && def.uberPoints
-        ? def.uberPoints
-        : mode === 'crazy' && def.crazyPoints
-          ? def.crazyPoints
-          : def.defaultPoints;
+    const src = modeCurves[def.id] || def.defaultPoints;
     curves[def.id] = src.slice(0, DIFFICULTY_CURVE_STEPS);
     while (curves[def.id].length < DIFFICULTY_CURVE_STEPS) {
       curves[def.id].push(curves[def.id][curves[def.id].length - 1] ?? 1.0);
@@ -322,6 +403,7 @@ export const BASE_SHIP_STATS = {
 };
 
 export function isEnemyUnlocked(enemyId, stage = 1) {
+  if (BASE_SHIP_STATS.difficultyCurvesEnabled === false) return true;
   const s = Math.max(1, Math.round(stage));
   const req = BASE_SHIP_STATS.enemyUnlockStage?.[enemyId] ?? 1;
   if (s < req) return false;
@@ -340,10 +422,86 @@ export function getDifficultyCurveValue(curveId, stage = 1) {
   return typeof v === 'number' && Number.isFinite(v) ? v : 1.0;
 }
 
+export const PLAYER_SHIP_TYPES = ['broadside', 'bowCannon'];
+
+// All parameters controlled under the Debug -> SHIP tab (stored independently per ship type)
+export const SHIP_TAB_KEYS = [
+  'shipSpeed',
+  'turnRate',
+  'hitInvulnDuration',
+  'uberBoostDuration',
+  'uberBoostMult',
+  'cannonScale',
+  'ballSpeed',
+  'cannonRange',
+  'reloadTime',
+  'blastRadius',
+  'damage',
+  'chargeSpeed',
+  'splashMinAngle',
+  'splashDuration',
+  'splashMaxBurst',
+  'splashCooldown',
+  'splashRadius',
+  'splashStunDuration',
+];
+
+function _normalizeShipType(type) {
+  return type === 'bowCannon' ? 'bowCannon' : 'broadside';
+}
+
+function _buildShipProfileFromStats(stats) {
+  const out = {};
+  for (const k of SHIP_TAB_KEYS) {
+    if (typeof stats[k] === 'number' && Number.isFinite(stats[k])) {
+      out[k] = stats[k];
+    }
+  }
+  return out;
+}
+
+export function saveCurrentShipProfile() {
+  if (!BASE_SHIP_STATS.shipTypeProfiles || typeof BASE_SHIP_STATS.shipTypeProfiles !== 'object') {
+    BASE_SHIP_STATS.shipTypeProfiles = {};
+  }
+  const activeType = _normalizeShipType(BASE_SHIP_STATS.playerShipType);
+  BASE_SHIP_STATS.shipTypeProfiles[activeType] = _buildShipProfileFromStats(BASE_SHIP_STATS);
+}
+
+export function switchPlayerShipType(nextType) {
+  const prevType = _normalizeShipType(BASE_SHIP_STATS.playerShipType);
+  const cleanNext = _normalizeShipType(nextType);
+  if (!BASE_SHIP_STATS.shipTypeProfiles || typeof BASE_SHIP_STATS.shipTypeProfiles !== 'object') {
+    BASE_SHIP_STATS.shipTypeProfiles = {};
+  }
+  // Save outgoing ship type's current SHIP-tab values
+  BASE_SHIP_STATS.shipTypeProfiles[prevType] = _buildShipProfileFromStats(BASE_SHIP_STATS);
+  // Seed missing target profile from current values if first visit
+  if (!BASE_SHIP_STATS.shipTypeProfiles[cleanNext]) {
+    BASE_SHIP_STATS.shipTypeProfiles[cleanNext] = _buildShipProfileFromStats(BASE_SHIP_STATS);
+  }
+  BASE_SHIP_STATS.playerShipType = cleanNext;
+  const targetProfile = BASE_SHIP_STATS.shipTypeProfiles[cleanNext];
+  for (const k of SHIP_TAB_KEYS) {
+    if (typeof targetProfile[k] === 'number' && Number.isFinite(targetProfile[k])) {
+      BASE_SHIP_STATS[k] = targetProfile[k];
+    }
+  }
+  return cleanNext;
+}
+
 export function getModeDefaults(mode = 'skirmish') {
-  return {
+  const merged = {
     ...DEFAULT_SHIP_STATS,
     ...(MODE_DEFAULT_OVERRIDES[mode] || {}),
+  };
+  const baseProfile = _buildShipProfileFromStats(merged);
+  return {
+    ...merged,
+    shipTypeProfiles: {
+      broadside: { ...baseProfile },
+      bowCannon: { ...baseProfile },
+    },
     difficultyCurves: getDefaultDifficultyCurves(mode),
     enemyUnlockStage: getDefaultEnemyUnlocks(mode),
     enemySpawnInterval: getDefaultEnemyIntervals(),
@@ -365,9 +523,42 @@ export function loadModeDebugStats(mode = 'skirmish') {
     if (raw) {
       const saved = JSON.parse(raw);
       for (const key of Object.keys(defaults)) {
-        if (key === 'difficultyCurves' || key === 'enemyUnlockStage' || key === 'enemySpawnInterval') continue;
+        if (
+          key === 'difficultyCurves' ||
+          key === 'enemyUnlockStage' ||
+          key === 'enemySpawnInterval' ||
+          key === 'shipTypeProfiles'
+        ) continue;
         if (typeof saved[key] === typeof defaults[key]) {
           BASE_SHIP_STATS[key] = saved[key];
+        }
+      }
+      // Hydrate per-ship-type profiles (fallback to hydrated flat stats for legacy saves)
+      const fallbackProfile = _buildShipProfileFromStats(BASE_SHIP_STATS);
+      BASE_SHIP_STATS.shipTypeProfiles = {
+        broadside: { ...fallbackProfile },
+        bowCannon: { ...fallbackProfile },
+      };
+      if (saved.shipTypeProfiles && typeof saved.shipTypeProfiles === 'object') {
+        for (const t of PLAYER_SHIP_TYPES) {
+          const sp = saved.shipTypeProfiles[t];
+          if (!sp || typeof sp !== 'object') continue;
+          for (const k of SHIP_TAB_KEYS) {
+            if (typeof sp[k] === 'number' && Number.isFinite(sp[k])) {
+              BASE_SHIP_STATS.shipTypeProfiles[t][k] = sp[k];
+            }
+          }
+        }
+      }
+      // Apply the active ship type's profile onto live BASE_SHIP_STATS
+      const activeType = _normalizeShipType(BASE_SHIP_STATS.playerShipType);
+      BASE_SHIP_STATS.playerShipType = activeType;
+      const activeProfile = BASE_SHIP_STATS.shipTypeProfiles[activeType];
+      if (activeProfile) {
+        for (const k of SHIP_TAB_KEYS) {
+          if (typeof activeProfile[k] === 'number' && Number.isFinite(activeProfile[k])) {
+            BASE_SHIP_STATS[k] = activeProfile[k];
+          }
         }
       }
       if (saved.enemySpawnInterval && typeof saved.enemySpawnInterval === 'object') {
@@ -410,17 +601,77 @@ export function loadModeDebugStats(mode = 'skirmish') {
   }
 }
 
-export function saveModeDebugStats(mode = 'skirmish') {
-  localStorage.setItem(getDebugStorageKey(mode), JSON.stringify(BASE_SHIP_STATS));
+export function syncStorageToServer(key, value) {
+  if (typeof fetch !== 'function' || !key) return;
+  try {
+    fetch('/api/storage', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ key, value }),
+      keepalive: true,
+    }).catch(() => {});
+  } catch {
+    // ignore offline/static hosting
+  }
+}
+
+export function removeStorageFromServer(key) {
+  if (typeof fetch !== 'function' || !key) return;
+  try {
+    fetch('/api/storage', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ removeKey: key }),
+      keepalive: true,
+    }).catch(() => {});
+  } catch {
+    // ignore offline/static hosting
+  }
+}
+
+export async function hydrateSharedStorageFromServer() {
+  if (typeof fetch !== 'function' || typeof localStorage === 'undefined') return false;
+  try {
+    const res = await fetch('/api/storage', { cache: 'no-store' });
+    if (!res.ok) return false;
+    const data = await res.json();
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+    const serverKeys = Object.keys(data);
+    if (serverKeys.length === 0) {
+      return false;
+    }
+    let changed = false;
+    for (const [k, v] of Object.entries(data)) {
+      if (typeof v === 'string' && localStorage.getItem(k) !== v) {
+        localStorage.setItem(k, v);
+        changed = true;
+      }
+    }
+    return changed;
+  } catch {
+    return false;
+  }
+}
+
+export function saveModeDebugStats(mode = 'skirmish', { syncServer = false } = {}) {
+  saveCurrentShipProfile();
+  const key = getDebugStorageKey(mode);
+  const serialized = JSON.stringify(BASE_SHIP_STATS);
+  localStorage.setItem(key, serialized);
+  if (syncServer) {
+    syncStorageToServer(key, serialized);
+  }
 }
 
 export function resetModeDebugStats(mode = 'skirmish') {
   Object.assign(BASE_SHIP_STATS, getModeDefaults(mode));
+  const key = getDebugStorageKey(mode);
   try {
-    localStorage.removeItem(getDebugStorageKey(mode));
+    localStorage.removeItem(key);
   } catch {
     // ignore storage errors
   }
+  removeStorageFromServer(key);
 }
 
 // Initial hydration for default mode
@@ -543,7 +794,18 @@ export const ITEM_TYPES = {
     bomberOnly: true,
     bomberPool: true,
   },
+  bonusPoints: {
+    id: 'bonusPoints',
+    label: 'Sea Gem',
+    toast: '+1 SEA GEM!',
+    color: '#67e8f9',
+    hex: 0x38f8ff,
+    symbol: '💎',
+    weight: 1.0,
+    maxLevel: 999,
+    prizeOnly: true,
+  },
 };
 
-export const ITEM_LIST = Object.values(ITEM_TYPES).filter((t) => !t.bomberOnly);
+export const ITEM_LIST = Object.values(ITEM_TYPES).filter((t) => !t.bomberOnly && !t.prizeOnly);
 export const BOMBER_ITEM_LIST = Object.values(ITEM_TYPES).filter((t) => t.bomberPool);

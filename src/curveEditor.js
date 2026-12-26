@@ -18,6 +18,8 @@ export class DifficultyCurveEditor {
     getEnemyIntervals = () => ({}),
     getActiveStage = () => 1,
     getStageLabel = () => 'WAVE',
+    getEnabled = () => true,
+    onToggleEnabled = null,
     onChange = null,
     onEnemySpawn = null,
   }) {
@@ -29,6 +31,8 @@ export class DifficultyCurveEditor {
     this.getEnemyIntervals = getEnemyIntervals;
     this.getActiveStage = getActiveStage;
     this.getStageLabel = getStageLabel;
+    this.getEnabled = getEnabled;
+    this.onToggleEnabled = onToggleEnabled;
     this.onChange = onChange;
     this.onEnemySpawn = onEnemySpawn;
 
@@ -77,6 +81,46 @@ export class DifficultyCurveEditor {
     this.refresh();
   }
 
+  /**
+   * Reconfigure visible curve channels / unlock tracks when switching game modes.
+   */
+  setModeConfig({ curveDefs = null, enemyUnlockDefs = null, getStageLabel = null } = {}) {
+    if (Array.isArray(curveDefs) && curveDefs.length > 0) {
+      this.curveDefs = curveDefs;
+      if (!this.curveDefs.some((d) => d.id === this.activeId)) {
+        this.activeId = this.curveDefs[0].id;
+      }
+      if (this.pillsWrap) {
+        this.pillsWrap.innerHTML = '';
+        this.pillEls = new Map();
+        for (const def of this.curveDefs) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'curve-pill';
+          btn.dataset.curveId = def.id;
+          btn.style.setProperty('--curve-color', def.color);
+          btn.textContent = def.label;
+          btn.addEventListener('click', () => {
+            this.activeId = def.id;
+            this.refresh();
+          });
+          this.pillsWrap.appendChild(btn);
+          this.pillEls.set(def.id, btn);
+        }
+      }
+    }
+    if (Array.isArray(enemyUnlockDefs)) {
+      this.enemyUnlockDefs = enemyUnlockDefs;
+      this.hasEnemyTrack = enemyUnlockDefs.length > 0;
+      const enemyAreaH = this.hasEnemyTrack ? enemyUnlockDefs.length * this.laneHeight + 6 : 0;
+      this.pad.bottom = 22 + enemyAreaH;
+    }
+    if (typeof getStageLabel === 'function') {
+      this.getStageLabel = getStageLabel;
+    }
+    this.refresh();
+  }
+
   _observeResize() {
     if (typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver((entries) => {
@@ -101,6 +145,7 @@ export class DifficultyCurveEditor {
     // 1. Auto-generated curve channel pills
     const pillsWrap = document.createElement('div');
     pillsWrap.className = 'curve-pills';
+    this.pillsWrap = pillsWrap;
     this.pillEls = new Map();
     for (const def of this.curveDefs) {
       const btn = document.createElement('button');
@@ -152,9 +197,24 @@ export class DifficultyCurveEditor {
     pctUnit.textContent = '%';
     editNodeWrap.append(this.titleEl, this.nodeValueInput, pctUnit);
 
+    const enableWrap = document.createElement('label');
+    enableWrap.className = 'curve-enable-toggle';
+    enableWrap.title = 'Enable or disable Difficulty Curves & unlock gates for this mode (OFF = 1.00x neutral)';
+    this.chkEnabled = document.createElement('input');
+    this.chkEnabled.type = 'checkbox';
+    this.chkEnabled.id = 'dbg-difficultyCurvesEnabled';
+    this.chkEnabled.checked = Boolean(this.getEnabled());
+    this.chkEnabled.addEventListener('change', () => {
+      this.onToggleEnabled?.(this.chkEnabled.checked);
+      this.refresh();
+    });
+    const enableLbl = document.createElement('span');
+    enableLbl.textContent = 'Enable';
+    enableWrap.append(this.chkEnabled, enableLbl);
+
     this.stageEl = document.createElement('span');
     this.stageEl.className = 'curve-stage-badge';
-    headerRow.append(editNodeWrap, this.stageEl);
+    headerRow.append(editNodeWrap, enableWrap, this.stageEl);
     this.container.appendChild(headerRow);
 
     // 3. Mode & Zoom/Pan toolbar
@@ -961,6 +1021,9 @@ export class DifficultyCurveEditor {
   }
 
   refresh(preserveInput = false) {
+    const enabled = Boolean(this.getEnabled());
+    if (this.chkEnabled) this.chkEnabled.checked = enabled;
+    if (this.canvas) this.canvas.classList.toggle('curves-disabled', !enabled);
     const def = this._getActiveDef();
     const curves = this.getCurves() || {};
     const activeArr = curves[def.id] || [];

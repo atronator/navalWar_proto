@@ -4,12 +4,14 @@ import {
   getBoardHalfSize,
   getPlanetRadius,
   isBoardMode,
+  resnapSurfacePose,
   setSurfaceQuaternion,
   worldSurfaceDistance,
   worldTangentDirection,
 } from './planet.js';
 import { toonMat, addInkEdges } from './toon.js';
 import { sound } from './audio.js';
+import { FieldObstacleManager } from './obstacles.js';
 
 const UP_Y = new THREE.Vector3(0, 1, 0);
 const _tmpVec = new THREE.Vector3();
@@ -23,6 +25,22 @@ const RING_GEO = new THREE.RingGeometry(0.84, 1.0, 32);
 RING_GEO.rotateX(-Math.PI / 2);
 
 const HARBOR_RADIUS = 7.5;
+
+const MISSION_TIER_VISUALS = {
+  red: { hex: 0xf87171, css: '#f87171', signCss: '#fca5a5' },
+  yellow: { hex: 0xfacc15, css: '#facc15', signCss: '#fde047' },
+  green: { hex: 0x4ade80, css: '#4ade80', signCss: '#86efac' },
+  special: { hex: 0xc084fc, css: '#c084fc', signCss: '#f5d0fe' },
+};
+
+function getMissionTierVisual(colorTier) {
+  return MISSION_TIER_VISUALS[colorTier] || MISSION_TIER_VISUALS.yellow;
+}
+
+function formatMissionPriceLabel(mission) {
+  const cash = Math.max(0, Math.round(mission?.baseCash || 0));
+  return mission?.isSpecial ? `👑 $${cash}` : `$${cash}`;
+}
 
 export const CRAZY_HABITAT_ZONES = [
   {
@@ -75,8 +93,13 @@ function getIslandWorldPos(isl, out = new THREE.Vector3()) {
 }
 
 function getIslandHarborPose(idx, outPos = new THREE.Vector3(), outUp = new THREE.Vector3()) {
-  const isl = CRAZY_ISLANDS[idx];
-  const pierAngle = idx * 1.45;
+  const isl = CRAZY_ISLANDS[idx] || CRAZY_ISLANDS[0];
+  if (!isl) {
+    outUp.set(0, 1, 0);
+    outPos.set(0, isBoardMode() ? 0 : getPlanetRadius(), 0);
+    return { pos: outPos, up: outUp };
+  }
+  const pierAngle = isl.pierAngle ?? idx * 1.45;
   const offsetDist = isl.radius + HARBOR_RADIUS + 1.2;
 
   if (isBoardMode()) {
@@ -144,307 +167,6 @@ function buildCrateVisual() {
 
 function DoubleSideFallback() {
   return THREE.DoubleSide;
-}
-
-function buildReefMesh(radius, height) {
-  const g = new THREE.Group();
-  const stoneMat = toonMat(0x5b6568, { surface: 'stone' });
-  const capMat = toonMat(0x7b857e, { surface: 'stone' });
-
-  const main = new THREE.Mesh(
-    new THREE.CylinderGeometry(radius * 0.65, radius * 1.05, height, 7),
-    stoneMat
-  );
-  main.position.y = height * 0.42;
-  main.castShadow = true;
-  main.receiveShadow = true;
-  addInkEdges(main, 28);
-  g.add(main);
-
-  const spire = new THREE.Mesh(
-    new THREE.ConeGeometry(radius * 0.58, height * 0.7, 6),
-    capMat
-  );
-  spire.position.set(radius * 0.18, height * 0.9, -radius * 0.12);
-  spire.castShadow = true;
-  addInkEdges(spire, 30);
-  g.add(spire);
-
-  return g;
-}
-
-function makeFortHpBar() {
-  const canvas = document.createElement('canvas');
-  canvas.width = 96;
-  canvas.height = 16;
-  const tex = new THREE.CanvasTexture(canvas);
-  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
-  const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(5.2, 0.85, 1);
-  sprite.position.y = 6.2;
-  sprite.userData.canvas = canvas;
-  sprite.userData.tex = tex;
-  return sprite;
-}
-
-function drawFortHpBar(bar, ratio) {
-  if (!bar) return;
-  const canvas = bar.userData.canvas;
-  const ctx = canvas.getContext('2d');
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
-  ctx.fillRect(2, 2, 92, 12);
-  const w = Math.max(0, Math.min(1, ratio)) * 88;
-  ctx.fillStyle = ratio > 0.5 ? '#fb923c' : '#ef4444';
-  ctx.fillRect(4, 4, w, 8);
-  ctx.strokeStyle = 'rgba(255,255,255,0.45)';
-  ctx.lineWidth = 1.5;
-  ctx.strokeRect(2, 2, 92, 12);
-  bar.userData.tex.needsUpdate = true;
-}
-
-function buildMortarFortMesh() {
-  const g = new THREE.Group();
-  const stoneMat = toonMat(0x525866, { surface: 'stone' });
-  const trimMat = toonMat(0x7c4a27, { surface: 'wood' });
-  const ironMat = toonMat(0x2d333b, { surface: 'metal' });
-  const glowMat = new THREE.MeshStandardMaterial({
-    color: 0xff5a1f,
-    emissive: 0xff4500,
-    emissiveIntensity: 0.9,
-    roughness: 0.3,
-  });
-
-  // Octagonal stone sea-fort base
-  const base = new THREE.Mesh(new THREE.CylinderGeometry(3.3, 4.1, 2.4, 8), stoneMat);
-  base.position.y = 1.1;
-  base.castShadow = true;
-  base.receiveShadow = true;
-  addInkEdges(base, 26);
-  g.add(base);
-
-  const parapet = new THREE.Mesh(new THREE.CylinderGeometry(3.45, 3.45, 0.55, 8), trimMat);
-  parapet.position.y = 2.45;
-  parapet.castShadow = true;
-  addInkEdges(parapet, 26);
-  g.add(parapet);
-
-  // Rotating mortar turret head
-  const turretGroup = new THREE.Group();
-  turretGroup.position.y = 2.75;
-
-  const dome = new THREE.Mesh(new THREE.CylinderGeometry(1.5, 1.85, 1.1, 8), ironMat);
-  dome.position.y = 0.55;
-  addInkEdges(dome, 26);
-  turretGroup.add(dome);
-
-  const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.72, 2.6, 10), ironMat);
-  barrel.rotation.x = Math.PI * 0.28; // Angled upward along +Z
-  barrel.position.set(0, 1.35, 1.05);
-  addInkEdges(barrel, 26);
-  turretGroup.add(barrel);
-
-  const muzzleRing = new THREE.Mesh(new THREE.TorusGeometry(0.56, 0.14, 8, 16), glowMat);
-  muzzleRing.rotation.x = Math.PI * 0.28 + Math.PI * 0.5;
-  muzzleRing.position.set(0, 2.15, 2.02);
-  turretGroup.add(muzzleRing);
-
-  g.add(turretGroup);
-
-  const hpBar = makeFortHpBar();
-  drawFortHpBar(hpBar, 1);
-  g.add(hpBar);
-
-  return { group: g, turretGroup, muzzleMat: glowMat, hpBar };
-}
-
-function buildSpikeWallMesh(length, thickness, height, spikeScale = 1.0) {
-  const g = new THREE.Group();
-  const s = spikeScale;
-  const darkRockMat = toonMat(0x252a34, { surface: 'stone' });
-  const collarMat = toonMat(0x4b5c6e, { surface: 'stone' });
-  const spikeMat = new THREE.MeshStandardMaterial({
-    color: 0xe11d48,
-    emissive: 0x991b1b,
-    emissiveIntensity: 0.25,
-    roughness: 0.28,
-    metalness: 0.2,
-  });
-  const crystalMat = new THREE.MeshStandardMaterial({
-    color: 0x67e8f9,
-    emissive: 0x06b6d4,
-    emissiveIntensity: 1.05,
-    roughness: 0.15,
-    metalness: 0.15,
-  });
-
-  // 1. Subtle waterline foam halo beneath the thin rock spine
-  const foamMat = new THREE.MeshBasicMaterial({
-    color: 0xe0f7ff,
-    transparent: true,
-    opacity: 0.42,
-    side: THREE.DoubleSide,
-    depthWrite: false,
-  });
-  const foamStrip = new THREE.Mesh(
-    new THREE.PlaneGeometry(length + 1.8 * s, thickness + 1.5 * s),
-    foamMat
-  );
-  foamStrip.rotation.x = -Math.PI / 2;
-  foamStrip.position.y = 0.14;
-  g.add(foamStrip);
-
-  // 2. Thin chiseled dark-obsidian rock spine (faceted horizontal prism)
-  const spineGeo = new THREE.CylinderGeometry(
-    thickness * 0.52,
-    thickness * 0.56,
-    length,
-    6
-  );
-  spineGeo.rotateZ(Math.PI / 2);
-  const spine = new THREE.Mesh(spineGeo, darkRockMat);
-  spine.scale.set(1, height / Math.max(0.1, thickness), 1);
-  spine.position.y = height * 0.36;
-  spine.castShadow = true;
-  spine.receiveShadow = true;
-  addInkEdges(spine, 26);
-  g.add(spine);
-
-  // 3. Three stone-collar nodes (both ends + center) with glowing cyan crystal clusters
-  const crystalGeo = new THREE.CylinderGeometry(0.06 * s, 0.34 * s, 1.9 * s, 6);
-  const smallCrystalGeo = new THREE.CylinderGeometry(0.04 * s, 0.22 * s, 1.15 * s, 6);
-  const nodeSpikeGeo = new THREE.ConeGeometry(0.24 * s, 2.0 * s, 5);
-
-  for (const px of [-length * 0.47, 0, length * 0.47]) {
-    const node = new THREE.Group();
-    node.position.set(px, 0, 0);
-
-    // Slate-blue stone collar cuff wrapping the beam
-    const collar = new THREE.Mesh(
-      new THREE.CylinderGeometry(thickness * 0.72, thickness * 0.84, height * 0.92, 6),
-      collarMat
-    );
-    collar.position.y = height * 0.44;
-    collar.castShadow = true;
-    addInkEdges(collar, 26);
-    node.add(collar);
-
-    // Tall central cyan crystal + 3 angled side shards
-    const mainShard = new THREE.Mesh(crystalGeo, crystalMat);
-    mainShard.position.set(0, height * 0.88 + 0.65 * s, 0);
-    mainShard.rotation.set(0.1, 0.3, -0.12);
-    addInkEdges(mainShard, 28);
-    node.add(mainShard);
-
-    const shardOffsets = [
-      [-0.36 * s, 0.28 * s, 0.32, 0.28],
-      [0.34 * s, -0.26 * s, -0.35, -0.26],
-      [-0.22 * s, -0.34 * s, -0.28, 0.22],
-    ];
-    for (const [ox, oz, rx, rz] of shardOffsets) {
-      const shard = new THREE.Mesh(smallCrystalGeo, crystalMat);
-      shard.position.set(ox, height * 0.82 + 0.32 * s, oz);
-      shard.rotation.set(rx, 0.4, rz);
-      addInkEdges(shard, 28);
-      node.add(shard);
-    }
-
-    // One sharp crimson spike jutting beside the crystals
-    const cSpike = new THREE.Mesh(nodeSpikeGeo, spikeMat);
-    cSpike.position.set(0.22 * s, height * 0.88 + 0.55 * s, 0.2 * s);
-    cSpike.rotation.set(0.22, 0, -0.18);
-    addInkEdges(cSpike, 28);
-    node.add(cSpike);
-
-    g.add(node);
-  }
-
-  // 4. Long, slender crimson spikes along both flanks and top ridge
-  const flankCount = Math.max(5, Math.floor(length / (2.5 * s)));
-  const flankSpikeGeo = new THREE.ConeGeometry(0.25 * s, 2.75 * s, 5);
-  const topSpikeGeo = new THREE.ConeGeometry(0.26 * s, 1.85 * s, 5);
-
-  for (let i = 0; i < flankCount; i++) {
-    const t = flankCount === 1 ? 0.5 : i / (flankCount - 1);
-    const x = -length * 0.43 + t * (length * 0.86);
-
-    for (const side of [-1, 1]) {
-      const sideSpike = new THREE.Mesh(flankSpikeGeo, spikeMat);
-      sideSpike.rotation.x = side * (Math.PI * 0.47);
-      sideSpike.rotation.z = (i % 2 === 0 ? 0.08 : -0.08) * side;
-      sideSpike.position.set(
-        x + (side > 0 ? 0.25 * s : -0.25 * s),
-        height * 0.44,
-        side * (thickness * 0.48 + 1.15 * s)
-      );
-      addInkEdges(sideSpike, 28);
-      g.add(sideSpike);
-    }
-
-    // Skip top spike right on top of center/end crystal nodes
-    if (Math.abs(x) > 1.8 * s && Math.abs(Math.abs(x) - length * 0.47) > 1.8 * s) {
-      const topSpike = new THREE.Mesh(topSpikeGeo, spikeMat);
-      topSpike.position.set(x, height * 0.82 + 0.68 * s, 0);
-      topSpike.rotation.z = (i % 2 === 0 ? 1 : -1) * 0.1;
-      addInkEdges(topSpike, 28);
-      g.add(topSpike);
-    }
-  }
-
-  // 5. Small red coral-like bristle tufts on the two mid-sections
-  const tuftSpikeGeo = new THREE.ConeGeometry(0.11 * s, 0.95 * s, 4);
-  for (const mx of [-length * 0.24, length * 0.24]) {
-    for (let k = 0; k < 5; k++) {
-      const ang = (k / 5) * Math.PI * 2;
-      const tuft = new THREE.Mesh(tuftSpikeGeo, spikeMat);
-      tuft.position.set(
-        mx + Math.cos(ang) * 0.18 * s,
-        height * 0.84 + 0.34 * s,
-        Math.sin(ang) * 0.18 * s
-      );
-      tuft.rotation.set(Math.sin(ang) * 0.45, 0, -Math.cos(ang) * 0.45);
-      g.add(tuft);
-    }
-  }
-
-  return g;
-}
-
-function buildBroadsideSwitchMesh() {
-  const g = new THREE.Group();
-  const buoyMat = toonMat(0x1e293b, { surface: 'metal' });
-  const crystalMat = new THREE.MeshStandardMaterial({
-    color: 0x38bdf8,
-    emissive: 0x0ea5e9,
-    emissiveIntensity: 1.15,
-    roughness: 0.2,
-    metalness: 0.2,
-  });
-  const ringMat = new THREE.MeshBasicMaterial({
-    color: 0xfacc15,
-    transparent: true,
-    opacity: 0.85,
-    side: THREE.DoubleSide,
-    depthWrite: false,
-  });
-
-  const base = new THREE.Mesh(new THREE.CylinderGeometry(1.75, 2.1, 1.2, 8), buoyMat);
-  base.position.y = 0.55;
-  base.castShadow = true;
-  addInkEdges(base, 26);
-  g.add(base);
-
-  const crystal = new THREE.Mesh(new THREE.OctahedronGeometry(1.35, 0), crystalMat);
-  crystal.position.y = 3.2;
-  addInkEdges(crystal, 26);
-  g.add(crystal);
-
-  const ring = new THREE.Mesh(new THREE.RingGeometry(2.3, 2.75, 28), ringMat);
-  ring.rotation.x = -Math.PI / 2;
-  ring.position.y = 0.35;
-  g.add(ring);
-
-  return { group: g, crystal, crystalMat, ring, ringMat };
 }
 
 function buildBowArrowMesh() {
@@ -578,16 +300,24 @@ function buildDockBeacon(colorHex) {
 }
 
 export class CrazyDeliveryManager {
-  constructor(scene, onToast, onTimeUp = null, onCashEarned = null, onOpenDispatch = null) {
+  constructor(
+    scene,
+    onToast,
+    onTimeUp = null,
+    onCashEarned = null,
+    onMissionReceipt = null,
+    onMissionStarted = null
+  ) {
     this.scene = scene;
     this.onToast = onToast;
     this.onTimeUp = onTimeUp;
     this.onCashEarned = onCashEarned;
-    this.onOpenDispatch = onOpenDispatch;
+    this.onMissionReceipt = onMissionReceipt;
+    this.onMissionStarted = onMissionStarted;
+    this.missionStartedAt = 0;
 
     this.active = false;
-    this.dispatchOpen = false;
-    this.phase = 'pick_mission'; // 'pick_mission' | 'to_pickup' | 'to_deliver' | 'to_defense' | 'defending' | 'bounty_hunt'
+    this.phase = 'pick_mission'; // 'pick_mission' | 'to_deliver' | 'defending' | 'bounty_hunt'
     this.cash = 0;
     this.deliveries = 0;
     this.huntMult = 1.0;
@@ -612,10 +342,15 @@ export class CrazyDeliveryManager {
     this.missionChoices = [];
     this.lastOriginIdx = 0;
 
-    this.reefs = [];
-    this.mortarForts = [];
-    this.spikeWalls = [];
-    this.broadsideSwitches = [];
+    this.obstacles = new FieldObstacleManager(scene, {
+      onToast,
+      getIslands: () => CRAZY_ISLANDS,
+      onFortDestroyed: (fort) => {
+        this.registerKill('fort', fort.position);
+        this.cash += 75;
+        this.onToast?.('🏰 MORTAR FORT DESTROYED! +$75 & TIME BONUS!', '#fb923c');
+      },
+    });
     this.dockBeacons = [];
     this.train = [];
     this.bowArrow = null;
@@ -633,12 +368,30 @@ export class CrazyDeliveryManager {
     this.ropeLine.visible = false;
   }
 
+  get reefs() {
+    return this.obstacles.reefs;
+  }
+  get mortarForts() {
+    return this.obstacles.mortarForts;
+  }
+
+  get volcanoes() {
+    return this.obstacles.volcanoes;
+  }
+  get spikeWalls() {
+    return this.obstacles.spikeWalls;
+  }
+  get broadsideSwitches() {
+    return this.obstacles.broadsideSwitches;
+  }
+
   setMonsterManager(monsters) {
     this.monsters = monsters;
   }
 
   setCombatSystem(combatSystem) {
     this.combatSystem = combatSystem;
+    this.obstacles.setCombatSystem(combatSystem);
   }
 
   setSpawnField(spawnField) {
@@ -648,9 +401,7 @@ export class CrazyDeliveryManager {
   getSpawnObstacles() {
     return {
       harbors: this.dockBeacons,
-      reefs: this.reefs,
-      spikeWalls: this.spikeWalls,
-      mortarForts: this.mortarForts,
+      ...this.obstacles.getSpawnExclusions(),
     };
   }
 
@@ -859,7 +610,6 @@ export class CrazyDeliveryManager {
   start(playerPos = null) {
     this.clear();
     this.active = true;
-    this.dispatchOpen = false;
     this.phase = 'pick_mission';
     this.cash = 0;
     this.deliveries = 0;
@@ -885,12 +635,17 @@ export class CrazyDeliveryManager {
     const originIdx = this._findNearestIslandIdx(playerPos || getIslandWorldPos(CRAZY_ISLANDS[0]));
     this.lastOriginIdx = originIdx;
     this.missionChoices = this.generateMissionChoices(originIdx, playerPos);
-    this.onOpenDispatch?.(this.missionChoices, originIdx);
+    const isBossStart = this.missionChoices.length === 1 && this.missionChoices[0].isSpecial;
+    this.onToast?.(
+      isBossStart
+        ? '👑 BOSS STAGE! SAIL TO THE GLOWING HARBOR!'
+        : '⚓ SAIL TO ANY GLOWING HARBOR TO START A DELIVERY!',
+      isBossStart ? '#c084fc' : '#fde047'
+    );
   }
 
   clear() {
     this.active = false;
-    this.dispatchOpen = false;
     this._clearSpecialState();
     if (this.bowArrow) {
       this.scene.remove(this.bowArrow.group);
@@ -905,17 +660,7 @@ export class CrazyDeliveryManager {
     for (const b of this.dockBeacons) this.scene.remove(b.visual.group);
     this.dockBeacons = [];
 
-    for (const r of this.reefs) this.scene.remove(r.mesh);
-    this.reefs = [];
-
-    for (const f of this.mortarForts) this.scene.remove(f.mesh);
-    this.mortarForts = [];
-
-    for (const w of this.spikeWalls) this.scene.remove(w.mesh);
-    this.spikeWalls = [];
-
-    for (const sw of this.broadsideSwitches) this.scene.remove(sw.mesh);
-    this.broadsideSwitches = [];
+    this.obstacles.clear();
     this.spawnField?.clearAllEntities();
   }
 
@@ -932,61 +677,6 @@ export class CrazyDeliveryManager {
       }
     }
     return bestIdx;
-  }
-
-  _spawnReefs() {
-    const board = isBoardMode();
-    const R = getPlanetRadius();
-    const half = getBoardHalfSize();
-    const targetCount = 26;
-    let attempts = 0;
-
-    while (this.reefs.length < targetCount && attempts < 220) {
-      attempts += 1;
-      let pos;
-      let up;
-      if (board) {
-        const b = half - 10;
-        pos = new THREE.Vector3((Math.random() * 2 - 1) * b, 0, (Math.random() * 2 - 1) * b);
-        up = new THREE.Vector3(0, 1, 0);
-      } else {
-        up = new THREE.Vector3(
-          Math.random() * 2 - 1,
-          Math.random() * 2 - 1,
-          Math.random() * 2 - 1
-        ).normalize();
-        pos = up.clone().multiplyScalar(R);
-      }
-
-      // Keep clear of all islands + dock zones
-      let tooClose = false;
-      for (const isl of CRAZY_ISLANDS) {
-        const ip = getIslandWorldPos(isl, _tmpVec);
-        if (worldSurfaceDistance(pos, ip) < isl.radius + 11.5) {
-          tooClose = true;
-          break;
-        }
-      }
-      if (!tooClose) {
-        for (const r of this.reefs) {
-          if (worldSurfaceDistance(pos, r.position) < 16) {
-            tooClose = true;
-            break;
-          }
-        }
-      }
-      if (tooClose) continue;
-
-      const radius = 2.4 + Math.random() * 1.4;
-      const height = 4.5 + Math.random() * 3.5;
-      const mesh = buildReefMesh(radius, height);
-      mesh.position.copy(pos);
-      if (!board) mesh.quaternion.setFromUnitVectors(UP_Y, up);
-      mesh.rotation.y += Math.random() * Math.PI * 2;
-      this.scene.add(mesh);
-
-      this.reefs.push({ position: pos, up, radius, mesh });
-    }
   }
 
   _rebuildBeacons() {
@@ -1014,6 +704,63 @@ export class CrazyDeliveryManager {
     }
   }
 
+  getHarborPose(idx, outPos = new THREE.Vector3(), outUp = new THREE.Vector3()) {
+    return getIslandHarborPose(idx, outPos, outUp);
+  }
+
+  resyncBeaconPose(idx) {
+    const b = this.dockBeacons.find((item) => item.islandIdx === idx);
+    if (!b || idx < 0 || idx >= CRAZY_ISLANDS.length) return;
+    getIslandHarborPose(idx, b.position, b.up);
+    b.visual.group.position.copy(b.position);
+    if (isBoardMode()) {
+      b.visual.group.quaternion.identity();
+    } else {
+      b.visual.group.quaternion.setFromUnitVectors(UP_Y, b.up);
+    }
+  }
+
+  syncWorldScale(ratio = 1, prevBoardHalf = null) {
+    if (!this.active) return;
+    for (let i = 0; i < this.dockBeacons.length; i++) {
+      this.resyncBeaconPose(this.dockBeacons[i].islandIdx);
+    }
+    const prevHalf = prevBoardHalf ?? (ratio > 0 ? getBoardHalfSize() / ratio : null);
+    for (const c of this.train) {
+      if (c.position && c.up) {
+        resnapSurfacePose(c.position, c.up, prevHalf);
+        c.visual?.group?.position?.copy(c.position);
+        if (!isBoardMode() && c.visual?.group) {
+          c.visual.group.quaternion.setFromUnitVectors(UP_Y, c.up);
+        }
+      }
+    }
+    this.syncFieldObstacles();
+  }
+
+  onIslandsChanged(playerPos = null) {
+    if (!this.active) return;
+    const maxIdx = Math.max(0, CRAZY_ISLANDS.length - 1);
+    this.lastOriginIdx = Math.min(this.lastOriginIdx, maxIdx);
+    if (this.activeMission) {
+      if (
+        this.activeMission.pickupIdx > maxIdx ||
+        this.activeMission.deliverIdx > maxIdx
+      ) {
+        this._clearSpecialState();
+        this._clearTrain();
+        this.activeMission = null;
+        this.phase = 'pick_mission';
+        this.hud?.showToast?.('🏝️ Island layout updated — pick a new harbor mission', '#fde047');
+      }
+    }
+    this._rebuildBeacons();
+    if (this.phase === 'pick_mission') {
+      this.missionChoices = this.generateMissionChoices(this.lastOriginIdx, playerPos);
+    }
+    this.syncFieldObstacles();
+  }
+
   resyncTopology(playerPos = null) {
     if (!this.active) return;
     if (this.phase === 'to_defense' || this.phase === 'defending' || this.phase === 'bounty_hunt') {
@@ -1021,7 +768,7 @@ export class CrazyDeliveryManager {
       this.phase = 'pick_mission';
       this.activeMission = null;
     }
-    this._clearAllObstacles();
+    this.obstacles.clear();
     this._rebuildBeacons();
     this.syncFieldObstacles();
     this.spawnField?.clearAllEntities();
@@ -1029,605 +776,34 @@ export class CrazyDeliveryManager {
     this.missionChoices = this.generateMissionChoices(this.lastOriginIdx, playerPos);
   }
 
-  _clearAllObstacles() {
-    for (const r of this.reefs) this.scene.remove(r.mesh);
-    this.reefs = [];
-    for (const f of this.mortarForts) this.scene.remove(f.mesh);
-    this.mortarForts = [];
-    for (const w of this.spikeWalls) this.scene.remove(w.mesh);
-    this.spikeWalls = [];
-    for (const sw of this.broadsideSwitches) this.scene.remove(sw.mesh);
-    this.broadsideSwitches = [];
-  }
-
-  _pickOpenObstaclePos(minIslandMargin = 13.5, minReefMargin = 11.5, minOtherMargin = 14) {
-    const board = isBoardMode();
-    const R = getPlanetRadius();
-    const half = getBoardHalfSize();
-
-    for (let attempt = 0; attempt < 90; attempt++) {
-      let pos;
-      let up;
-      if (board) {
-        const b = half - 14;
-        pos = new THREE.Vector3((Math.random() * 2 - 1) * b, 0, (Math.random() * 2 - 1) * b);
-        up = new THREE.Vector3(0, 1, 0);
-      } else {
-        up = new THREE.Vector3(
-          Math.random() * 2 - 1,
-          Math.random() * 2 - 1,
-          Math.random() * 2 - 1
-        ).normalize();
-        pos = up.clone().multiplyScalar(R);
-      }
-
-      let bad = false;
-      for (const isl of CRAZY_ISLANDS) {
-        const ip = getIslandWorldPos(isl, _tmpVec);
-        if (worldSurfaceDistance(pos, ip) < isl.radius + minIslandMargin) {
-          bad = true;
-          break;
-        }
-      }
-      if (!bad) {
-        for (const r of this.reefs) {
-          if (worldSurfaceDistance(pos, r.position) < r.radius + minReefMargin) {
-            bad = true;
-            break;
-          }
-        }
-      }
-      if (!bad) {
-        for (const w of this.spikeWalls) {
-          if (worldSurfaceDistance(pos, w.position) < w.halfLength + minOtherMargin) {
-            bad = true;
-            break;
-          }
-        }
-      }
-      if (!bad) {
-        for (const f of this.mortarForts) {
-          if (worldSurfaceDistance(pos, f.position) < f.radius + minOtherMargin) {
-            bad = true;
-            break;
-          }
-        }
-      }
-      if (!bad) {
-        for (const sw of this.broadsideSwitches) {
-          if (worldSurfaceDistance(pos, sw.position) < sw.radius + minOtherMargin) {
-            bad = true;
-            break;
-          }
-        }
-      }
-      if (!bad) return { pos, up };
-    }
-    return null;
-  }
-
-  _updateWallTransform(wall) {
-    if (isBoardMode()) {
-      wall.mesh.position.copy(wall.position);
-      wall.mesh.rotation.set(0, wall.angle, 0);
-    } else {
-      wall.mesh.position.copy(wall.position);
-      _tmpQuat.setFromAxisAngle(UP_Y, wall.angle);
-      wall.mesh.quaternion.copy(wall.refQuat).multiply(_tmpQuat);
-    }
-  }
-
   respawnObstacles() {
     if (!this.active) return;
     this.syncFieldObstacles();
   }
 
-  /**
-   * Spawn/resync ALL 3D Reefs, Spike Walls (+ Broadside Switches), and Mortar Forts
-   * exclusively from Obstacle clusters in SpawnFieldManager.
-   */
   syncFieldObstacles() {
     if (!this.active || !this.spawnField) return;
-    const board = isBoardMode();
-
-    this._clearAllObstacles();
-
-    const obstacleClusters = this.spawnField.getObstacleClusters();
-    const wallScale = Math.max(0.3, BASE_SHIP_STATS.crazySpikeWallScale ?? 1.0);
-
-    for (const c of obstacleClusters) {
-      const centerPos = this.spawnField.getClusterWorldCenter(c, new THREE.Vector3());
-      const centerUp = board ? new THREE.Vector3(0, 1, 0) : centerPos.clone().normalize();
-      const rt = this.spawnField.runtime.get(c.id);
-      const count = Math.max(1, rt?.slots?.length || c.maxActive || 1);
-      const effR = Math.max(10, c.radius || 30);
-
-      if (c.enemyType === 'reef') {
-        for (let i = 0; i < count; i++) {
-          const spot = this._pickSpotNear(centerPos, centerUp, 2, effR, 11, 8, 8, 8);
-          if (!spot) continue;
-          const radius = 2.4 + Math.random() * 1.4;
-          const height = 4.5 + Math.random() * 3.5;
-          const mesh = buildReefMesh(radius, height);
-          mesh.position.copy(spot.pos);
-          if (!board) mesh.quaternion.setFromUnitVectors(UP_Y, spot.up);
-          mesh.rotation.y += Math.random() * Math.PI * 2;
-          this.scene.add(mesh);
-          this.reefs.push({ position: spot.pos, up: spot.up, radius, mesh, fromSpawnMap: true });
-        }
-      } else if (c.enemyType === 'spikeWall') {
-        const sc = c.spikeConfig || {};
-        const rotateMode = sc.rotateMode || 'switch';
-        const cWallScale = Math.max(0.4, Number(sc.spikeScale ?? wallScale));
-        const rotateSpeed = Math.max(0.2, Number(sc.rotateSpeed ?? 1.0));
-        const intervalSec = Math.max(0.5, Number(sc.intervalSec ?? 3.5));
-        const intervalAngleRad = THREE.MathUtils.degToRad(sc.intervalAngleDeg ?? 90);
-
-        for (let i = 0; i < count; i++) {
-          const spot = this._pickSpotNear(centerPos, centerUp, 2, effR, 10, 6.5, 7, 7);
-          if (!spot) continue;
-          const length = (16 + Math.random() * 5) * cWallScale;
-          const thickness = 1.6 * cWallScale;
-          const height = 1.85 * cWallScale;
-          const angle = Math.random() * Math.PI * 2;
-          const mesh = buildSpikeWallMesh(length, thickness, height, cWallScale);
-          const refQuat = board
-            ? new THREE.Quaternion()
-            : new THREE.Quaternion().setFromUnitVectors(UP_Y, spot.up);
-          this.scene.add(mesh);
-          const wall = {
-            position: spot.pos,
-            up: spot.up,
-            refQuat,
-            length,
-            halfLength: length * 0.5,
-            halfThickness: thickness * 0.5 + 0.9 * cWallScale,
-            angle,
-            targetAngle: angle,
-            rotateMode,
-            rotateSpeed,
-            intervalSec,
-            intervalTimer: intervalSec,
-            intervalAngleRad,
-            clusterId: c.id,
-            mesh,
-            fromSpawnMap: true,
-          };
-          this._updateWallTransform(wall);
-          this.spikeWalls.push(wall);
-        }
-        // Only spawn paired broadside switch buttons for 'switch' mode
-        if (rotateMode === 'switch') {
-          const swCount = count >= 3 ? 2 : 1;
-          for (let i = 0; i < swCount; i++) {
-            const spot = this._pickSpotNear(centerPos, centerUp, effR * 0.45, effR + 8, 10, 6, 7, 7);
-            if (!spot) continue;
-            const visual = buildBroadsideSwitchMesh();
-            visual.group.position.copy(spot.pos);
-            if (!board) visual.group.quaternion.setFromUnitVectors(UP_Y, spot.up);
-            this.scene.add(visual.group);
-            this.broadsideSwitches.push({
-              position: spot.pos,
-              up: spot.up,
-              radius: 2.8,
-              cooldown: 0,
-              flashTimer: 0,
-              phase: Math.random() * Math.PI * 2,
-              clusterId: c.id,
-              mesh: visual.group,
-              visual,
-              fromSpawnMap: true,
-            });
-          }
-        }
-      } else if (c.enemyType === 'mortarFort') {
-        const hp = Math.max(15, Math.round(55 * (c.stats?.hpMult ?? 1.0)));
-        const range = Math.max(24, Math.round(c.stats?.aggroRange ?? 64));
-        for (let i = 0; i < count; i++) {
-          const spot = this._pickSpotNear(centerPos, centerUp, 0, Math.min(effR, 14), 12, 7, 8, 10);
-          if (!spot) continue;
-          const visual = buildMortarFortMesh();
-          visual.group.position.copy(spot.pos);
-          const refQuat = board
-            ? new THREE.Quaternion()
-            : new THREE.Quaternion().setFromUnitVectors(UP_Y, spot.up);
-          if (!board) visual.group.quaternion.copy(refQuat);
-          this.scene.add(visual.group);
-          this.mortarForts.push({
-            position: spot.pos,
-            up: spot.up,
-            refQuat,
-            radius: 3.8,
-            hp,
-            maxHp: hp,
-            alive: true,
-            range,
-            fireCooldown: 2.2 + Math.random() * 1.8,
-            mesh: visual.group,
-            visual,
-            fromSpawnMap: true,
-          });
-        }
-      }
-    }
+    this.obstacles.syncFromSpawnField(this.spawnField);
   }
 
-  _pickSpotNear(
-    centerPos,
-    centerUp,
-    minRadius = 4,
-    maxRadius = 24,
-    minIslandMargin = 11.5,
-    minReefMargin = 8,
-    minWallMargin = 8,
-    minOtherMargin = 10
-  ) {
-    const board = isBoardMode();
-    const R = getPlanetRadius();
-    const half = getBoardHalfSize();
-
-    for (let attempt = 0; attempt < 70; attempt++) {
-      const dist = minRadius + Math.random() * Math.max(1, maxRadius - minRadius);
-      let pos;
-      let up;
-      if (board) {
-        const ang = Math.random() * Math.PI * 2;
-        const b = half - 12;
-        const x = Math.max(-b, Math.min(b, centerPos.x + Math.cos(ang) * dist));
-        const z = Math.max(-b, Math.min(b, centerPos.z + Math.sin(ang) * dist));
-        pos = new THREE.Vector3(x, 0, z);
-        up = new THREE.Vector3(0, 1, 0);
-      } else {
-        const randVec = new THREE.Vector3(
-          Math.random() * 2 - 1,
-          Math.random() * 2 - 1,
-          Math.random() * 2 - 1
-        );
-        const tan = randVec.addScaledVector(centerUp, -randVec.dot(centerUp));
-        if (tan.lengthSq() < 1e-4) continue;
-        tan.normalize();
-        const theta = dist / R;
-        up = centerUp
-          .clone()
-          .multiplyScalar(Math.cos(theta))
-          .addScaledVector(tan, Math.sin(theta))
-          .normalize();
-        pos = up.clone().multiplyScalar(R);
-      }
-
-      let bad = false;
-      for (const isl of CRAZY_ISLANDS) {
-        const ip = getIslandWorldPos(isl, _tmpVec);
-        if (worldSurfaceDistance(pos, ip) < isl.radius + minIslandMargin) {
-          bad = true;
-          break;
-        }
-      }
-      if (!bad) {
-        for (const r of this.reefs) {
-          if (worldSurfaceDistance(pos, r.position) < r.radius + minReefMargin) {
-            bad = true;
-            break;
-          }
-        }
-      }
-      if (!bad) {
-        for (const w of this.spikeWalls) {
-          if (worldSurfaceDistance(pos, w.position) < minWallMargin) {
-            bad = true;
-            break;
-          }
-        }
-      }
-      if (!bad) {
-        for (const f of this.mortarForts) {
-          if (worldSurfaceDistance(pos, f.position) < f.radius + minOtherMargin) {
-            bad = true;
-            break;
-          }
-        }
-      }
-      if (!bad) {
-        for (const sw of this.broadsideSwitches) {
-          if (worldSurfaceDistance(pos, sw.position) < sw.radius + minOtherMargin) {
-            bad = true;
-            break;
-          }
-        }
-      }
-      if (!bad) return { pos, up };
-    }
-    return null;
-  }
-
-  _spawnObstacles() {
-    const board = isBoardMode();
-    const clusterTarget = Math.max(0, Math.round(BASE_SHIP_STATS.crazySpikeClusters ?? 3));
-    const clusterRadius = Math.max(10, BASE_SHIP_STATS.crazySpikeClusterRadius ?? 24);
-    const wallsPerCluster = Math.max(0, Math.round(BASE_SHIP_STATS.crazySpikeWallCount ?? 4));
-    const wallScale = Math.max(0.3, BASE_SHIP_STATS.crazySpikeWallScale ?? 1.0);
-    const switchesPerCluster = Math.max(0, Math.round(BASE_SHIP_STATS.crazySwitchCount ?? 2));
-
-    // Pick cluster centers spaced apart across open sea lanes
-    const clusters = [];
-    const minClusterSep = Math.max(30, clusterRadius * 1.55);
-    for (let c = 0; c < clusterTarget * 6 && clusters.length < clusterTarget; c++) {
-      const spot = this._pickOpenObstaclePos(15, 9, 12);
-      if (!spot) continue;
-      if (clusters.some((cl) => worldSurfaceDistance(spot.pos, cl.pos) < minClusterSep)) continue;
-      clusters.push(spot);
-    }
-    // Relaxed fallback if many clusters were requested
-    for (let c = 0; c < clusterTarget * 4 && clusters.length < clusterTarget; c++) {
-      const spot = this._pickOpenObstaclePos(13, 8, 10);
-      if (!spot) continue;
-      if (clusters.some((cl) => worldSurfaceDistance(spot.pos, cl.pos) < 22)) continue;
-      clusters.push(spot);
-    }
-
-    const minWallSep = Math.min(9.5, Math.max(6.2, clusterRadius * 0.34));
-    const swMinR = Math.max(6, clusterRadius * 0.45);
-    const swMaxR = clusterRadius + 8;
-
-    // 1 & 2. Spawn Spike Walls and Broadside Switch Buttons per cluster
-    for (const cl of clusters) {
-      for (let i = 0; i < wallsPerCluster; i++) {
-        const spot =
-          this._pickSpotNear(cl.pos, cl.up, 3, clusterRadius, 10.5, 6.5, minWallSep, 8) ||
-          this._pickSpotNear(cl.pos, cl.up, 3, clusterRadius + 6, 9.5, 5.5, 5.5, 7);
-        if (!spot) continue;
-        const length = (16 + Math.random() * 5) * wallScale;
-        const thickness = 1.6 * wallScale;
-        const height = 1.85 * wallScale;
-        const angle = Math.random() * Math.PI * 2;
-        const mesh = buildSpikeWallMesh(length, thickness, height, wallScale);
-        const refQuat = board
-          ? new THREE.Quaternion()
-          : new THREE.Quaternion().setFromUnitVectors(UP_Y, spot.up);
-        this.scene.add(mesh);
-        const wall = {
-          position: spot.pos,
-          up: spot.up,
-          refQuat,
-          length,
-          halfLength: length * 0.5,
-          halfThickness: thickness * 0.5 + 0.9 * wallScale,
-          angle,
-          targetAngle: angle,
-          mesh,
-        };
-        this._updateWallTransform(wall);
-        this.spikeWalls.push(wall);
-      }
-
-      for (let i = 0; i < switchesPerCluster; i++) {
-        const spot =
-          this._pickSpotNear(cl.pos, cl.up, swMinR, swMaxR, 11, 6.5, 9, 8) ||
-          this._pickSpotNear(cl.pos, cl.up, 6, swMaxR + 8, 10, 5.5, 7, 7);
-        if (!spot) continue;
-        const visual = buildBroadsideSwitchMesh();
-        visual.group.position.copy(spot.pos);
-        if (!board) visual.group.quaternion.setFromUnitVectors(UP_Y, spot.up);
-        this.scene.add(visual.group);
-        this.broadsideSwitches.push({
-          position: spot.pos,
-          up: spot.up,
-          radius: 2.8,
-          cooldown: 0,
-          flashTimer: 0,
-          phase: Math.random() * Math.PI * 2,
-          mesh: visual.group,
-          visual,
-        });
-      }
-    }
-
-    // 3. Anchored Mortar Forts (5 forts guarding sea lanes)
-    for (let i = 0; i < 5; i++) {
-      const spot = this._pickOpenObstaclePos(15, 10, 16);
-      if (!spot) continue;
-      const visual = buildMortarFortMesh();
-      visual.group.position.copy(spot.pos);
-      const refQuat = board
-        ? new THREE.Quaternion()
-        : new THREE.Quaternion().setFromUnitVectors(UP_Y, spot.up);
-      if (!board) visual.group.quaternion.copy(refQuat);
-      this.scene.add(visual.group);
-      this.mortarForts.push({
-        position: spot.pos,
-        up: spot.up,
-        refQuat,
-        radius: 3.8,
-        hp: 55,
-        maxHp: 55,
-        alive: true,
-        range: 64,
-        fireCooldown: 2.2 + Math.random() * 1.8,
-        mesh: visual.group,
-        visual,
-      });
-    }
-  }
-
-  _triggerSwitch(sw) {
-    if (!sw || sw.cooldown > 0) return false;
-    sw.cooldown = 0.9;
-    sw.flashTimer = 0.6;
-    for (const w of this.spikeWalls) {
-      if (w.rotateMode && w.rotateMode !== 'switch') continue;
-      w.targetAngle += w.intervalAngleRad ?? Math.PI * 0.5;
-    }
-    sound.playPickup();
-    this.onToast?.('⚙️ SWITCH HIT! SPIKE WALLS ROTATED!', '#38bdf8');
-    return true;
-  }
-
-  _destroyMortarFort(fort) {
-    if (!fort || !fort.alive) return;
-    fort.alive = false;
-    fort.mesh.visible = false;
-    sound.playSink();
-    this.registerKill('fort', fort.position);
-    this.cash += 75;
-    this.onToast?.('🏰 MORTAR FORT DESTROYED! +$75 & TIME BONUS!', '#fb923c');
+  updateSpikeClusterLive(cluster) {
+    if (!this.active) return;
+    this.obstacles.updateSpikeClusterLive(cluster);
   }
 
   checkDirectHit(pos, damage = 20) {
     if (!this.active) return false;
-    for (const sw of this.broadsideSwitches) {
-      if (worldSurfaceDistance(pos, sw.position) <= sw.radius + 1.6) {
-        this._triggerSwitch(sw);
-        return true;
-      }
-    }
-    for (const fort of this.mortarForts) {
-      if (!fort.alive) continue;
-      if (worldSurfaceDistance(pos, fort.position) <= fort.radius + 1.5) {
-        fort.hp -= damage;
-        drawFortHpBar(fort.visual.hpBar, fort.hp / fort.maxHp);
-        if (fort.hp <= 0) this._destroyMortarFort(fort);
-        else sound.playHit();
-        return true;
-      }
-    }
-    return false;
+    return this.obstacles.checkDirectHit(pos, damage);
   }
 
   handleBlast(pos, radius, damage = 20) {
     if (!this.active) return;
-    for (const sw of this.broadsideSwitches) {
-      if (worldSurfaceDistance(pos, sw.position) <= radius + sw.radius) {
-        this._triggerSwitch(sw);
-      }
-    }
-    for (const fort of this.mortarForts) {
-      if (!fort.alive) continue;
-      const d = worldSurfaceDistance(pos, fort.position);
-      if (d <= radius + fort.radius) {
-        const falloff = Math.max(0.35, 1 - d / (radius + fort.radius + 0.01));
-        fort.hp -= damage * falloff;
-        drawFortHpBar(fort.visual.hpBar, fort.hp / fort.maxHp);
-        if (fort.hp <= 0) this._destroyMortarFort(fort);
-      }
-    }
+    this.obstacles.handleBlast(pos, radius, damage);
   }
 
   resolveShipCollisions(ships) {
     if (!this.active) return;
-    const board = isBoardMode();
-    const R = getPlanetRadius();
-
-    for (const s of ships) {
-      if (!s.alive) continue;
-
-      // 1. Reefs
-      for (const reef of this.reefs) {
-        const minDist = reef.radius + s.radius * 0.85;
-        const d = worldSurfaceDistance(s.position, reef.position);
-        if (d < minDist && d > 0.001) {
-          const pushDir = worldTangentDirection(reef.position, reef.up, s.position, _tmpVec);
-          if (pushDir) {
-            if (board) {
-              s.position.x = reef.position.x + pushDir.x * minDist;
-              s.position.z = reef.position.z + pushDir.z * minDist;
-            } else {
-              const theta = minDist / R;
-              s.up
-                .copy(reef.up)
-                .multiplyScalar(Math.cos(theta))
-                .addScaledVector(pushDir, Math.sin(theta))
-                .normalize();
-              s.position.copy(s.up).multiplyScalar(R);
-            }
-            s.speed *= 0.72;
-          }
-        }
-      }
-
-      // 2. Anchored Mortar Forts
-      for (const fort of this.mortarForts) {
-        if (!fort.alive) continue;
-        const minDist = fort.radius + s.radius * 0.85;
-        const d = worldSurfaceDistance(s.position, fort.position);
-        if (d < minDist && d > 0.001) {
-          const pushDir = worldTangentDirection(fort.position, fort.up, s.position, _tmpVec);
-          if (pushDir) {
-            if (board) {
-              s.position.x = fort.position.x + pushDir.x * minDist;
-              s.position.z = fort.position.z + pushDir.z * minDist;
-            } else {
-              const theta = minDist / R;
-              s.up
-                .copy(fort.up)
-                .multiplyScalar(Math.cos(theta))
-                .addScaledVector(pushDir, Math.sin(theta))
-                .normalize();
-              s.position.copy(s.up).multiplyScalar(R);
-            }
-            s.speed *= 0.72;
-          }
-        }
-      }
-
-      // 3. Rotating Spike Walls (oriented capsule collision in local tangent frame)
-      for (const w of this.spikeWalls) {
-        const minDist = w.halfThickness + s.radius * 0.85;
-        const quickD = worldSurfaceDistance(s.position, w.position);
-        if (quickD > w.halfLength + minDist + 2) continue;
-
-        if (board) {
-          const cosA = Math.cos(w.angle);
-          const sinA = Math.sin(w.angle);
-          const axX = cosA;
-          const axZ = -sinA;
-          const dx = s.position.x - w.position.x;
-          const dz = s.position.z - w.position.z;
-          const proj = Math.max(-w.halfLength, Math.min(w.halfLength, dx * axX + dz * axZ));
-          const cx = w.position.x + axX * proj;
-          const cz = w.position.z + axZ * proj;
-          const px = s.position.x - cx;
-          const pz = s.position.z - cz;
-          const d = Math.hypot(px, pz);
-          if (d < minDist) {
-            const nx = d > 0.001 ? px / d : sinA;
-            const nz = d > 0.001 ? pz / d : cosA;
-            s.position.x = cx + nx * minDist;
-            s.position.z = cz + nz * minDist;
-            s.speed *= 0.62;
-          }
-        } else {
-          const axisX = _tmpVec.set(1, 0, 0).applyQuaternion(w.mesh.quaternion).normalize();
-          const dVecX = s.position.x - w.position.x;
-          const dVecY = s.position.y - w.position.y;
-          const dVecZ = s.position.z - w.position.z;
-          const proj = Math.max(
-            -w.halfLength,
-            Math.min(w.halfLength, dVecX * axisX.x + dVecY * axisX.y + dVecZ * axisX.z)
-          );
-          const closestPos = _awayVec
-            .copy(w.position)
-            .addScaledVector(axisX, proj)
-            .normalize()
-            .multiplyScalar(R);
-          const d = worldSurfaceDistance(s.position, closestPos);
-          if (d < minDist) {
-            const closestUp = closestPos.clone().normalize();
-            let pushDir = worldTangentDirection(closestPos, closestUp, s.position);
-            if (!pushDir) {
-              pushDir = new THREE.Vector3().crossVectors(closestUp, axisX).normalize();
-            }
-            const theta = minDist / R;
-            s.up
-              .copy(closestUp)
-              .multiplyScalar(Math.cos(theta))
-              .addScaledVector(pushDir, Math.sin(theta))
-              .normalize();
-            s.position.copy(s.up).multiplyScalar(R);
-            s.speed *= 0.62;
-          }
-        }
-      }
-    }
+    this.obstacles.resolveShipCollisions(ships);
   }
 
   _estimateObstacleDetour(posA, posB, excludeIdxA, excludeIdxB) {
@@ -1699,18 +875,37 @@ export class CrazyDeliveryManager {
     };
   }
 
+  computeDeliveryLegBudget(pickupIdx, deliverIdx, crateCount, colorTier) {
+    const { pos: pickPos } = getIslandHarborPose(pickupIdx);
+    const { pos: delPos } = getIslandHarborPose(deliverIdx);
+    const d2Raw = Math.max(12, worldSurfaceDistance(pickPos, delPos) - HARBOR_RADIUS);
+    const obs2 = this._estimateObstacleDetour(pickPos, delPos, pickupIdx, deliverIdx);
+
+    const shipSpeed = Math.max(2.0, BASE_SHIP_STATS.shipSpeed || 9.2);
+    const drag = Math.max(0, BASE_SHIP_STATS.uberCargoDrag ?? 0.025);
+    const loadedMult = Math.max(0.55, 1 - crateCount * drag);
+
+    const tMin = (d2Raw + obs2) / (shipSpeed * loadedMult) + 2.5;
+    const tierMult = colorTier === 'red' ? 1.18 : colorTier === 'green' ? 1.38 : 1.28;
+    const userMult = (BASE_SHIP_STATS.crazyTimeMult ?? 1.28) / 1.28;
+    const flat = Math.max(0, BASE_SHIP_STATS.crazyFlatBuffer ?? 10);
+
+    return {
+      legDist: Math.round(d2Raw),
+      timeLimit: Math.max(12, Math.ceil(tMin * tierMult * userMult + flat)),
+    };
+  }
+
   generateMissionChoices(originIdx = 0, playerPos = null) {
     const startPos = playerPos ? playerPos.clone() : getIslandHarborPose(originIdx).pos;
     const maxSpan = isBoardMode()
       ? getBoardHalfSize() * 1.9
       : Math.PI * getPlanetRadius();
 
-    // Periodic Special Mission (every N deliveries): disables all regular delivery missions
-    const every = Math.max(1, Math.round(BASE_SHIP_STATS.crazySpecialEvery ?? 2));
-    const shouldSpawnSpecial =
-      every === 1 || (this.deliveries > 0 && this.deliveries % every === 0);
+    // Periodic Special Mission (temporarily disabled — both Island Defense & Bounty Hunt boss stages)
+    const shouldSpawnSpecial = false;
     if (shouldSpawnSpecial) {
-      const specialType = this.specialCounter % 2 === 0 ? 'defense' : 'bounty';
+      const specialType = 'bounty'; // Island Defense temporarily disabled
       this.specialCounter += 1;
 
       const freeIslands = [];
@@ -1720,9 +915,10 @@ export class CrazyDeliveryManager {
         freeIslands.push({ idx: i, dist: worldSurfaceDistance(startPos, pos) });
       }
       if (freeIslands.length > 0) {
-        let pool = freeIslands;
+        const farEnough = freeIslands.filter((x) => x.dist >= 24);
+        let pool = farEnough.length > 0 ? farEnough : freeIslands;
         if (specialType === 'bounty') {
-          const midPool = freeIslands.filter(
+          const midPool = pool.filter(
             (x) => x.dist >= maxSpan * 0.2 && x.dist <= maxSpan * 0.55
           );
           if (midPool.length > 0) pool = midPool;
@@ -1882,9 +1078,7 @@ export class CrazyDeliveryManager {
       const deliverIdx = pickDeliverIsland(pickupItem, sp);
       usedDeliver.add(deliverIdx);
 
-      const budget = this.computeMissionBudget(
-        startPos,
-        originIdx,
+      const legBudget = this.computeDeliveryLegBudget(
         pickupItem.idx,
         deliverIdx,
         sp.crateCount,
@@ -1904,9 +1098,9 @@ export class CrazyDeliveryManager {
         crateCount: sp.crateCount,
         baseCash: sp.baseCash,
         basePts: sp.baseCash,
-        timeLimit: budget.timeLimit,
+        timeLimit: legBudget.timeLimit,
         masterBonusSec: sp.masterBonusSec,
-        distance: budget.totalDist,
+        distance: legBudget.legDist,
       };
     });
   }
@@ -1936,48 +1130,30 @@ export class CrazyDeliveryManager {
       .normalize();
   }
 
-  acceptMission(mission, player = null) {
-    if (!this.active || !mission) return;
+  startMissionFromHarbor(mission, player) {
+    if (!this.active || !mission || !player) return;
     this._clearSpecialState();
     this._clearTrain();
     this.activeMission = mission;
-    this.missionTimeLimit = mission.timeLimit;
-    this.missionTimeLeft = mission.timeLimit;
-    if (mission.type !== 'defense' && mission.type !== 'bounty') {
-      this.masterTimeLeft = Math.min(240, this.masterTimeLeft + mission.timeLimit);
-    }
     this.huntMult = 1.0;
-    this.dispatchOpen = false;
-    sound.playPickup();
+    this.missionStartedAt = performance.now();
 
-    const pickName = CRAZY_ISLANDS[mission.pickupIdx]?.name || 'Pickup';
+    const pickName = CRAZY_ISLANDS[mission.pickupIdx]?.name || 'Harbor';
+
     if (mission.type === 'defense') {
-      if (player && player.alive) {
-        const { pos: hPos, up: hUp } = getIslandHarborPose(mission.pickupIdx);
-        const deployPt = this._spawnSeawardOfHarbor(mission.pickupIdx, 9, 0);
-        if (isBoardMode()) {
-          player.position.set(deployPt.x, 0, deployPt.z);
-          player.up.set(0, 1, 0);
-        } else {
-          player.up.copy(deployPt).normalize();
-          player.position.copy(player.up).multiplyScalar(getPlanetRadius());
-        }
-        const awayFromHarbor = worldTangentDirection(hPos, hUp, player.position, _tmpVec);
-        if (awayFromHarbor && awayFromHarbor.lengthSq() > 1e-5) {
-          awayFromHarbor.addScaledVector(player.up, -awayFromHarbor.dot(player.up));
-          if (awayFromHarbor.lengthSq() > 1e-5) {
-            player.forward.copy(awayFromHarbor).normalize();
-          }
-        }
-        player.wakeRibbon?.clear?.();
-        player.mesh?.position.copy(player.position);
-      }
       this._startDefenseSiege(mission.pickupIdx);
+      this.onMissionStarted?.(mission);
       return;
     }
 
     if (mission.type === 'bounty') {
+      const huntLimit = Math.max(
+        38,
+        Math.round((BASE_SHIP_STATS.crazyDefenseDuration ?? 28) + 22)
+      );
       this.phase = 'bounty_hunt';
+      this.missionTimeLimit = huntLimit;
+      this.missionTimeLeft = huntLimit;
       if (this.monsters) {
         const spawnPt = this._spawnSeawardOfHarbor(mission.pickupIdx, 26, 0.5);
         this.bountyBoss = this.monsters.spawnOctopus(spawnPt, {
@@ -1986,19 +1162,34 @@ export class CrazyDeliveryManager {
           hpMult: 2.2,
         });
       }
+      sound.playPickup();
       this.onToast?.(
-        `👑 BOSS STAGE! SLAY THE ALPHA KRAKEN NEAR ${pickName.toUpperCase()}!`,
+        `👑 ALPHA KRAKEN NEAR ${pickName.toUpperCase()}! SLAY IT IN ${huntLimit}s!`,
         '#f43f5e'
       );
+      this.onMissionStarted?.(mission);
       return;
     }
 
-    this.phase = 'to_pickup';
+    const legBudget = this.computeDeliveryLegBudget(
+      mission.pickupIdx,
+      mission.deliverIdx,
+      mission.crateCount,
+      mission.colorTier
+    );
+    this.missionTimeLimit = legBudget.timeLimit;
+    this.missionTimeLeft = legBudget.timeLimit;
+    this.masterTimeLeft = Math.min(240, this.masterTimeLeft + legBudget.timeLimit);
+    this._spawnTrainForMission(player, mission.crateCount);
+    this.phase = 'to_deliver';
+    sound.playPickup();
+
     const delName = CRAZY_ISLANDS[mission.deliverIdx]?.name || 'Destination';
     this.onToast?.(
-      `🚕 +${mission.timeLimit}s TIME! PICK UP AT ${pickName.toUpperCase()} → ${delName.toUpperCase()}`,
-      '#facc15'
+      `📦 $${mission.baseCash} CARGO LOADED! RUSH TO ${delName.toUpperCase()}!`,
+      '#4ade80'
     );
+    this.onMissionStarted?.(mission);
   }
 
   registerKill(kind, worldPos = null, extraTimeBonus = 0) {
@@ -2078,15 +1269,17 @@ export class CrazyDeliveryManager {
     const R = getPlanetRadius();
     const d = worldSurfaceDistance(leaderPos, c.position);
     const away = worldTangentDirection(leaderPos, leaderUp, c.position, _awayVec);
-    const elasticity = Math.max(0, Math.min(1, BASE_SHIP_STATS.uberCargoElasticity ?? 0.45));
+    const elasticity = Math.max(0, Math.min(1, BASE_SHIP_STATS.uberCargoElasticity ?? 0));
 
     if (away && d > 0.01) {
       if (elasticity <= 0.001) {
+        c.vel.set(0, 0, 0);
         if (d > targetDist) {
-          const pull = Math.min(1, dt * 15);
-          c.position.x += (leaderPos.x + away.x * targetDist - c.position.x) * pull;
-          c.position.y += (leaderPos.y + away.y * targetDist - c.position.y) * pull;
-          c.position.z += (leaderPos.z + away.z * targetDist - c.position.z) * pull;
+          c.position.set(
+            leaderPos.x + away.x * targetDist,
+            leaderPos.y + away.y * targetDist,
+            leaderPos.z + away.z * targetDist
+          );
         }
       } else {
         const stiffness = 85 - elasticity * 69;
@@ -2120,7 +1313,7 @@ export class CrazyDeliveryManager {
   }
 
   update(dt, time, player) {
-    if (!this.active || this.dispatchOpen) return;
+    if (!this.active) return;
 
     // 1. Master Clock countdown (paused during active Boss Stage fights or Dev Mode!)
     const devMode = Boolean(BASE_SHIP_STATS.godMode);
@@ -2156,7 +1349,7 @@ export class CrazyDeliveryManager {
     } else if (this.phase === 'defending' && this.activeMission) {
       this.missionTimeLeft = Math.max(0, this.missionTimeLeft - dt);
       this._updateDefenseSiege(dt, player);
-      if (!this.active || this.dispatchOpen) return;
+      if (!this.active) return;
       if (this.defenseHarborHp <= 0) {
         this._failMission(player, 'HARBOR OVERRUN!');
         return;
@@ -2181,120 +1374,43 @@ export class CrazyDeliveryManager {
     }
 
     // 2.5 Update Spike Walls, Broadside Switches, and Anchored Mortar Forts
-    for (const w of this.spikeWalls) {
-      const spd = w.rotateSpeed ?? 1.0;
-      if (w.rotateMode === 'constant') {
-        w.angle += spd * dt;
-        w.targetAngle = w.angle;
-        this._updateWallTransform(w);
-      } else {
-        if (w.rotateMode === 'interval') {
-          w.intervalTimer = (w.intervalTimer ?? (w.intervalSec || 3.5)) - dt;
-          if (w.intervalTimer <= 0) {
-            w.intervalTimer = Math.max(0.4, w.intervalSec || 3.5);
-            w.targetAngle += w.intervalAngleRad ?? Math.PI * 0.5;
-          }
-        }
-        if (Math.abs(w.targetAngle - w.angle) > 0.001) {
-          w.angle += (w.targetAngle - w.angle) * Math.min(1, dt * 8.5 * spd);
-          this._updateWallTransform(w);
-        }
+    this.obstacles.update(dt, time, player);
+
+    // 3. Animate harbor beacons (ALL mission harbors glow in pick_mission; ONLY destination glows once selected!)
+    const missionByPickup = new Map();
+    if (this.phase === 'pick_mission') {
+      for (const m of this.missionChoices || []) {
+        missionByPickup.set(m.pickupIdx, m);
       }
     }
-
-    for (const sw of this.broadsideSwitches) {
-      if (sw.cooldown > 0) sw.cooldown = Math.max(0, sw.cooldown - dt);
-      if (sw.flashTimer > 0) sw.flashTimer = Math.max(0, sw.flashTimer - dt);
-      sw.visual.crystal.rotation.y = time * 2.4 + sw.phase;
-      sw.visual.crystal.position.y = 3.2 + Math.sin(time * 3.2 + sw.phase) * 0.25;
-      const flash = sw.flashTimer > 0;
-      sw.visual.crystalMat.color.setHex(flash ? 0xfacc15 : 0x38bdf8);
-      sw.visual.crystalMat.emissive.setHex(flash ? 0xfef08a : 0x0ea5e9);
-      sw.visual.crystalMat.emissiveIntensity = flash ? 2.2 : 1.05;
-      sw.visual.ring.scale.setScalar(1 + 0.12 * Math.sin(time * 4.5 + sw.phase));
-    }
-
-    for (const fort of this.mortarForts) {
-      if (!fort.alive || !player || !player.alive) continue;
-      const dist = worldSurfaceDistance(fort.position, player.position);
-      if (dist > fort.range) {
-        fort.visual.muzzleMat.emissiveIntensity = 0.45;
-        continue;
-      }
-
-      // Aim turret toward player in fort's local tangent frame
-      const aimDir = worldTangentDirection(fort.position, fort.up, player.position, _tmpVec);
-      if (aimDir) {
-        const localFwd = aimDir.clone().applyQuaternion(fort.refQuat.clone().invert());
-        const targetYaw = Math.atan2(localFwd.x, localFwd.z);
-        fort.visual.turretGroup.rotation.y = targetYaw;
-      }
-
-      fort.fireCooldown -= dt;
-      const telegraph = fort.fireCooldown <= 0.7;
-      fort.visual.muzzleMat.emissiveIntensity = telegraph
-        ? 1.5 + Math.sin(time * 24) * 0.7
-        : 0.6;
-
-      if (fort.fireCooldown <= 0) {
-        fort.fireCooldown = 3.4 + Math.random() * 0.9;
-        const board = isBoardMode();
-        const R = getPlanetRadius();
-        const lead = Math.min(16, Math.abs(player.speed) * 0.7);
-        const landPos = player.position
-          .clone()
-          .addScaledVector(player.forward, lead)
-          .add(new THREE.Vector3((Math.random() - 0.5) * 6, 0, (Math.random() - 0.5) * 6));
-        if (board) {
-          const b = getBoardHalfSize() - 6;
-          landPos.x = Math.max(-b, Math.min(b, landPos.x));
-          landPos.z = Math.max(-b, Math.min(b, landPos.z));
-          landPos.y = 0;
-        } else {
-          landPos.normalize().multiplyScalar(R);
-        }
-        this.combatSystem?.fireMortarShot({
-          originPos: fort.position,
-          originUp: fort.up,
-          landPos,
-          flightTime: 1.65,
-          blastRadius: 7.2,
-          damage: 14,
-          team: 'yellow',
-        });
-      }
-    }
-
-    // 3. Animate harbor beacons (ONLY the single active target harbor glows!) & check harbor docking
-    const nearestDispatchIdx =
-      this.phase === 'pick_mission' && player
-        ? this._findNearestIslandIdx(player.position)
-        : this.lastOriginIdx;
 
     for (const b of this.dockBeacons) {
       const idx = b.islandIdx;
       let visible = false;
       let isActiveContractHarbor = false;
       let colorHex = 0x38bdf8;
-      let signText = '🚕 HARBOR';
-      let signColor = '#38bdf8';
+      let signText = '';
+      let signColor = '#7dd3fc';
+      const pickupMission = missionByPickup.get(idx) || null;
 
-      if (this.phase === 'pick_mission' && idx === nearestDispatchIdx) {
+      if (this.phase === 'pick_mission' && pickupMission) {
+        const tierVis = getMissionTierVisual(pickupMission.colorTier);
         visible = true;
-        colorHex = 0x38bdf8;
-        signText = '🚕 HARBOR';
-        signColor = '#7dd3fc';
+        isActiveContractHarbor = true;
+        colorHex = tierVis.hex;
+        signText = formatMissionPriceLabel(pickupMission);
+        signColor = tierVis.signCss;
       } else if (this.phase === 'to_pickup' && this.activeMission?.pickupIdx === idx) {
         visible = true;
         isActiveContractHarbor = true;
         colorHex = 0xfacc15;
-        signText = '📦 PICK UP';
+        signText = formatMissionPriceLabel(this.activeMission);
         signColor = '#fde047';
       } else if (this.phase === 'to_deliver' && this.activeMission?.deliverIdx === idx) {
         visible = true;
         isActiveContractHarbor = true;
         colorHex = 0x4ade80;
-        signText = '🏁 DROP OFF';
+        signText = `🏁 $${Math.round(this.activeMission.baseCash || 0)}`;
         signColor = '#86efac';
       } else if (
         (this.phase === 'to_defense' || this.phase === 'defending') &&
@@ -2303,20 +1419,20 @@ export class CrazyDeliveryManager {
         visible = true;
         isActiveContractHarbor = true;
         colorHex = this.phase === 'defending' ? 0xf43f5e : 0xc084fc;
-        signText = this.phase === 'defending' ? '🛡️ DEFEND!' : '🛡️ SOS HARBOR';
+        signText = this.phase === 'defending' ? '🛡️ DEFEND!' : formatMissionPriceLabel(this.activeMission);
         signColor = '#f5d0fe';
       }
 
       b.visual.group.visible = visible;
       if (visible) {
-        const flash = isActiveContractHarbor ? 0.5 + 0.5 * Math.sin(time * 8.0) : 0.35;
+        const flash = isActiveContractHarbor ? 0.5 + 0.5 * Math.sin(time * 7.5 + idx * 0.9) : 0.35;
         b.visual.ringMat.color.setHex(colorHex);
         b.visual.beamMat.color.setHex(colorHex);
         b.visual.coreMat.color.setHex(colorHex);
         b.visual.ringMat.opacity = isActiveContractHarbor ? 0.65 + flash * 0.35 : 0.65;
-        b.visual.beamMat.opacity = isActiveContractHarbor ? 0.32 + flash * 0.45 : 0.22;
-        b.visual.coreMat.opacity = isActiveContractHarbor ? 0.45 + flash * 0.55 : 0.25;
-        const pulse = 1 + Math.sin(time * (isActiveContractHarbor ? 6.5 : 3.2) + idx) * (isActiveContractHarbor ? 0.08 : 0.03);
+        b.visual.beamMat.opacity = isActiveContractHarbor ? 0.30 + flash * 0.42 : 0.22;
+        b.visual.coreMat.opacity = isActiveContractHarbor ? 0.42 + flash * 0.52 : 0.25;
+        const pulse = 1 + Math.sin(time * (isActiveContractHarbor ? 6.2 : 3.2) + idx) * (isActiveContractHarbor ? 0.08 : 0.03);
         b.visual.ring.scale.setScalar(b.radius * pulse);
         b.visual.beam.scale.set(b.radius * (isActiveContractHarbor ? 1.0 + flash * 0.12 : 0.85), 1, b.radius * (isActiveContractHarbor ? 1.0 + flash * 0.12 : 0.85));
         b.visual.core.scale.set(b.radius * (0.35 + flash * 0.25), 1, b.radius * (0.35 + flash * 0.25));
@@ -2329,10 +1445,9 @@ export class CrazyDeliveryManager {
       if (visible && player && player.alive) {
         const d = worldSurfaceDistance(player.position, b.position);
         if (d <= b.radius + player.radius * 0.6) {
-          if (this.phase === 'pick_mission') {
+          if (this.phase === 'pick_mission' && pickupMission) {
             this.lastOriginIdx = idx;
-            this.missionChoices = this.generateMissionChoices(idx, player.position);
-            this.onOpenDispatch?.(this.missionChoices, idx);
+            this.startMissionFromHarbor(pickupMission, player);
             return;
           }
           if (this.phase === 'to_pickup' && this.activeMission?.pickupIdx === idx) {
@@ -2457,6 +1572,8 @@ export class CrazyDeliveryManager {
     if (player) player.cargoSpeedMult = 1.0;
     this.phase = 'pick_mission';
     this.activeMission = null;
+    this.missionTimeLimit = 0;
+    this.missionTimeLeft = 0;
     this.huntMult = 1.0;
 
     const nearestIdx = this._findNearestIslandIdx(player?.position);
@@ -2473,7 +1590,7 @@ export class CrazyDeliveryManager {
       timeAdded: 0,
       deliveries: this.deliveries,
     };
-    this.onOpenDispatch?.(this.missionChoices, nearestIdx, receipt);
+    this.onMissionReceipt?.(receipt);
   }
 
   _completeSpecialMission(player, islandIdx, extra = {}) {
@@ -2505,12 +1622,14 @@ export class CrazyDeliveryManager {
     if (player) player.cargoSpeedMult = 1.0;
     this.phase = 'pick_mission';
     this.activeMission = null;
+    this.missionTimeLimit = 0;
+    this.missionTimeLeft = 0;
     this.huntMult = 1.0;
     sound.playPickup();
 
     this.lastOriginIdx = islandIdx;
     this.missionChoices = this.generateMissionChoices(islandIdx, player?.position);
-    this.onOpenDispatch?.(this.missionChoices, islandIdx, receipt);
+    this.onMissionReceipt?.(receipt);
   }
 
   getSpecialHudStatus() {
@@ -2566,15 +1685,71 @@ export class CrazyDeliveryManager {
     player.cargoSpeedMult = 1.0;
     this.phase = 'pick_mission';
     this.activeMission = null;
+    this.missionTimeLimit = 0;
+    this.missionTimeLeft = 0;
     this.huntMult = 1.0;
     sound.playPickup();
 
     this.lastOriginIdx = islandIdx;
     this.missionChoices = this.generateMissionChoices(islandIdx, player.position);
-    this.onOpenDispatch?.(this.missionChoices, islandIdx, receipt);
+    this.onMissionReceipt?.(receipt);
   }
 
-  getActiveTargetInfo(playerPos) {
+  getMissionTargetsForHud(playerPos) {
+    if (!this.active || !playerPos) return [];
+    if (this.phase === 'pick_mission') {
+      const out = [];
+      for (const m of this.missionChoices || []) {
+        const isl = CRAZY_ISLANDS[m.pickupIdx];
+        if (!isl) continue;
+        const { pos, up } = getIslandHarborPose(m.pickupIdx);
+        const tierVis = getMissionTierVisual(m.colorTier);
+        out.push({
+          kind: 'missionPickup',
+          islandIdx: m.pickupIdx,
+          name: `${isl.name} Harbor`,
+          label: formatMissionPriceLabel(m),
+          color: tierVis.css,
+          signColor: tierVis.signCss,
+          pos,
+          up,
+          dist: worldSurfaceDistance(playerPos, pos),
+          isSpecial: Boolean(m.isSpecial),
+          mission: m,
+        });
+      }
+      return out;
+    }
+
+    const active = this.getActiveTargetInfo(playerPos);
+    if (!active) return [];
+    const cash = Math.max(0, Math.round(this.activeMission?.baseCash || 0));
+    const label =
+      this.phase === 'to_deliver'
+        ? `🏁 $${cash}`
+        : this.phase === 'bounty_hunt'
+          ? `🐙 $${cash}`
+          : this.phase === 'defending' || this.phase === 'to_defense'
+            ? `🛡️ $${cash}`
+            : active.prefix;
+    return [
+      {
+        kind: 'activeTarget',
+        islandIdx: active.islandIdx,
+        name: active.name,
+        label,
+        color: active.color,
+        signColor: active.color,
+        pos: active.pos,
+        up: isBoardMode() ? new THREE.Vector3(0, 1, 0) : active.pos.clone().normalize(),
+        dist: active.dist,
+        isSpecial: Boolean(this.activeMission?.isSpecial),
+        mission: this.activeMission,
+      },
+    ];
+  }
+
+  getActiveTargetInfo(playerPos, playerForward = null) {
     if (!this.active || !playerPos) return null;
     if (this.phase === 'bounty_hunt' && this.bountyBoss && this.bountyBoss.alive) {
       const dist = worldSurfaceDistance(playerPos, this.bountyBoss.position);
@@ -2586,6 +1761,39 @@ export class CrazyDeliveryManager {
         pos: this.bountyBoss.position,
         dist,
       };
+    }
+
+    if (this.phase === 'pick_mission' && this.missionChoices?.length > 0) {
+      const playerUp = isBoardMode() ? UP_Y : _tmpVec.copy(playerPos).normalize();
+      let best = null;
+      let bestScore = Infinity;
+      for (const m of this.missionChoices) {
+        const isl = CRAZY_ISLANDS[m.pickupIdx];
+        if (!isl) continue;
+        const { pos } = getIslandHarborPose(m.pickupIdx);
+        const dist = worldSurfaceDistance(playerPos, pos);
+        let score = dist;
+        if (playerForward) {
+          const dir = worldTangentDirection(playerPos, playerUp, pos, _awayVec);
+          if (dir) {
+            const align = dir.dot(playerForward);
+            score = dist * (1.18 - 0.38 * Math.max(-1, Math.min(1, align)));
+          }
+        }
+        if (score < bestScore) {
+          bestScore = score;
+          const tierVis = getMissionTierVisual(m.colorTier);
+          best = {
+            islandIdx: m.pickupIdx,
+            name: `${isl.name} Harbor`,
+            prefix: formatMissionPriceLabel(m),
+            color: tierVis.css,
+            pos,
+            dist,
+          };
+        }
+      }
+      if (best) return best;
     }
 
     let idx = 0;
@@ -2632,7 +1840,7 @@ export class CrazyDeliveryManager {
       return;
     }
 
-    const target = this.getActiveTargetInfo(player.position);
+    const target = this.getActiveTargetInfo(player.position, player.forward);
     if (!target) {
       this.bowArrow.group.visible = false;
       return;

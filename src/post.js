@@ -106,6 +106,9 @@ const COMPOSITE_FRAG = /* glsl */ `
   uniform float uBloomStrength;
   uniform float uExposure;
   uniform float uVignette;
+  uniform float uHazeStrength;
+  uniform vec3 uHazeColor;
+  uniform vec3 uWarmTint;
   uniform float uTime;
   varying vec2 vUv;
 
@@ -133,6 +136,7 @@ const COMPOSITE_FRAG = /* glsl */ `
   }
 
   void main() {
+    float centerDist = viewDist(vUv);
     float coc = cocAt(vUv);
     vec3 col = texture2D(tScene, vUv).rgb;
 
@@ -154,26 +158,46 @@ const COMPOSITE_FRAG = /* glsl */ `
       col /= total;
     }
 
+    // Subtle screen-space contact crease shading around near/midground silhouettes (ships, docks, cliffs)
+    if (centerDist < uFocus * 1.45) {
+      vec2 dStep = uTexel * 1.5;
+      float dL = viewDist(vUv - vec2(dStep.x, 0.0));
+      float dR = viewDist(vUv + vec2(dStep.x, 0.0));
+      float dU = viewDist(vUv + vec2(0.0, dStep.y));
+      float dD = viewDist(vUv - vec2(0.0, dStep.y));
+      float minNbr = min(min(dL, dR), min(dU, dD));
+      float occ = clamp((centerDist - minNbr) / max(2.2, centerDist * 0.025), 0.0, 1.0);
+      float nearFade = 1.0 - smoothstep(uFocus * 0.9, uFocus * 1.45, centerDist);
+      col *= 1.0 - occ * nearFade * 0.14;
+    }
+
+    // Depth-based atmospheric sea mist / aerial perspective (skips starry sky backdrop)
+    if (centerDist < uFar * 0.84 && uHazeStrength > 0.001) {
+      float haze = smoothstep(uFocus * 1.08, uFocus * 2.15, centerDist);
+      haze = haze * haze * uHazeStrength;
+      col = mix(col, uHazeColor, clamp(haze, 0.0, 0.48));
+    }
+
     col += texture2D(tBloom, vUv).rgb * uBloomStrength;
 
-    // Lens vignette
+    // Gentle cinematic lens vignette
     vec2 q = vUv - 0.5;
-    col *= 1.0 - uVignette * smoothstep(0.25, 0.95, dot(q, q) * 2.2);
+    col *= 1.0 - uVignette * smoothstep(0.30, 1.05, dot(q, q) * 2.1);
 
     col = acesFilm(col * uExposure);
 
-    // Grade: cool teal lift in the shadows, warm gold in the highlights, a touch more chroma
+    // Filmic maritime grade: luminous deep-teal shadows, sun-kissed golden highlights, crisp chroma
     float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-    col = mix(vec3(luma), col, 1.14);
-    col += vec3(-0.012, 0.004, 0.016) * (1.0 - smoothstep(0.0, 0.45, luma));
-    col *= mix(vec3(1.0), vec3(1.03, 1.0, 0.96), smoothstep(0.5, 1.0, luma));
+    col = mix(vec3(luma), col, 1.17);
+    col += vec3(-0.010, 0.006, 0.018) * (1.0 - smoothstep(0.0, 0.42, luma));
+    col *= mix(vec3(1.0), uWarmTint, smoothstep(0.45, 1.0, luma));
     col = clamp(col, 0.0, 1.0);
 
     // Linear -> sRGB
     col = mix(col * 12.92, 1.055 * pow(col, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, col));
 
-    // Fine film grain doubles as dither against gradient banding
-    col += (hash12(gl_FragCoord.xy + fract(uTime) * 91.7) - 0.5) * 0.022;
+    // Fine film dither to prevent gradient banding without muddying smooth water
+    col += (hash12(gl_FragCoord.xy + fract(uTime) * 91.7) - 0.5) * 0.011;
 
     gl_FragColor = vec4(col, 1.0);
   }
@@ -203,8 +227,8 @@ export function createPostPipeline(renderer) {
   const prefilterMat = passMaterial(PREFILTER_FRAG, {
     tSrc: { value: sceneTarget.texture },
     uTexel: { value: new THREE.Vector2() },
-    uThreshold: { value: 1.2 },
-    uKnee: { value: 0.3 },
+    uThreshold: { value: 1.12 },
+    uKnee: { value: 0.36 },
   });
   const downMat = passMaterial(DOWN_FRAG, {
     tSrc: { value: null },
@@ -229,9 +253,12 @@ export function createPostPipeline(renderer) {
     uFocusRange: { value: 30 },
     uFocusFalloff: { value: 60 },
     uMaxBlur: { value: 5 },
-    uBloomStrength: { value: 0.55 },
-    uExposure: { value: 1.0 },
-    uVignette: { value: 0.42 },
+    uBloomStrength: { value: 0.58 },
+    uExposure: { value: 0.86 },
+    uVignette: { value: 0.28 },
+    uHazeStrength: { value: 0.34 },
+    uHazeColor: { value: new THREE.Color(0x286f86) },
+    uWarmTint: { value: new THREE.Color(1.045, 1.005, 0.95) },
     uTime: { value: 0 },
   });
 
@@ -266,18 +293,34 @@ export function createPostPipeline(renderer) {
   }
 
   const settings = {
-    bloomStrength: 0.6,
-    exposure: 0.74,
-    vignette: 0.42,
+    bloomStrength: 0.58,
+    exposure: 0.86,
+    vignette: 0.28,
+    hazeStrength: 0.34,
     // Depth of field, expressed relative to the focus distance so it tracks camera zoom
-    focusRange: 0.2,
-    focusFalloff: 0.38,
-    maxBlur: 0.0042, // fraction of screen height
+    focusRange: 0.22,
+    focusFalloff: 0.4,
+    maxBlur: 0.0038, // fraction of screen height
+  };
+
+  const POST_MOODS = {
+    skirmish: { haze: 0x205d7a, hazeStrength: 0.32, exposure: 0.85, warm: [1.035, 1.0, 0.955] },
+    solo: { haze: 0x1d5672, hazeStrength: 0.34, exposure: 0.85, warm: [1.04, 1.0, 0.95] },
+    bomber: { haze: 0x2a6173, hazeStrength: 0.26, exposure: 0.86, warm: [1.06, 1.005, 0.93] },
+    uber: { haze: 0x256a7e, hazeStrength: 0.32, exposure: 0.87, warm: [1.055, 1.008, 0.935] },
+    crazy: { haze: 0x2a7d96, hazeStrength: 0.34, exposure: 0.88, warm: [1.045, 1.01, 0.945] },
   };
 
   return {
     settings,
     setSize,
+    setVisualMood(modeId = 'skirmish') {
+      const m = POST_MOODS[modeId] || POST_MOODS.skirmish;
+      compositeMat.uniforms.uHazeColor.value.setHex(m.haze);
+      compositeMat.uniforms.uWarmTint.value.setRGB(m.warm[0], m.warm[1], m.warm[2]);
+      settings.hazeStrength = m.hazeStrength;
+      settings.exposure = m.exposure;
+    },
     render(scene, camera, focusDistance, time) {
       const prevAutoClear = renderer.autoClear;
       renderer.autoClear = true;
@@ -313,6 +356,7 @@ export function createPostPipeline(renderer) {
       u.uBloomStrength.value = settings.bloomStrength;
       u.uExposure.value = settings.exposure;
       u.uVignette.value = settings.vignette;
+      u.uHazeStrength.value = settings.hazeStrength;
       u.uTime.value = time;
       drawPass(compositeMat, null);
 

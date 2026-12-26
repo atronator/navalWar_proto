@@ -39,8 +39,68 @@ const WAKE_GEO = new THREE.RingGeometry(0.55, 0.92, 16);
 WAKE_GEO.rotateX(-Math.PI / 2);
 const SPLASH_PLUME_GEO = new THREE.DodecahedronGeometry(0.95, 0);
 const SPLASH_DROP_GEO = new THREE.DodecahedronGeometry(0.24, 0);
-const SPLASH_BASE_GEO = new THREE.RingGeometry(0.45, 1.35, 14);
+const SPLASH_BASE_GEO = new THREE.PlaneGeometry(3.2, 4.4);
 SPLASH_BASE_GEO.rotateX(-Math.PI / 2);
+
+let sharedSplashWashTex = null;
+function getSplashWashTexture() {
+  if (sharedSplashWashTex) return sharedSplashWashTex;
+  const w = 512;
+  const h = 768;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, w, h);
+
+  // Soft translucent aqua wash underneath the wave crest (no hard edges or donut hole!)
+  const baseGrad = ctx.createRadialGradient(w * 0.52, h * 0.5, 16, w * 0.52, h * 0.5, w * 0.48);
+  baseGrad.addColorStop(0, 'rgba(218, 252, 255, 0.58)');
+  baseGrad.addColorStop(0.45, 'rgba(130, 232, 248, 0.32)');
+  baseGrad.addColorStop(0.8, 'rgba(85, 200, 228, 0.08)');
+  baseGrad.addColorStop(1, 'rgba(85, 200, 228, 0.0)');
+  ctx.save();
+  ctx.translate(w * 0.5, h * 0.5);
+  ctx.scale(0.95, 1.48);
+  ctx.translate(-w * 0.5, -h * 0.5);
+  ctx.fillStyle = baseGrad;
+  ctx.fillRect(0, 0, w, h);
+  ctx.restore();
+
+  // Organic lacy foam wisps & frothy bubbles streaking along the wave foot
+  const seed = [
+    { x: 0.46, y: 0.24, r: 0.12, a: 0.62 },
+    { x: 0.56, y: 0.36, r: 0.15, a: 0.72 },
+    { x: 0.42, y: 0.48, r: 0.16, a: 0.66 },
+    { x: 0.58, y: 0.58, r: 0.14, a: 0.7 },
+    { x: 0.48, y: 0.7, r: 0.13, a: 0.58 },
+    { x: 0.54, y: 0.8, r: 0.09, a: 0.45 },
+    { x: 0.35, y: 0.38, r: 0.08, a: 0.42 },
+    { x: 0.66, y: 0.45, r: 0.09, a: 0.45 },
+    { x: 0.36, y: 0.62, r: 0.07, a: 0.38 },
+    { x: 0.64, y: 0.69, r: 0.08, a: 0.35 },
+  ];
+  for (const p of seed) {
+    const cx = p.x * w;
+    const cy = p.y * h;
+    const rr = p.r * w;
+    const g = ctx.createRadialGradient(cx, cy, rr * 0.1, cx, cy, rr);
+    g.addColorStop(0, `rgba(255, 255, 255, ${p.a})`);
+    g.addColorStop(0.55, `rgba(225, 250, 255, ${p.a * 0.5})`);
+    g.addColorStop(1, 'rgba(180, 240, 255, 0.0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(cx, cy, rr, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  sharedSplashWashTex = new THREE.CanvasTexture(c);
+  sharedSplashWashTex.generateMipmaps = true;
+  sharedSplashWashTex.minFilter = THREE.LinearMipmapLinearFilter;
+  sharedSplashWashTex.magFilter = THREE.LinearFilter;
+  sharedSplashWashTex.needsUpdate = true;
+  return sharedSplashWashTex;
+}
 
 const RIGGING_MAT = new THREE.LineBasicMaterial({
   color: 0x3b2c20,
@@ -81,6 +141,7 @@ export class Ship {
     this.team = options.team; // 'blue' | 'yellow'
     this.isPlayer = Boolean(options.isPlayer);
     this.bomberMode = Boolean(options.bomberMode);
+    this.shipType = options.shipType || (this.isPlayer ? BASE_SHIP_STATS.playerShipType : 'broadside') || 'broadside';
 
     // Surface pose: supports both Isometric Board `(x, 0, z)` and Spherical Planet `dir * R`
     if (isBoardMode()) {
@@ -166,20 +227,30 @@ export class Ship {
     this.sinkTimer = 0;
     this.hitFlash = 0;
     this.stunTimer = 0;
+    this.electricStunTimer = 0;
+    this._shockArcTimer = 0;
+    this.invulnTimer = 0;
 
     this.portCooldown = 0;
     this.starboardCooldown = 0;
+    this.bowCooldown = 0;
     this.portAimPower = 1.0;
     this.starboardAimPower = 1.0;
+    this.bowAimPower = 0.08;
+    this.bowChargeRing = null;
+    this.bowChargeMat = null;
     this.hoveredSide = null;
     this.aimState = {
       port: false,
       starboard: false,
+      bow: false,
       cancel: false,
     };
 
     this.wakeTimer = 0;
     this.wakes = [];
+    this.damageSmokeTimer = 0;
+    this.damageSmoke = [];
     this.splashTimer = 0;
     this.turnAccumDeg = 0;
     this.turnAccumDir = 0;
@@ -214,6 +285,7 @@ export class Ship {
 
     this._buildEnergyRing();
     this._buildStunVisual();
+    this._buildElectricShockVisual();
 
     this.hpBar = null;
     if (!this.isPlayer) {
@@ -364,6 +436,10 @@ export class Ship {
   }
 
   applyUpgrade(itemId) {
+    if (itemId === 'bonusPoints') {
+      if (this.isPlayer) this.addBoostGauge(0.25);
+      return true;
+    }
     if (itemId === 'waveBomb') {
       return true;
     }
@@ -410,9 +486,12 @@ export class Ship {
     return false;
   }
 
-  takeDamage(amount) {
+  takeDamage(amount, opts = null) {
     if (!this.alive) return false;
     if (this.isPlayer && BASE_SHIP_STATS.godMode) return false;
+    if (this.isPlayer && this.invulnTimer > 0 && this.stunTimer <= 0 && !opts?.bypassInvuln) {
+      return false;
+    }
     this.hp = Math.max(0, this.hp - amount);
     this.hitFlash = 0.28;
     this._updateHealthBar();
@@ -421,12 +500,51 @@ export class Ship {
       this.alive = false;
       this.sinking = true;
       this.sinkTimer = 0;
+      this.invulnTimer = 0;
       if (this.aimGuides) this.aimGuides.visible = false;
       if (this.hpBar) this.hpBar.visible = false;
       if (this.energySprite) this.energySprite.visible = false;
       return true;
     }
+    if (this.isPlayer && amount > 0 && opts?.grantInvuln !== false) {
+      this.invulnTimer = Math.max(0, BASE_SHIP_STATS.hitInvulnDuration ?? 11.5);
+    }
     return false;
+  }
+
+  isBowCannonShip() {
+    return this.isPlayer && this.shipType === 'bowCannon';
+  }
+
+  setShipType(type) {
+    const next = type === 'bowCannon' ? 'bowCannon' : 'broadside';
+    if (this.shipType === next) return;
+    this.shipType = next;
+    this.aimState.port = false;
+    this.aimState.starboard = false;
+    this.aimState.bow = false;
+    this.aimState.cancel = false;
+    if (this.mesh) {
+      // Preserve attached HUD/VFX children (energySprite, stunVisual, electricShockVisual)
+      const keep = new Set([this.energySprite, this.stunVisual, this.electricShockVisual].filter(Boolean));
+      for (let i = this.mesh.children.length - 1; i >= 0; i--) {
+        const ch = this.mesh.children[i];
+        if (!keep.has(ch)) this.mesh.remove(ch);
+      }
+      const rebuilt = this._buildShipMesh();
+      while (rebuilt.children.length > 0) {
+        this.mesh.add(rebuilt.children[0]);
+      }
+      this.flashMaterials = [];
+      this.mesh.traverse((obj) => {
+        if (obj.isMesh && obj.material && obj.material.emissive && !this.flashMaterials.includes(obj.material)) {
+          this.flashMaterials.push(obj.material);
+        }
+      });
+    }
+    if (this.isPlayer && this.aimGuides) {
+      this._rebuildAimGuides();
+    }
   }
 
   canFire(side) {
@@ -434,12 +552,21 @@ export class Ship {
     if (this.bomberMode && this.activeBombs >= this.getMaxActiveBombs()) {
       return false;
     }
+    if (side === 'bow') return this.bowCooldown <= 0;
     return side === 'port' ? this.portCooldown <= 0 : this.starboardCooldown <= 0;
   }
 
-  applyStun(duration = BASE_SHIP_STATS.splashStunDuration || 2.5) {
+  applyStun(duration = BASE_SHIP_STATS.splashStunDuration || 2.5, opts = null) {
     if (!this.alive || duration <= 0) return;
     this.stunTimer = Math.max(this.stunTimer, duration);
+    if (opts?.electric) {
+      this.electricStunTimer = Math.max(this.electricStunTimer, duration);
+      this._shockArcTimer = 0;
+      if (this.electricShockVisual) {
+        this.electricShockVisual.visible = true;
+        this._refreshShockBolts();
+      }
+    }
     this.speed *= 0.3;
     this.turnInput = 0;
     this.hitFlash = Math.max(this.hitFlash, 0.22);
@@ -448,7 +575,8 @@ export class Ship {
 
   triggerCooldown(side) {
     const cd = this.bomberMode && this.isPlayer ? 0.14 : this.getReloadTime();
-    if (side === 'port') this.portCooldown = cd;
+    if (side === 'bow') this.bowCooldown = cd * 0.72;
+    else if (side === 'port') this.portCooldown = cd;
     else this.starboardCooldown = cd;
   }
 
@@ -487,6 +615,7 @@ export class Ship {
 
     if (this.portCooldown > 0) this.portCooldown = Math.max(0, this.portCooldown - dt);
     if (this.starboardCooldown > 0) this.starboardCooldown = Math.max(0, this.starboardCooldown - dt);
+    if (this.bowCooldown > 0) this.bowCooldown = Math.max(0, this.bowCooldown - dt);
     if (this.stunTimer > 0) {
       this.stunTimer = Math.max(0, this.stunTimer - dt);
       if (this.stunVisual) {
@@ -496,6 +625,29 @@ export class Ship {
       }
     } else if (this.stunVisual && this.stunVisual.visible) {
       this.stunVisual.visible = false;
+    }
+    if (this.electricStunTimer > 0) {
+      this.electricStunTimer = Math.max(0, this.electricStunTimer - dt);
+      if (this.stunTimer <= 0) this.electricStunTimer = 0;
+      this._updateElectricShockVisual(dt, time);
+    } else if (this.electricShockVisual && this.electricShockVisual.visible) {
+      this.electricShockVisual.visible = false;
+    }
+    if (this.invulnTimer > 0) {
+      this.invulnTimer = Math.max(0, this.invulnTimer - dt);
+    }
+    if (this.isPlayer && this.mesh) {
+      const blinking = this.invulnTimer > 0 && this.stunTimer <= 0;
+      const showHull = !blinking || Math.floor(time * 14) % 2 === 0;
+      for (const child of this.mesh.children) {
+        if (
+          child === this.stunVisual ||
+          child === this.electricShockVisual ||
+          child === this.energySprite ||
+          child === this.aimGuides
+        ) continue;
+        child.visible = showHull;
+      }
     }
     const devMode = this.isPlayer && BASE_SHIP_STATS.godMode;
     if (devMode) {
@@ -518,7 +670,17 @@ export class Ship {
       if (this.bowWaveMat) this.bowWaveMat.color.setHex(0xf4fcff);
     }
 
-    if (this.hitFlash > 0) {
+    if (this.electricStunTimer > 0) {
+      if (this.hitFlash > 0) this.hitFlash = Math.max(0, this.hitFlash - dt);
+      const pulse = Math.sin(time * 42 + this.id * 3.1) > -0.15 ? 1.0 : 0.22;
+      const zapWhite = Math.sin(time * 61 + this.id * 1.7) > 0.45 ? 0.95 : 0.0;
+      const er = 0.22 * pulse + 1.1 * zapWhite;
+      const eg = 1.25 * pulse + 0.9 * zapWhite;
+      const eb = 1.95 * pulse + 0.7 * zapWhite;
+      for (const mat of this.flashMaterials) {
+        mat.emissive.setRGB(er, eg, eb);
+      }
+    } else if (this.hitFlash > 0) {
       this.hitFlash = Math.max(0, this.hitFlash - dt);
       const t = this.hitFlash / 0.28;
       // Crisp white-red shade flash: hot white-pink peak fading into deep crimson red
@@ -675,21 +837,49 @@ export class Ship {
     const bob = Math.sin(time * 2.1 + this.id * 1.7) * 0.16;
     const pitch = Math.cos(time * 1.7 + this.id * 2.3) * 0.035;
     const heelMult = isDriftSplashing ? 0.24 : 0.14;
-    const targetHeel = stunned
-      ? Math.sin(time * 13.0 + this.id) * 0.18
-      : -this.turnInput * heelMult * (this.speed / Math.max(1, this.getMaxSpeed()));
-    this.heelAngle += (targetHeel - this.heelAngle) * Math.min(1, dt * (stunned ? 10 : 5.2));
+    const targetHeel = this.electricStunTimer > 0
+      ? Math.sin(time * 38.0 + this.id) * 0.14 + Math.sin(time * 13.0 + this.id) * 0.12
+      : stunned
+        ? Math.sin(time * 13.0 + this.id) * 0.18
+        : -this.turnInput * heelMult * (this.speed / Math.max(1, this.getMaxSpeed()));
+    this.heelAngle += (targetHeel - this.heelAngle) * Math.min(1, dt * (this.electricStunTimer > 0 ? 18 : stunned ? 10 : 5.2));
 
     this.mesh.position.copy(this.position).addScaledVector(this.up, bob);
     _tiltEuler.set(pitch, 0, this.heelAngle);
     _tiltQuat.setFromEuler(_tiltEuler);
     this.mesh.quaternion.copy(this.surfaceQuat).multiply(_tiltQuat);
 
-    // Sail puff animation
-    const puff = 0.82 + this.throttle * 0.32 + Math.sin(time * 3.5 + this.id) * 0.04;
-    for (const sail of this.sails) {
+    // Sail puff + living cloth wind ripple & subtle sail yaw into turns + fluttering pennant
+    const speedRatio = Math.min(1.5, this.speed / Math.max(1, this.getMaxSpeed()));
+    const boostTight = this.isBoosting ? 0.24 : 0;
+    const puff =
+      0.82 +
+      this.throttle * 0.32 +
+      boostTight +
+      Math.sin(time * (this.isBoosting ? 7.2 : 3.6) + this.id) * (this.isBoosting ? 0.065 : 0.04);
+    for (let si = 0; si < this.sails.length; si++) {
+      const sail = this.sails[si];
       sail.scale.z = puff;
+      // Gentle yard trim into turn so sails feel responsive to wind
+      sail.rotation.y = this.turnInput * 0.14 * (si === 0 ? 1.0 : 0.75);
     }
+    if (this.jibSail) {
+      this.jibSail.scale.x = 0.85 + speedRatio * 0.35 + Math.sin(time * 5.1 + this.id) * 0.08;
+    }
+    if (this.pennantGeo) {
+      const pPos = this.pennantGeo.attributes.position;
+      const flutterFreq = 7.5 + speedRatio * 5.5 + (this.isBoosting ? 4.5 : 0);
+      for (let i = 0; i < pPos.count; i++) {
+        const zLocal = pPos.getZ(i); // 0 at mast -> -1.85 at tip
+        const frac = Math.min(1, Math.abs(zLocal) / 1.85);
+        const wave = Math.sin(time * flutterFreq - frac * 4.2 + this.id * 1.9) * 0.28 * frac * frac;
+        pPos.setX(i, wave);
+      }
+      pPos.needsUpdate = true;
+    }
+
+    // Visual hull damage storytelling: rising dark smoke wisps & embers when below 45% HP
+    this._updateDamageSmoke(dt, time);
 
     // V-shaped bow wave (replaced by WakeRibbon's curling Drift-Splash-style bow wave)
     if (this.bowWaveGroup) {
@@ -703,8 +893,11 @@ export class Ship {
 
       const showPort = Boolean(this.aimState.port) && !this.aimState.cancel;
       const showStbd = Boolean(this.aimState.starboard) && !this.aimState.cancel;
-      const showCancel = Boolean(this.aimState.cancel && (this.aimState.port || this.aimState.starboard));
-      this.aimGuides.visible = showPort || showStbd || showCancel;
+      const showBow = Boolean(this.aimState.bow) && !this.aimState.cancel;
+      const showCancel = Boolean(
+        this.aimState.cancel && (this.aimState.port || this.aimState.starboard || this.aimState.bow)
+      );
+      this.aimGuides.visible = showPort || showStbd || showBow || showCancel;
 
       if (this.cancelGuide) {
         this.cancelGuide.visible = showCancel;
@@ -722,7 +915,8 @@ export class Ship {
           R,
           time,
           this.canFire('port'),
-          this.aimState.cancel
+          this.aimState.cancel,
+          false
         );
       } else if (this.portTrajectory) {
         this.portTrajectory.group.visible = false;
@@ -736,10 +930,79 @@ export class Ship {
           R,
           time,
           this.canFire('starboard'),
-          this.aimState.cancel
+          this.aimState.cancel,
+          false
         );
       } else if (this.starboardTrajectory) {
         this.starboardTrajectory.group.visible = false;
+      }
+
+      if (showBow) {
+        this._updateTrajectoryGuide(
+          this.bowTrajectory,
+          1,
+          this.getAimRange(this.bowAimPower),
+          R,
+          time,
+          this.canFire('bow'),
+          this.aimState.cancel,
+          true
+        );
+      } else if (this.bowTrajectory) {
+        this.bowTrajectory.group.visible = false;
+      }
+
+      // Glow & scale the bow cannon energy charge ring + inward energy-sucking vortex while charging!
+      if (this.bowChargeRing && this.bowChargeMat) {
+        if (showBow && this.canFire('bow')) {
+          const pwr = Math.max(0, Math.min(1, this.bowAimPower));
+          const tierColor = pwr > 0.8 ? 0xff8c2b : pwr > 0.45 ? 0xfef08a : 0x38f8ff;
+          const tierEmissive = pwr > 0.8 ? 0xea580c : pwr > 0.45 ? 0xf59e0b : 0x06b6d4;
+          const pulse = 1.0 + pwr * 0.78 + Math.sin(time * (16 + pwr * 16)) * 0.14;
+          this.bowChargeRing.scale.setScalar(pulse);
+          this.bowChargeMat.color.setHex(tierColor);
+          this.bowChargeMat.emissive.setHex(tierEmissive);
+          this.bowChargeMat.emissiveIntensity = 1.5 + pwr * 4.8;
+
+          if (this.bowChargeVfx) {
+            this.bowChargeVfx.visible = true;
+            const coreScale = 0.35 + pwr * 1.45 + Math.sin(time * (22 + pwr * 14)) * (0.08 + pwr * 0.12);
+            this.bowChargeCore.scale.setScalar(coreScale);
+            this.bowChargeCoreMat.color.setHex(pwr > 0.8 ? 0xffffff : tierColor);
+            this.bowChargeHalo.scale.setScalar(1.4 + pwr * 3.8);
+            this.bowChargeHaloMat.color.setHex(tierColor);
+            this.bowChargeHaloMat.opacity = 0.5 + pwr * 0.48;
+
+            const suckSpd = 1.15 + pwr * 2.15;
+            const maxPullR = 1.45 + pwr * 2.35;
+            for (const p of this.bowSuckParticles) {
+              const u = (time * suckSpd + p.phase) % 1;
+              const r = maxPullR * Math.pow(1 - u, 1.15);
+              const ang = p.angle + u * 2.8 + time * (2.2 + pwr * 2.8);
+              const xOff = p.axial * (1 - u);
+              p.mesh.position.set(xOff, Math.cos(ang) * r, Math.sin(ang) * r);
+              const ps = (0.55 + pwr * 0.85) * (1 - u * 0.65);
+              p.mesh.scale.setScalar(ps);
+              p.mat.color.setHex(u > 0.65 ? 0xffffff : tierColor);
+              p.mat.opacity = Math.sin(u * Math.PI) * (0.65 + pwr * 0.35);
+            }
+
+            for (let ri = 0; ri < this.bowSuckRings.length; ri++) {
+              const sr = this.bowSuckRings[ri];
+              const ru = (time * (1.05 + pwr * 1.75) + ri * 0.5) % 1;
+              const rs = (2.1 + pwr * 1.55) * (1 - ru * 0.88);
+              sr.mesh.scale.setScalar(rs);
+              sr.mat.color.setHex(tierColor);
+              sr.mat.opacity = Math.sin(ru * Math.PI) * (0.45 + pwr * 0.45);
+            }
+          }
+        } else {
+          this.bowChargeRing.scale.setScalar(1.0);
+          this.bowChargeMat.color.setHex(0x38bdf8);
+          this.bowChargeMat.emissive.setHex(0x0284c7);
+          this.bowChargeMat.emissiveIntensity = this.canFire('bow') ? 0.9 : 0.2;
+          if (this.bowChargeVfx) this.bowChargeVfx.visible = false;
+        }
       }
     }
 
@@ -757,38 +1020,71 @@ export class Ship {
     }
   }
 
-  _updateTrajectoryGuide(traj, dirSign, arcDist, R, time, ready, cancel) {
+  _updateTrajectoryGuide(traj, dirSign, arcDist, R, time, ready, cancel, isForward = false) {
     if (!traj) return;
     traj.group.visible = true;
 
-    const colorHex = cancel ? 0xff6b6b : ready ? (this.bomberMode ? 0xfde047 : 0xffe082) : 0x94a3b8;
+    const pwr = isForward ? Math.max(0, Math.min(1, this.bowAimPower)) : 0;
+    const colorHex = cancel
+      ? 0xff6b6b
+      : ready
+        ? isForward
+          ? pwr > 0.8
+            ? 0xff8c2b
+            : pwr > 0.45
+              ? 0xfef08a
+              : 0x38f8ff
+          : this.bomberMode
+            ? 0xfde047
+            : 0xffe082
+        : 0x94a3b8;
     const baseOpacity = cancel ? 0.45 : ready ? 0.94 : 0.38;
     traj.dotMat.color.setHex(colorHex);
     traj.dotMat.opacity = baseOpacity;
     traj.ringMat.color.setHex(colorHex);
     traj.ringMat.opacity = cancel ? 0.35 : ready ? 0.88 : 0.32;
     traj.fillMat.color.setHex(colorHex);
-    traj.fillMat.opacity = cancel ? 0.08 : ready ? 0.16 : 0.06;
+    traj.fillMat.opacity = cancel ? 0.08 : ready ? (isForward ? 0.16 + pwr * 0.16 : 0.16) : 0.06;
 
     // Exact parabolic arc matching CombatSystem._spawnCannonball
-    const startX = 1.55;
-    const h0 = 1.15;
-    const peakHeight = Math.min(19, (this.bomberMode ? 4.5 : 3.2) + arcDist * 0.16);
+    const startOffset = isForward ? 4.2 : 1.55;
+    const h0 = isForward ? 1.55 : 1.15;
+    const peakHeight = Math.min(19, (this.bomberMode ? 4.5 : isForward ? 3.8 : 3.2) + arcDist * 0.16);
     const count = traj.dots.length;
     const flow = (time * 2.4) % 1;
 
     for (let i = 0; i < count; i++) {
       const u = Math.min(0.98, (i + flow) / count);
-      const horiz = startX + arcDist * u;
+      const horiz = startOffset + arcDist * u;
       const alt = h0 * (1 - u) + 4 * peakHeight * u * (1 - u);
-      projectLocalToSphere(dirSign * horiz, 0, alt, R, traj.dots[i].position);
-      // Angry-Birds-style dot sizing: fuller along the mid-arc, crisp at ends
-      const size = 0.65 + Math.sin(u * Math.PI) * 0.55;
+      if (isForward) {
+        projectLocalToSphere(0, horiz, alt, R, traj.dots[i].position);
+      } else {
+        projectLocalToSphere(dirSign * horiz, 0, alt, R, traj.dots[i].position);
+      }
+      // Angry-Birds-style dot sizing: fuller along the mid-arc, larger as bow charge increases!
+      const size = (isForward ? 0.72 + pwr * 0.65 : 0.65) + Math.sin(u * Math.PI) * 0.55;
       traj.dots[i].scale.setScalar(size);
     }
 
     // Position the landing target + blast radius ring right where the shot lands
-    this._positionCurvedPreview(traj.landingGroup, dirSign, startX + arcDist, R);
+    if (isForward) {
+      const dist = startOffset + arcDist;
+      const blastScale = 1.0 + pwr * 0.85;
+      traj.landingGroup.scale.setScalar(blastScale);
+      if (isBoardMode()) {
+        traj.landingGroup.position.set(0, 0.25, dist);
+        traj.landingGroup.rotation.set(0, 0, 0);
+      } else {
+        const theta = dist / R;
+        const r = R + 0.25;
+        traj.landingGroup.position.set(0, Math.cos(theta) * r - R, Math.sin(theta) * r);
+        traj.landingGroup.rotation.set(theta, 0, 0);
+      }
+    } else {
+      traj.landingGroup.scale.setScalar(1.0);
+      this._positionCurvedPreview(traj.landingGroup, dirSign, startOffset + arcDist, R);
+    }
   }
 
   _positionCurvedPreview(previewGroup, dirSign, dist, R) {
@@ -846,18 +1142,19 @@ export class Ship {
     mats.push(crest.mat);
 
     const baseMat = new THREE.MeshBasicMaterial({
-      color: 0xe6fbff,
+      map: getSplashWashTexture(),
+      color: 0xffffff,
       transparent: true,
-      opacity: 0.68,
+      opacity: 0.72,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
     mats.push(baseMat);
 
-    const baseRing = new THREE.Mesh(SPLASH_BASE_GEO, baseMat);
-    baseRing.position.y = 0.2;
-    baseRing.scale.setScalar(1.45 * scaleFactor);
-    group.add(baseRing);
+    const baseWash = new THREE.Mesh(SPLASH_BASE_GEO, baseMat);
+    baseWash.position.y = 0.17;
+    baseWash.scale.set(1.05 * scaleFactor, 1, 1.15 * scaleFactor);
+    group.add(baseWash);
 
     group.position.copy(pos);
     setSurfaceQuaternion(shieldUp, fwd, _tmpQuat);
@@ -980,8 +1277,8 @@ export class Ship {
           }
         }
 
-        const fade = t < 0.55 ? 1 : 1 - (t - 0.55) / 0.45;
-        if (s.baseMat) s.baseMat.opacity = 0.68 * fade;
+        const fade = t < 0.5 ? 1 : 1 - (t - 0.5) / 0.5;
+        if (s.baseMat) s.baseMat.opacity = 0.72 * fade * (t < 0.12 ? t / 0.12 : 1);
       }
     }
 
@@ -1068,15 +1365,38 @@ export class Ship {
     group.add(hullRoot);
 
     const isBlue = this.team === 'blue';
-    const sailColor = this.isPlayer ? 0xf5efe0 : isBlue ? 0x488596 : this.isIronclad ? 0x334155 : 0xd98f45;
-    const trimColor = this.isPlayer ? 0xc85a43 : isBlue ? 0xf3ebd1 : this.isIronclad ? 0xf59e0b : 0xc4513d;
+    const isBow = this.isBowCannonShip();
+    const sailColor = isBow
+      ? 0xe0f2fe
+      : this.isPlayer
+        ? 0xf5efe0
+        : isBlue
+          ? 0x488596
+          : this.isIronclad
+            ? 0x334155
+            : 0xd98f45;
+    const trimColor = isBow
+      ? 0x38bdf8
+      : this.isPlayer
+        ? 0xc85a43
+        : isBlue
+          ? 0xf3ebd1
+          : this.isIronclad
+            ? 0xf59e0b
+            : 0xc4513d;
 
-    this.hullMat = toonMat(isBlue ? 0xb47f52 : this.isIronclad ? 0x475569 : 0x9b6844, {
-      surface: this.isIronclad ? 'metal' : 'wood',
-    });
-    const plankAccentMat = toonMat(isBlue ? 0x8e6039 : this.isIronclad ? 0x1e293b : 0x7a4e31, {
-      surface: this.isIronclad ? 'metal' : 'wood',
-    });
+    this.hullMat = toonMat(
+      isBow ? 0x334155 : isBlue ? 0xb47f52 : this.isIronclad ? 0x475569 : 0x9b6844,
+      {
+        surface: isBow || this.isIronclad ? 'metal' : 'wood',
+      }
+    );
+    const plankAccentMat = toonMat(
+      isBow ? 0x0f766e : isBlue ? 0x8e6039 : this.isIronclad ? 0x1e293b : 0x7a4e31,
+      {
+        surface: isBow || this.isIronclad ? 'metal' : 'wood',
+      }
+    );
     const deckMat = toonMat(0xe5d3ad, { surface: 'wood' });
     const darkWoodMat = toonMat(0x6e4b32, { surface: 'wood' });
     const trimMat = toonMat(trimColor);
@@ -1149,6 +1469,41 @@ export class Ship {
     stern.castShadow = true;
     addInkEdges(stern);
     hullRoot.add(stern);
+
+    // Warm glowing stern cabin transom windows + brass wheel & deck cargo barrels
+    const cabinWinMat = glowMat(0xffd784, 2.2);
+    for (const wx of [-0.55, 0, 0.55]) {
+      const win = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.28, 0.08), cabinWinMat);
+      win.position.set(wx, 1.54, -2.84);
+      hullRoot.add(win);
+    }
+    const helmWheel = new THREE.Mesh(new THREE.TorusGeometry(0.28, 0.045, 6, 10), CANNON_BRASS_MAT);
+    helmWheel.position.set(0, 2.18, -1.12);
+    hullRoot.add(helmWheel);
+    const barrelMat = toonMat(0x875430, { surface: 'wood' });
+    const deckBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.24, 0.42, 7), barrelMat);
+    deckBarrel.position.set(0.65, 1.36, 1.35);
+    hullRoot.add(deckBarrel);
+    if (this.isPlayer) {
+      if (isBow) {
+        // Armored twin bow cheeks framing the front cannon turret
+        const cheekMat = toonMat(0x0f766e, { surface: 'metal' });
+        for (const side of [-1, 1]) {
+          const cheek = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.72, 2.3), cheekMat);
+          cheek.position.set(side * 1.12, 0.92, 2.6);
+          cheek.rotation.y = side * -0.18;
+          cheek.castShadow = true;
+          addInkEdges(cheek);
+          hullRoot.add(cheek);
+        }
+      } else {
+        // Golden gilded bowsprit figurehead ornament on player flagship
+        const figurehead = new THREE.Mesh(new THREE.OctahedronGeometry(0.28, 0), CANNON_BRASS_MAT);
+        figurehead.scale.set(0.75, 1.15, 1.45);
+        figurehead.position.set(0, 1.12, 4.78);
+        hullRoot.add(figurehead);
+      }
+    }
 
     const lanternPositions = this.isPlayer ? [-0.65, 0.65] : [0];
     const lanternMat = glowMat(0xffe49e, 3.0);
@@ -1234,6 +1589,24 @@ export class Ship {
       this.sails.push(sail);
     }
 
+    // Triangular fore-staysail (jib) bridging bowsprit to foremast for classic tall-ship silhouette
+    const jibShape = new THREE.BufferGeometry();
+    jibShape.setAttribute(
+      'position',
+      new THREE.BufferAttribute(
+        new Float32Array([
+          0, 5.2, 0.55,
+          0.14, 2.7, 2.55,
+          0, 1.95, 5.15,
+        ]),
+        3
+      )
+    );
+    jibShape.computeVertexNormals();
+    this.jibSail = new THREE.Mesh(jibShape, sailMat);
+    this.jibSail.castShadow = true;
+    hullRoot.add(this.jibSail);
+
     const rigPts = [
       new THREE.Vector3(0, 6.2, 0.45), new THREE.Vector3(0, 1.9, 5.5),
       new THREE.Vector3(0, 6.0, 0.45), new THREE.Vector3(0, 5.1, -1.4),
@@ -1245,9 +1618,28 @@ export class Ship {
     ];
     hullRoot.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(rigPts), RIGGING_MAT));
 
-    const pennant = new THREE.Mesh(new THREE.ConeGeometry(0.28, 1.45, 3), trimMat);
-    pennant.rotation.x = -Math.PI / 2;
-    pennant.position.set(0, 6.65, -0.15);
+    // Segmented cloth masthead pennant that flutters smoothly in the wind!
+    const penSegs = 6;
+    const penLen = 1.85;
+    const penVerts = [];
+    const penIndices = [];
+    for (let i = 0; i <= penSegs; i++) {
+      const f = i / penSegs;
+      const halfH = 0.26 * (1 - f * 0.88);
+      const z = -f * penLen;
+      penVerts.push(0, halfH, z, 0, -halfH, z);
+      if (i < penSegs) {
+        const a = i * 2;
+        penIndices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+      }
+    }
+    this.pennantGeo = new THREE.BufferGeometry();
+    this.pennantGeo.setAttribute('position', new THREE.Float32BufferAttribute(penVerts, 3));
+    this.pennantGeo.setIndex(penIndices);
+    this.pennantGeo.computeVertexNormals();
+    const pennantMat = toonMat(trimColor, { surface: 'cloth', side: THREE.DoubleSide });
+    const pennant = new THREE.Mesh(this.pennantGeo, pennantMat);
+    pennant.position.set(0, 6.65, 0.45);
     hullRoot.add(pennant);
 
     if (this.isPlayer) {
@@ -1276,9 +1668,138 @@ export class Ship {
     while (this.cannonGroup.children.length > 0) {
       this.cannonGroup.remove(this.cannonGroup.children[0]);
     }
+    this.bowChargeRing = null;
+    this.bowChargeMat = null;
+    const cannonScale = BASE_SHIP_STATS.cannonScale || 1.0;
+
+    if (this.isBowCannonShip()) {
+      // Heavy front bow-mounted cannon turret pointing straight ahead (+Z)
+      const pedestal = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.88, 1.05, 0.65, 8),
+        toonMat(0x1e293b, { surface: 'metal' })
+      );
+      pedestal.position.set(0, 1.32, 2.35);
+      pedestal.scale.setScalar(cannonScale);
+      pedestal.castShadow = true;
+      addInkEdges(pedestal, 30);
+      this.cannonGroup.add(pedestal);
+
+      const mount = new THREE.Group();
+      mount.position.set(0, 1.62, 2.35);
+      mount.rotation.set(-0.18, -Math.PI / 2, 0); // Aim local +X straight ahead along +Z
+      mount.scale.setScalar(cannonScale * 1.65);
+
+      const barrel = new THREE.Mesh(CANNON_BARREL_GEO, CANNON_MAT);
+      barrel.position.set(0.55, 0, 0);
+      barrel.castShadow = true;
+      addInkEdges(barrel, 35);
+      mount.add(barrel);
+
+      const muzzle = new THREE.Mesh(CANNON_MUZZLE_GEO, CANNON_BRASS_MAT);
+      muzzle.position.set(1.28, 0, 0);
+      addInkEdges(muzzle, 35);
+      mount.add(muzzle);
+
+      this.bowChargeMat = new THREE.MeshStandardMaterial({
+        color: 0x38bdf8,
+        emissive: 0x0284c7,
+        emissiveIntensity: 0.9,
+        roughness: 0.15,
+        metalness: 0.3,
+      });
+      const chargeRing = new THREE.Mesh(
+        new THREE.TorusGeometry(0.36, 0.085, 8, 18),
+        this.bowChargeMat
+      );
+      chargeRing.rotation.y = Math.PI / 2;
+      chargeRing.position.set(0.88, 0, 0);
+      mount.add(chargeRing);
+      this.bowChargeRing = chargeRing;
+
+      // Energy-sucking charge vortex anchored right at the bow cannon muzzle
+      const vfx = new THREE.Group();
+      vfx.position.set(1.38, 0, 0);
+      vfx.visible = false;
+
+      const coreMat = new THREE.MeshBasicMaterial({
+        color: 0x38f8ff,
+        transparent: true,
+        opacity: 0.94,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      });
+      const coreMesh = new THREE.Mesh(new THREE.SphereGeometry(0.32, 12, 10), coreMat);
+      vfx.add(coreMesh);
+
+      const haloMat = new THREE.SpriteMaterial({
+        map: getSoftGlowTexture(),
+        color: 0x38f8ff,
+        transparent: true,
+        opacity: 0.85,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      });
+      const haloSprite = new THREE.Sprite(haloMat);
+      haloSprite.scale.set(2.2, 2.2, 1);
+      vfx.add(haloSprite);
+
+      // 14 glowing energy orbs spiraling inward straight into the muzzle
+      this.bowSuckParticles = [];
+      const orbGeo = new THREE.SphereGeometry(0.11, 6, 6);
+      for (let i = 0; i < 14; i++) {
+        const pMat = new THREE.MeshBasicMaterial({
+          color: 0x38f8ff,
+          transparent: true,
+          opacity: 0.9,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          toneMapped: false,
+        });
+        const pMesh = new THREE.Mesh(orbGeo, pMat);
+        vfx.add(pMesh);
+        this.bowSuckParticles.push({
+          mesh: pMesh,
+          mat: pMat,
+          phase: i / 14 + Math.random() * 0.08,
+          angle: Math.random() * Math.PI * 2,
+          axial: (Math.random() - 0.35) * 1.6,
+        });
+      }
+
+      // 2 inward-contracting suction shockwave rings
+      this.bowSuckRings = [];
+      const srGeo = new THREE.TorusGeometry(0.75, 0.048, 6, 22);
+      srGeo.rotateY(Math.PI / 2);
+      for (let i = 0; i < 2; i++) {
+        const srMat = new THREE.MeshBasicMaterial({
+          color: 0x38f8ff,
+          transparent: true,
+          opacity: 0.72,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          toneMapped: false,
+        });
+        const srMesh = new THREE.Mesh(srGeo, srMat);
+        srMesh.position.set(0.12 * i, 0, 0);
+        vfx.add(srMesh);
+        this.bowSuckRings.push({ mesh: srMesh, mat: srMat });
+      }
+
+      mount.add(vfx);
+      this.bowChargeVfx = vfx;
+      this.bowChargeCore = coreMesh;
+      this.bowChargeCoreMat = coreMat;
+      this.bowChargeHalo = haloSprite;
+      this.bowChargeHaloMat = haloMat;
+
+      this.cannonGroup.add(mount);
+      return;
+    }
+
     const count = this.getCannonCount();
     const span = Math.min(4.2, 1.4 + count * 0.45);
-    const cannonScale = BASE_SHIP_STATS.cannonScale || 1.0;
     const buildCannonSide = (sideSign, z) => {
       const gunport = new THREE.Mesh(GUNPORT_GEO, GUNPORT_MAT);
       gunport.position.set(sideSign * 1.18, 0.98, z);
@@ -1403,6 +1924,7 @@ export class Ship {
 
     this.portTrajectory = buildTrajectorySide();
     this.starboardTrajectory = buildTrajectorySide();
+    this.bowTrajectory = buildTrajectorySide();
 
     // Visible red Cancel Ring + "✕ CANCEL" badge when dragging cursor back onto your flagship
     const cancelGroup = new THREE.Group();
@@ -1498,6 +2020,137 @@ export class Ship {
 
     this.mesh.add(g);
     this.stunVisual = g;
+  }
+
+  _buildElectricShockVisual() {
+    const g = new THREE.Group();
+    g.visible = false;
+    this._shockBolts = [];
+    this._shockRings = [];
+    this._shockSparks = [];
+
+    const segs = 8;
+    const boltColors = [0x38f8ff, 0xe0faff, 0x38f8ff, 0xfef08a, 0x22d3ee, 0xffffff];
+    for (let i = 0; i < boltColors.length; i++) {
+      const positions = new Float32Array(segs * 3);
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      const mat = new THREE.LineBasicMaterial({
+        color: boltColors[i],
+        transparent: true,
+        opacity: 0.96,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      });
+      const line = new THREE.Line(geo, mat);
+      line.renderOrder = 9;
+      g.add(line);
+      this._shockBolts.push({ line, geo, mat, positions, segs });
+    }
+
+    // Two tilted electric cage rings crackling around the hull
+    for (let i = 0; i < 2; i++) {
+      const rGeo = new THREE.TorusGeometry(i === 0 ? 3.25 : 2.55, 0.085, 6, 26);
+      const rMat = new THREE.MeshBasicMaterial({
+        color: i === 0 ? 0x38f8ff : 0xfef08a,
+        transparent: true,
+        opacity: 0.72,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      });
+      const ring = new THREE.Mesh(rGeo, rMat);
+      ring.position.set(0, 2.25 + i * 0.7, 0.25);
+      ring.rotation.set(i === 0 ? Math.PI * 0.42 : -Math.PI * 0.34, i * 1.1, i * 0.7);
+      ring.renderOrder = 9;
+      g.add(ring);
+      this._shockRings.push({ ring, mat: rMat });
+    }
+
+    // Three crackling glow sprites popping along the hull & masts
+    for (let i = 0; i < 3; i++) {
+      const sMat = new THREE.SpriteMaterial({
+        map: getSoftGlowTexture(),
+        color: i === 1 ? 0xfef08a : 0x38f8ff,
+        transparent: true,
+        opacity: 0.9,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      });
+      const sp = new THREE.Sprite(sMat);
+      sp.scale.set(2.8, 2.8, 1);
+      sp.renderOrder = 11;
+      g.add(sp);
+      this._shockSparks.push({ sprite: sp, mat: sMat });
+    }
+
+    this.mesh.add(g);
+    this.electricShockVisual = g;
+  }
+
+  _refreshShockBolts() {
+    if (!this._shockBolts || this._shockBolts.length === 0) return;
+    for (let bi = 0; bi < this._shockBolts.length; bi++) {
+      const bolt = this._shockBolts[bi];
+      const pos = bolt.positions;
+      const a0 = Math.random() * Math.PI * 2;
+      const a1 = a0 + (Math.random() < 0.5 ? 1 : -1) * (1.2 + Math.random() * 1.6);
+      const r0 = 1.15 + Math.random() * 1.4;
+      const r1 = 0.85 + Math.random() * 1.65;
+      const y0 = 0.4 + Math.random() * 2.2;
+      const y1 = 2.6 + Math.random() * 4.2;
+      const zStretch = 1.45;
+      for (let i = 0; i < bolt.segs; i++) {
+        const t = i / (bolt.segs - 1);
+        const a = a0 + (a1 - a0) * t;
+        const r = r0 + (r1 - r0) * t;
+        const jitter = i === 0 || i === bolt.segs - 1 ? 0.15 : 0.95;
+        pos[i * 3] = Math.cos(a) * r + (Math.random() - 0.5) * jitter;
+        pos[i * 3 + 1] = y0 + (y1 - y0) * t + (Math.random() - 0.5) * jitter * 0.9;
+        pos[i * 3 + 2] = Math.sin(a) * r * zStretch + 0.35 + (Math.random() - 0.5) * jitter;
+      }
+      bolt.geo.attributes.position.needsUpdate = true;
+    }
+  }
+
+  _updateElectricShockVisual(dt, time) {
+    if (!this.electricShockVisual) return;
+    const on = this.electricStunTimer > 0;
+    this.electricShockVisual.visible = on;
+    if (!on) return;
+
+    this._shockArcTimer -= dt;
+    if (this._shockArcTimer <= 0) {
+      this._shockArcTimer = 0.055;
+      this._refreshShockBolts();
+      for (const sp of this._shockSparks) {
+        const a = Math.random() * Math.PI * 2;
+        const r = 0.6 + Math.random() * 1.85;
+        sp.sprite.position.set(
+          Math.cos(a) * r,
+          0.9 + Math.random() * 4.8,
+          Math.sin(a) * r * 1.45 + 0.25
+        );
+        const sc = 1.6 + Math.random() * 2.2;
+        sp.sprite.scale.set(sc, sc, 1);
+        sp.mat.opacity = 0.5 + Math.random() * 0.5;
+      }
+    }
+
+    const r0 = this._shockRings[0];
+    const r1 = this._shockRings[1];
+    if (r0) {
+      r0.ring.rotation.z = time * 6.5;
+      r0.ring.rotation.x = Math.PI * 0.42 + Math.sin(time * 18) * 0.28;
+      r0.mat.opacity = 0.35 + Math.abs(Math.sin(time * 24)) * 0.55;
+    }
+    if (r1) {
+      r1.ring.rotation.z = -time * 8.2;
+      r1.ring.rotation.y = Math.cos(time * 16) * 0.45;
+      r1.mat.opacity = 0.28 + Math.abs(Math.cos(time * 28)) * 0.52;
+    }
   }
 
   _buildEnergyRing() {
@@ -1599,11 +2252,70 @@ export class Ship {
     this.hpTex.needsUpdate = true;
   }
 
+  _updateDamageSmoke(dt) {
+    const hpRatio = this.maxHp > 0 ? this.hp / this.maxHp : 1;
+    if (this.alive && hpRatio < 0.45) {
+      const rate = hpRatio < 0.25 ? 0.16 : 0.3;
+      this.damageSmokeTimer += dt;
+      if (this.damageSmokeTimer >= rate && this.damageSmoke.length < 10) {
+        this.damageSmokeTimer = 0;
+        const isEmber = hpRatio < 0.25 && Math.random() < 0.32;
+        const mat = new THREE.SpriteMaterial({
+          map: isEmber ? getSoftGlowTexture() : getSprayTexture(),
+          color: isEmber ? 0xff9436 : 0x3b3f44,
+          transparent: true,
+          opacity: isEmber ? 0.92 : 0.62,
+          blending: isEmber ? THREE.AdditiveBlending : THREE.NormalBlending,
+          depthWrite: false,
+        });
+        const sp = new THREE.Sprite(mat);
+        const startPos = this.position.clone().addScaledVector(this.up, 2.2);
+        sp.position.copy(startPos);
+        const s0 = isEmber ? 0.85 : 1.15 + Math.random() * 0.45;
+        sp.scale.set(s0, s0, 1);
+        this.scene.add(sp);
+        this.damageSmoke.push({
+          sprite: sp,
+          vel: this.up
+            .clone()
+            .multiplyScalar(isEmber ? 4.4 : 2.9 + Math.random() * 1.1)
+            .addScaledVector(this.forward, -1.2),
+          age: 0,
+          maxAge: isEmber ? 0.52 : 1.15,
+          startScale: s0,
+          startOpacity: mat.opacity,
+          isEmber,
+        });
+      }
+    }
+    for (let i = this.damageSmoke.length - 1; i >= 0; i--) {
+      const p = this.damageSmoke[i];
+      p.age += dt;
+      if (p.age >= p.maxAge) {
+        this.scene.remove(p.sprite);
+        p.sprite.material.dispose();
+        this.damageSmoke.splice(i, 1);
+      } else {
+        const t = p.age / p.maxAge;
+        p.sprite.position.addScaledVector(p.vel, dt);
+        const sc = p.startScale * (p.isEmber ? 1 - t * 0.6 : 1 + t * 1.65);
+        p.sprite.scale.set(sc, sc, 1);
+        p.sprite.material.opacity = (1 - t) * p.startOpacity;
+      }
+    }
+  }
+
   dispose() {
     if (this.wakeRibbon) {
       this.wakeRibbon.dispose();
       this.wakeRibbon = null;
     }
+    for (const p of this.damageSmoke) {
+      this.scene.remove(p.sprite);
+      p.sprite.material.dispose();
+    }
+    this.damageSmoke = [];
+    if (this.pennantGeo) this.pennantGeo.dispose();
     for (const w of this.wakes) {
       this.scene.remove(w.mesh);
       w.mesh.material.dispose();
