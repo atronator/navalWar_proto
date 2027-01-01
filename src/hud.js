@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { BASE_SHIP_STATS, CRAZY_ISLANDS, ISLANDS } from './config.js';
 import { evalFalloffWeight } from './spawnField.js';
+import { sound } from './audio.js';
 import {
   getBoardHalfSize,
   getPlanetRadius,
@@ -33,6 +34,9 @@ export class HudController {
     this.gemGaugeBar = document.getElementById('gem-gauge-bar');
     this.gemGaugeFill = document.getElementById('gem-gauge-fill');
     this.gemGaugeVal = document.getElementById('gem-gauge-val');
+    this.crazyGemRing = document.getElementById('crazy-gem-ring');
+    this.crazyGemArc = document.getElementById('crazy-gem-arc');
+    this.crazyGemPct = document.getElementById('crazy-gem-pct');
     this.gemRoulette = document.getElementById('gem-roulette');
     this.gemCelebrateBanner = document.getElementById('gem-celebrate-banner');
     this.gemWheelCard = document.getElementById('gem-wheel-card');
@@ -65,11 +69,46 @@ export class HudController {
     this.scoreboardClassic = document.getElementById('scoreboard-classic');
     this.scoreboardUber = document.getElementById('scoreboard-uber');
     this.scoreboardCrazy = document.getElementById('scoreboard-crazy');
+    this.scoreboardNeon = document.getElementById('scoreboard-neon');
+    this.neonSectorEl = document.getElementById('neon-sector');
+    this.neonBeaconsEl = document.getElementById('neon-beacons');
+    this.neonComboEl = document.getElementById('neon-combo');
+    this.neonComboFill = document.getElementById('neon-combo-fill');
+    this.neonScoreEl = document.getElementById('neon-score');
+    this.neonOverdriveBar = document.getElementById('neon-overdrive-bar');
+    this.neonOverdriveFill = document.getElementById('neon-overdrive-fill');
+    this.neonOverdriveText = document.getElementById('neon-overdrive-text');
+    this.neonObjectiveBar = document.getElementById('neon-objective-bar');
+    this.neonObjectiveLabel = document.getElementById('neon-objective-label');
+    this.neonObjectiveFill = document.getElementById('neon-objective-fill');
+    this.neonObjectiveVal = document.getElementById('neon-objective-val');
+    this.neonRelicsStrip = document.getElementById('neon-relics-strip');
+    this.scoreboardWake = document.getElementById('scoreboard-wake');
+    this.wakeIslandsEl = document.getElementById('wake-islands');
+    this.wakeTricksEl = document.getElementById('wake-tricks');
+    this.wakeTimeEl = document.getElementById('wake-time');
+    this.wakeTowChip = document.getElementById('wake-tow-chip');
+    this.wakeHintBar = document.getElementById('wake-hint-bar');
+    this.wakeHintText = document.getElementById('wake-hint-text');
     this.crazyMasterTimeEl = document.getElementById('crazy-master-time');
     this.crazyMissionTimeEl = document.getElementById('crazy-mission-time');
     this.crazyHuntMultEl = document.getElementById('crazy-hunt-mult');
     this.crazyDeliveriesEl = document.getElementById('crazy-deliveries');
+    this.crazyPerfectBlock = document.getElementById('crazy-perfect-block');
+    this.crazyPerfectMultEl = document.getElementById('crazy-perfect-mult');
     this.crazyCashEl = document.getElementById('crazy-cash');
+    this.crazyTallyOverlay = document.getElementById('crazy-tally-overlay');
+    this.crazyTallySparkles = document.getElementById('crazy-tally-sparkles');
+    this.crazyTallyGrade = document.getElementById('crazy-tally-grade');
+    this.crazyTallyKicker = document.getElementById('crazy-tally-kicker');
+    this.crazyTallyHeadline = document.getElementById('crazy-tally-headline');
+    this.crazyTallyRows = document.getElementById('crazy-tally-rows');
+    this.crazyTallyTotalCash = document.getElementById('crazy-tally-total-cash');
+    this.crazyTallyTotalTime = document.getElementById('crazy-tally-total-time');
+    this._crazyTallySession = null;
+    this._crazyDisplayCash = null;
+    this._crazyDisplayTime = null;
+    this._lastPerfectStreak = 0;
     this.crazySpecialBar = document.getElementById('crazy-special-bar');
     this.crazySpecialLabel = document.getElementById('crazy-special-label');
     this.crazySpecialFill = document.getElementById('crazy-special-fill');
@@ -187,7 +226,13 @@ export class HudController {
         const bLbl = receipt.bonusLabel || 'Speed';
         const speedStr =
           receipt.speedCashBonus > 0 ? ` + $${receipt.speedCashBonus} ${bLbl}` : '';
-        this.crazyPayoutToastSub.textContent = `Base $${receipt.baseCash} × ${huntStr}${speedStr}`;
+        const perfectStr =
+          receipt.perfectCashBonus > 0
+            ? ` + $${receipt.perfectCashBonus} Perfect ×${receipt.perfectStreak} (+${receipt.perfectBonusPct}%)`
+            : receipt.cargoIntegrity !== undefined && receipt.cargoIntegrity < 0.999
+              ? ` · Cargo ${Math.round(receipt.cargoIntegrity * 100)}%`
+              : '';
+        this.crazyPayoutToastSub.textContent = `Base $${receipt.baseCash} × ${huntStr}${speedStr}${perfectStr}`;
       }
       const targetPayout = Math.max(0, Math.round(receipt.payout || 0));
       const startTs = performance.now();
@@ -216,6 +261,405 @@ export class HudController {
       this.crazyPayoutToast?.classList.add('hidden');
       this._receiptHideTimer = null;
     }, 3400);
+  }
+
+  cancelCrazyTally() {
+    const s = this._crazyTallySession;
+    if (s) {
+      s.cancelled = true;
+      for (const id of s.timers) clearTimeout(id);
+      for (const raf of s.rafs) cancelAnimationFrame(raf);
+      for (const el of s.chips) el.remove();
+      if (s.onKey) window.removeEventListener('keydown', s.onKey);
+      if (s.onClick && this.crazyTallyOverlay) {
+        this.crazyTallyOverlay.removeEventListener('click', s.onClick);
+      }
+      this._crazyTallySession = null;
+    }
+    this._crazyDisplayCash = null;
+    this._crazyDisplayTime = null;
+    if (this.crazyTallyOverlay) {
+      this.crazyTallyOverlay.classList.add('hidden');
+      this.crazyTallyOverlay.classList.remove('closing', 'urgent');
+    }
+    if (this.crazyTallySparkles) this.crazyTallySparkles.innerHTML = '';
+  }
+
+  _burstTallySparkles(count = 26, urgent = false) {
+    if (!this.crazyTallySparkles) return;
+    const palette = urgent
+      ? ['#ff3b9a', '#fde047', '#ffffff', '#38bdf8', '#fb923c']
+      : ['#fde047', '#4ade80', '#38bdf8', '#ffffff', '#f59e0b'];
+    for (let i = 0; i < count; i++) {
+      const dot = document.createElement('span');
+      dot.className = 'crazy-sparkle-dot';
+      const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.35;
+      const dist = 110 + Math.random() * 190;
+      dot.style.setProperty('--tx', `${(Math.cos(angle) * dist).toFixed(1)}px`);
+      dot.style.setProperty('--ty', `${(Math.sin(angle) * dist - 30).toFixed(1)}px`);
+      dot.style.setProperty('--rot', `${Math.round((Math.random() - 0.5) * 520)}deg`);
+      dot.style.setProperty('--dur', `${(0.7 + Math.random() * 0.45).toFixed(2)}s`);
+      dot.style.background = palette[i % palette.length];
+      dot.style.width = `${6 + Math.round(Math.random() * 6)}px`;
+      dot.style.height = `${6 + Math.round(Math.random() * 6)}px`;
+      this.crazyTallySparkles.appendChild(dot);
+      setTimeout(() => dot.remove(), 1250);
+    }
+  }
+
+  showCrazyDeliveryTally(receipt, onComplete = null) {
+    if (!receipt || receipt.failed || !this.crazyTallyOverlay) {
+      this.showCrazyReceipt(receipt);
+      onComplete?.();
+      return;
+    }
+    this.cancelCrazyTally();
+
+    const overlay = this.crazyTallyOverlay;
+    const session = {
+      cancelled: false,
+      banking: false,
+      timers: [],
+      rafs: [],
+      chips: [],
+      onKey: null,
+      onClick: null,
+    };
+    this._crazyTallySession = session;
+
+    // Hold Top HUD display at pre-delivery values until flying chips land
+    const prevCash = Math.max(0, Math.round(receipt.prevCash ?? 0));
+    const newCash = Math.max(prevCash, Math.round(receipt.newCash ?? prevCash + (receipt.payout || 0)));
+    const prevTime = Math.max(0, receipt.prevTime ?? 0);
+    const newTime = Math.max(prevTime, receipt.newTime ?? prevTime + (receipt.timeAdded || 0));
+    this._crazyDisplayCash = prevCash;
+    this._crazyDisplayTime = prevTime;
+
+    // Grade & header styling
+    const grade = receipt.urgentPerfect
+      ? 'S+'
+      : receipt.cargoPerfect && receipt.onTime
+        ? 'S'
+        : receipt.onTime || receipt.cargoPerfect
+          ? 'A'
+          : 'B';
+    overlay.classList.remove('hidden', 'closing');
+    overlay.classList.toggle('urgent', Boolean(receipt.urgentPerfect || receipt.isUrgent));
+
+    if (this.crazyTallyGrade) {
+      this.crazyTallyGrade.textContent = grade;
+      this.crazyTallyGrade.className = 'crazy-tally-grade';
+      if (grade === 'S+') this.crazyTallyGrade.classList.add('grade-sp');
+      else if (grade === 'B') this.crazyTallyGrade.classList.add('grade-b');
+    }
+    if (this.crazyTallyKicker) {
+      this.crazyTallyKicker.textContent = `DELIVERY #${receipt.deliveries || 1} COMPLETE`;
+    }
+    if (this.crazyTallyHeadline) {
+      this.crazyTallyHeadline.textContent = receipt.speedTag || 'DELIVERED!';
+    }
+    if (this.crazyTallyTotalCash) this.crazyTallyTotalCash.textContent = '+$0';
+    if (this.crazyTallyTotalTime) {
+      const tAdd = Math.max(0, Math.round(receipt.timeAdded || 0));
+      this.crazyTallyTotalTime.textContent = `+${tAdd}s ⏱`;
+      this.crazyTallyTotalTime.style.opacity = tAdd > 0 ? '1' : '0.35';
+    }
+
+    // Build line-item breakdown rows
+    const items = [];
+    const baseVal = Math.max(
+      0,
+      Math.round(receipt.baseWithHunt ?? (receipt.baseCash || 0) * (receipt.huntMult || 1))
+    );
+    const huntTag =
+      (receipt.huntMult || 1) > 1.01
+        ? ` (×${(receipt.huntMult || 1).toFixed(1)} Hunt)`
+        : '';
+    items.push({
+      label: `📦 BASE DELIVERY${huntTag}`,
+      amount: baseVal,
+      cls: '',
+      prefix: '+$',
+    });
+
+    if ((receipt.speedCashBonus || 0) > 0) {
+      items.push({
+        label: receipt.urgentPerfect
+          ? '⚡ URGENT NO-DMG BONUS'
+          : `⏱️ ${(receipt.bonusLabel || 'ON-TIME BONUS').toUpperCase()}`,
+        amount: Math.round(receipt.speedCashBonus),
+        cls: receipt.urgentPerfect ? 'highlight-urgent' : 'highlight-gold',
+        prefix: '+$',
+      });
+    }
+
+    if ((receipt.perfectCashBonus || 0) > 0) {
+      items.push({
+        label: `✨ PERFECT CHAIN ×${receipt.perfectStreak} (+${receipt.perfectBonusPct}%)`,
+        amount: Math.round(receipt.perfectCashBonus),
+        cls: 'highlight-perfect',
+        prefix: '+$',
+      });
+    } else if (receipt.cargoIntegrity !== undefined && receipt.cargoIntegrity < 0.999) {
+      items.push({
+        label: `📦 CARGO ${Math.round(receipt.cargoIntegrity * 100)}% INTACT`,
+        amount: 0,
+        textVal: 'STREAK RESET',
+        cls: 'muted',
+      });
+    }
+
+    if (this.crazyTallyRows) {
+      this.crazyTallyRows.innerHTML = '';
+      for (const it of items) {
+        const row = document.createElement('div');
+        row.className = `crazy-tally-row ${it.cls}`;
+        const lbl = document.createElement('span');
+        lbl.className = 'crazy-tally-row-label';
+        lbl.textContent = it.label;
+        const val = document.createElement('span');
+        val.className = 'crazy-tally-row-val';
+        val.textContent = it.textVal ? it.textVal : `${it.prefix || '+$'}0`;
+        row.appendChild(lbl);
+        row.appendChild(val);
+        this.crazyTallyRows.appendChild(row);
+        it.rowEl = row;
+        it.valEl = val;
+      }
+    }
+
+    const schedule = (fn, ms) => {
+      const id = setTimeout(() => {
+        if (!session.cancelled) fn();
+      }, ms);
+      session.timers.push(id);
+    };
+
+    const animateNumber = (from, to, durMs, onStep, onDone) => {
+      const t0 = performance.now();
+      let lastTickIdx = -1;
+      const frame = (now) => {
+        if (session.cancelled) return;
+        const t = Math.min(1, (now - t0) / Math.max(1, durMs));
+        const ease = 1 - Math.pow(1 - t, 3);
+        const cur = from + (to - from) * ease;
+        onStep(cur);
+        const tickIdx = Math.floor(t * 7);
+        if (to > from && tickIdx > lastTickIdx && t < 0.96) {
+          lastTickIdx = tickIdx;
+          sound.playRouletteTick(1.0 + t * 0.45);
+        }
+        if (t < 1) {
+          const raf = requestAnimationFrame(frame);
+          session.rafs.push(raf);
+        } else {
+          onStep(to);
+          onDone?.();
+        }
+      };
+      const raf = requestAnimationFrame(frame);
+      session.rafs.push(raf);
+    };
+
+    const launchFlyChip = (text, kind, fromEl, toEl, durMs, onLand) => {
+      if (!fromEl || !toEl) {
+        onLand?.();
+        return;
+      }
+      const rFrom = fromEl.getBoundingClientRect();
+      const rTo = toEl.getBoundingClientRect();
+      if (rTo.width <= 0 && rTo.height <= 0) {
+        onLand?.();
+        return;
+      }
+      const sx = rFrom.left + rFrom.width * 0.5;
+      const sy = rFrom.top + rFrom.height * 0.5;
+      const ex = rTo.left + rTo.width * 0.5;
+      const ey = rTo.top + rTo.height * 0.5;
+
+      const chip = document.createElement('div');
+      chip.className = `crazy-fly-chip ${kind}`;
+      chip.textContent = text;
+      chip.style.left = `${sx}px`;
+      chip.style.top = `${sy}px`;
+      document.body.appendChild(chip);
+      session.chips.push(chip);
+
+      const t0 = performance.now();
+      const step = (now) => {
+        if (session.cancelled) {
+          chip.remove();
+          return;
+        }
+        const t = Math.min(1, (now - t0) / Math.max(1, durMs));
+        const ease = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+        const arc = Math.sin(Math.PI * t) * -46;
+        const x = sx + (ex - sx) * ease;
+        const y = sy + (ey - sy) * ease + arc;
+        const sc = 1.05 - 0.35 * t;
+        chip.style.left = `${x.toFixed(1)}px`;
+        chip.style.top = `${y.toFixed(1)}px`;
+        chip.style.transform = `translate(-50%, -50%) scale(${sc.toFixed(2)})`;
+        chip.style.opacity = t > 0.82 ? String(Math.max(0, 1 - (t - 0.82) / 0.18)) : '1';
+        if (t < 1) {
+          const raf = requestAnimationFrame(step);
+          session.rafs.push(raf);
+        } else {
+          chip.remove();
+          onLand?.();
+        }
+      };
+      const raf = requestAnimationFrame(step);
+      session.rafs.push(raf);
+    };
+
+    const triggerHudPop = (el) => {
+      if (!el) return;
+      el.classList.remove('hud-bank-pop');
+      void el.offsetWidth;
+      el.classList.add('hud-bank-pop');
+    };
+
+    const finishAndBank = (instant = false) => {
+      if (session.cancelled || session.banking) return;
+      session.banking = true;
+      for (const id of session.timers) clearTimeout(id);
+      session.timers = [];
+
+      const totalVal = Math.max(0, Math.round(receipt.payout || 0));
+      for (const it of items) {
+        it.rowEl?.classList.add('visible');
+        if (it.valEl && !it.textVal) it.valEl.textContent = `${it.prefix || '+$'}${it.amount}`;
+      }
+      if (this.crazyTallyTotalCash) this.crazyTallyTotalCash.textContent = `+$${totalVal}`;
+
+      if (instant) {
+        this._crazyDisplayCash = null;
+        this._crazyDisplayTime = null;
+        triggerHudPop(this.crazyCashEl);
+        if ((receipt.timeAdded || 0) > 0) triggerHudPop(this.crazyMasterTimeEl);
+        sound.playPickup();
+        this.cancelCrazyTally();
+        onComplete?.();
+        return;
+      }
+
+      const flyDur = 460;
+      launchFlyChip(
+        `+$${totalVal}`,
+        'cash',
+        this.crazyTallyTotalCash,
+        this.crazyCashEl,
+        flyDur,
+        () => {
+          triggerHudPop(this.crazyCashEl);
+          sound.playPickup();
+          animateNumber(
+            prevCash,
+            newCash,
+            300,
+            (v) => {
+              this._crazyDisplayCash = v;
+            },
+            () => {
+              this._crazyDisplayCash = null;
+            }
+          );
+        }
+      );
+
+      const tAdd = Math.max(0, Math.round(receipt.timeAdded || 0));
+      if (tAdd > 0) {
+        schedule(() => {
+          launchFlyChip(
+            `+${tAdd}s`,
+            'time',
+            this.crazyTallyTotalTime,
+            this.crazyMasterTimeEl,
+            flyDur,
+            () => {
+              triggerHudPop(this.crazyMasterTimeEl);
+              animateNumber(
+                prevTime,
+                newTime,
+                260,
+                (v) => {
+                  this._crazyDisplayTime = v;
+                },
+                () => {
+                  this._crazyDisplayTime = null;
+                }
+              );
+            }
+          );
+        }, 80);
+      } else {
+        this._crazyDisplayTime = null;
+      }
+
+      overlay.classList.add('closing');
+      schedule(() => {
+        this.cancelCrazyTally();
+        onComplete?.();
+      }, flyDur + 260);
+    };
+
+    session.onClick = () => finishAndBank(true);
+    session.onKey = (e) => {
+      if (e.code === 'Space' || e.code === 'Enter' || e.code === 'Escape') {
+        e.preventDefault();
+        finishAndBank(true);
+      }
+    };
+    overlay.addEventListener('click', session.onClick);
+    window.addEventListener('keydown', session.onKey);
+
+    let runningTotal = 0;
+    let idx = 0;
+    const runNextRow = () => {
+      if (session.cancelled || session.banking) return;
+      if (idx >= items.length) {
+        sound.playRouletteWin();
+        this._burstTallySparkles(
+          receipt.urgentPerfect ? 38 : receipt.cargoPerfect ? 28 : 16,
+          Boolean(receipt.urgentPerfect || receipt.isUrgent)
+        );
+        if (this.crazyTallyTotalCash) {
+          this.crazyTallyTotalCash.textContent = `+$${Math.max(0, Math.round(receipt.payout || 0))}`;
+          triggerHudPop(this.crazyTallyTotalCash);
+        }
+        schedule(() => finishAndBank(false), 850);
+        return;
+      }
+
+      const it = items[idx++];
+      it.rowEl?.classList.add('visible');
+      if (it.textVal || !it.amount) {
+        schedule(runNextRow, 260);
+        return;
+      }
+      const startTotal = runningTotal;
+      const targetTotal = runningTotal + it.amount;
+      animateNumber(
+        0,
+        it.amount,
+        300,
+        (v) => {
+          const rounded = Math.round(v);
+          if (it.valEl) it.valEl.textContent = `${it.prefix || '+$'}${rounded}`;
+          if (this.crazyTallyTotalCash) {
+            this.crazyTallyTotalCash.textContent = `+$${Math.round(startTotal + v)}`;
+          }
+        },
+        () => {
+          runningTotal = targetTotal;
+          sound.playWakeMedalChime();
+          schedule(runNextRow, 160);
+        }
+      );
+    };
+
+    schedule(runNextRow, 220);
   }
 
   showToast(text, color = '#7dd3fc') {
@@ -416,24 +860,144 @@ export class HudController {
 
     const isUber = state.mode === 'uber' && state.delivery && state.delivery.active;
     const isCrazy = state.mode === 'crazy' && state.crazyDelivery && state.crazyDelivery.active;
-    if (this.scoreboardClassic) this.scoreboardClassic.classList.toggle('hidden', isUber || isCrazy);
+    const isNeon = state.mode === 'neon' && state.neonMode && state.neonMode.active;
+    const isWake = state.mode === 'wake' && state.wakeWorld && state.wakeWorld.active;
+    if (this.scoreboardClassic) this.scoreboardClassic.classList.toggle('hidden', isUber || isCrazy || isNeon || isWake);
     if (this.scoreboardUber) this.scoreboardUber.classList.toggle('hidden', !isUber);
     if (this.scoreboardCrazy) this.scoreboardCrazy.classList.toggle('hidden', !isCrazy);
+    if (this.scoreboardNeon) this.scoreboardNeon.classList.toggle('hidden', !isNeon);
+    if (this.scoreboardWake) this.scoreboardWake.classList.toggle('hidden', !isWake);
+    if (this.neonOverdriveBar) this.neonOverdriveBar.classList.toggle('hidden', !isNeon);
+    if (this.neonRelicsStrip) this.neonRelicsStrip.classList.toggle('hidden', !isNeon);
+
+    if (isWake) {
+      const ws = state.wakeWorld.getHudState(player.position);
+      if (this.wakeIslandsEl) {
+        this.wakeIslandsEl.textContent = ws.isBoss ? '🐙 BOSS' : ws.awakened >= ws.total ? '☀️ 5/5' : `${ws.awakened}/${ws.total}`;
+      }
+      if (this.wakeTricksEl) this.wakeTricksEl.textContent = String(ws.tricks);
+      if (this.wakeTimeEl) {
+        const mins = Math.floor(ws.timeSec / 60);
+        const secs = Math.floor(ws.timeSec % 60);
+        this.wakeTimeEl.textContent = `${mins}:${String(secs).padStart(2, '0')}`;
+      }
+      if (this.wakeTowChip) {
+        this.wakeTowChip.classList.toggle('hidden', ws.towingEelSec <= 0);
+        if (ws.towingEelSec > 0) this.wakeTowChip.textContent = `⚡ EEL ${ws.towingEelSec}s`;
+      }
+      if (this.wakeHintBar) {
+        this.wakeHintBar.classList.toggle('hidden', !ws.hint);
+        if (ws.hint && this.wakeHintText) this.wakeHintText.textContent = ws.hint;
+      }
+      if (this.upgradeTray) this.upgradeTray.classList.add('hidden');
+      if (this.timeUrgentVignette) this.timeUrgentVignette.classList.add('hidden');
+    } else if (this.wakeHintBar) {
+      this.wakeHintBar.classList.add('hidden');
+    }
+
+    if (isNeon) {
+      const ns = state.neonMode.getHudState();
+      if (this.neonSectorEl) this.neonSectorEl.textContent = String(ns.sector);
+      if (this.neonBeaconsEl) this.neonBeaconsEl.textContent = ns.beaconsLabel;
+      if (this.neonComboEl) {
+        this.neonComboEl.textContent = `×${ns.combo}`;
+        this.neonComboEl.classList.toggle('hot', ns.combo >= 5);
+      }
+      if (this.neonComboFill) {
+        this.neonComboFill.style.width = `${Math.round(ns.comboRatio * 100)}%`;
+      }
+      if (this.neonScoreEl) this.neonScoreEl.textContent = ns.score.toLocaleString();
+
+      if (this.neonOverdriveBar) {
+        this.neonOverdriveBar.classList.toggle('ready', ns.overdriveReady);
+        this.neonOverdriveBar.classList.toggle('active', ns.overdriveActive);
+        const pct = ns.overdriveActive
+          ? Math.max(0, Math.min(100, (ns.overdriveTimer / Math.max(0.1, ns.overdriveMax)) * 100))
+          : ns.overdriveGauge;
+        if (this.neonOverdriveFill) this.neonOverdriveFill.style.width = `${pct}%`;
+        if (this.neonOverdriveText) {
+          this.neonOverdriveText.textContent = ns.overdriveActive
+            ? `🔥 OVERDRIVE ${ns.overdriveTimer.toFixed(1)}s · 2× FIRE & SCORE`
+            : ns.overdriveReady
+              ? '⚡ [F] ACTIVATE OVERDRIVE!'
+              : `⚡ OVERDRIVE ${ns.overdriveGauge}%`;
+        }
+      }
+
+      if (this.neonObjectiveBar) {
+        const obj = ns.objective;
+        this.neonObjectiveBar.classList.toggle('hidden', !obj);
+        if (obj) {
+          this.neonObjectiveBar.classList.toggle('boss', obj.kind === 'boss');
+          this.neonObjectiveBar.classList.toggle('extract', obj.kind === 'extract');
+          const pct = Math.max(0, Math.min(100, (obj.cur / Math.max(1, obj.max)) * 100));
+          if (this.neonObjectiveLabel) this.neonObjectiveLabel.textContent = obj.label;
+          if (this.neonObjectiveFill) this.neonObjectiveFill.style.width = `${pct}%`;
+          if (this.neonObjectiveVal) this.neonObjectiveVal.textContent = obj.extra;
+        }
+      }
+
+      if (this.neonRelicsStrip) {
+        const key = ns.ownedRelics.map((r) => `${r.id}:${r.rank}`).join(',');
+        if (this.neonRelicsStrip.dataset.key !== key) {
+          this.neonRelicsStrip.dataset.key = key;
+          this.neonRelicsStrip.innerHTML = '';
+          for (const r of ns.ownedRelics) {
+            const chip = document.createElement('span');
+            chip.className = 'neon-relic-chip';
+            chip.style.setProperty('--relic-color', r.color);
+            chip.title = `${r.name} (Rank ${r.rank}): ${r.describe(r.rank)}`;
+            chip.textContent = `${r.icon} R${r.rank}`;
+            this.neonRelicsStrip.appendChild(chip);
+          }
+        }
+      }
+      if (this.upgradeTray) this.upgradeTray.classList.add('hidden');
+      if (this.timeUrgentVignette) this.timeUrgentVignette.classList.add('hidden');
+    } else if (this.neonObjectiveBar) {
+      this.neonObjectiveBar.classList.add('hidden');
+    }
 
     if (isCrazy) {
       const cd = state.crazyDelivery;
       const inBossFight = cd.phase === 'defending' || cd.phase === 'bounty_hunt';
       const mSecs = Math.max(0, Math.ceil(cd.masterTimeLeft ?? 0));
       if (this.crazyMasterTimeEl) {
-        this.crazyMasterTimeEl.textContent = inBossFight ? 'BOSS' : `${mSecs}s`;
-        this.crazyMasterTimeEl.classList.toggle('warn', !inBossFight && mSecs <= 25 && mSecs > 12);
-        this.crazyMasterTimeEl.classList.toggle('crit', !inBossFight && mSecs <= 12);
+        const shownTime =
+          this._crazyDisplayTime !== null
+            ? Math.max(0, Math.ceil(this._crazyDisplayTime))
+            : mSecs;
+        const frozen = (cd.clockFreezeTimer || 0) > 0;
+        this.crazyMasterTimeEl.textContent = inBossFight ? 'BOSS' : frozen ? `❄️${shownTime}s` : `${shownTime}s`;
+        this.crazyMasterTimeEl.classList.toggle('frozen', !inBossFight && frozen);
+        this.crazyMasterTimeEl.classList.toggle('warn', !inBossFight && !frozen && shownTime <= 25 && shownTime > 12);
+        this.crazyMasterTimeEl.classList.toggle('crit', !inBossFight && !frozen && shownTime <= 12);
       }
       if (this.crazyHuntMultEl) {
         this.crazyHuntMultEl.textContent = `${(cd.huntMult || 1).toFixed(2).replace(/\.00$/, '.0')}×`;
       }
       if (this.crazyDeliveriesEl) this.crazyDeliveriesEl.textContent = String(cd.deliveries || 0);
-      if (this.crazyCashEl) this.crazyCashEl.textContent = `$${Math.max(0, Math.round(cd.cash || 0))}`;
+      if (this.crazyPerfectMultEl && this.crazyPerfectBlock) {
+        const streak = Math.max(0, cd.perfectStreak || 0);
+        const pct = streak * 15;
+        this.crazyPerfectMultEl.textContent = `+${pct}%`;
+        this.crazyPerfectBlock.classList.toggle('active', streak === 1);
+        this.crazyPerfectBlock.classList.toggle('hot', streak === 2);
+        this.crazyPerfectBlock.classList.toggle('blazing', streak >= 3);
+        if (streak > this._lastPerfectStreak) {
+          this.crazyPerfectMultEl.classList.remove('hud-bank-pop');
+          void this.crazyPerfectMultEl.offsetWidth;
+          this.crazyPerfectMultEl.classList.add('hud-bank-pop');
+        }
+        this._lastPerfectStreak = streak;
+      }
+      if (this.crazyCashEl) {
+        const shownCash =
+          this._crazyDisplayCash !== null
+            ? Math.max(0, Math.round(this._crazyDisplayCash))
+            : Math.max(0, Math.round(cd.cash || 0));
+        this.crazyCashEl.textContent = `$${shownCash}`;
+      }
       const sp = cd.getSpecialHudStatus?.();
       if (this.crazySpecialBar) {
         this.crazySpecialBar.classList.toggle('hidden', !sp);
@@ -510,18 +1074,38 @@ export class HudController {
       }
     }
 
-    // Crystalline Gem Gauge Bar (right below CASH in Crazy Delivery, under scoreboard in Skirmish)
+    // Crystalline Gem Gauge (round ring built into Crazy Delivery pill; horizontal bar in Skirmish)
     const showGemBar = Boolean(state.showGemGauge);
+    const useRoundCrazyGem = Boolean(showGemBar && state.mode === 'crazy' && this.crazyGemRing);
+    const pct = Math.max(0, Math.min(100, Math.round(state.gemGauge ?? 0)));
+    const isDraining = Boolean(state.gemDecaying && pct > 0 && pct < 100);
+    const isFull = pct >= 100;
+    const didFlash = (state.gemFlashSeq || 0) !== this._lastGemFlashSeq;
+    if (didFlash) this._lastGemFlashSeq = state.gemFlashSeq || 0;
+
+    if (this.crazyGemRing && useRoundCrazyGem) {
+      const circ = 109.96; // 2 * PI * 17.5
+      if (this.crazyGemArc) {
+        this.crazyGemArc.style.strokeDashoffset = (circ * (1 - pct / 100)).toFixed(2);
+      }
+      if (this.crazyGemPct) this.crazyGemPct.textContent = `${pct}%`;
+      this.crazyGemRing.classList.toggle('draining', isDraining);
+      this.crazyGemRing.classList.toggle('full', isFull);
+      if (didFlash) {
+        this.crazyGemRing.classList.remove('flash');
+        void this.crazyGemRing.offsetWidth;
+        this.crazyGemRing.classList.add('flash');
+      }
+    }
+
     if (this.gemGaugeBar) {
-      this.gemGaugeBar.classList.toggle('hidden', !showGemBar);
-      if (showGemBar) {
-        const pct = Math.max(0, Math.min(100, Math.round(state.gemGauge ?? 0)));
+      this.gemGaugeBar.classList.toggle('hidden', !showGemBar || useRoundCrazyGem);
+      if (showGemBar && !useRoundCrazyGem) {
         if (this.gemGaugeFill) this.gemGaugeFill.style.width = `${pct}%`;
         if (this.gemGaugeVal) this.gemGaugeVal.textContent = `${pct}%`;
-        this.gemGaugeBar.classList.toggle('draining', Boolean(state.gemDecaying && pct > 0 && pct < 100));
-        this.gemGaugeBar.classList.toggle('full', pct >= 100);
-        if ((state.gemFlashSeq || 0) !== this._lastGemFlashSeq) {
-          this._lastGemFlashSeq = state.gemFlashSeq || 0;
+        this.gemGaugeBar.classList.toggle('draining', isDraining);
+        this.gemGaugeBar.classList.toggle('full', isFull);
+        if (didFlash) {
           this.gemGaugeBar.classList.remove('flash');
           void this.gemGaugeBar.offsetWidth;
           this.gemGaugeBar.classList.add('flash');
@@ -586,6 +1170,8 @@ export class HudController {
       spawnField: state.spawnField || (state.crazyDelivery?.active ? state.crazyDelivery.spawnField : null),
       obstacles: state.obstacles || (state.crazyDelivery?.active ? state.crazyDelivery : null),
       islands: state.islands || (state.crazyDelivery?.active ? CRAZY_ISLANDS : ISLANDS),
+      neonMode: isNeon ? state.neonMode : null,
+      wakeWorld: isWake ? state.wakeWorld : null,
     };
     if (isBoardMode()) {
       this._drawBoardMinimap(
@@ -620,7 +1206,11 @@ export class HudController {
       state.camera,
       isUber,
       state.crazyDelivery,
-      isCrazy
+      isCrazy,
+      isNeon ? state.neonMode : null,
+      isNeon,
+      isWake ? state.wakeWorld : null,
+      isWake
     );
   }
 
@@ -890,6 +1480,17 @@ export class HudController {
         ctx.fillStyle = '#38bdf8';
         ctx.fill();
       }
+      for (const bt of monsters.bulletTurtles || []) {
+        if (!bt.alive) continue;
+        for (const t of bt.turtles) {
+          if (!t.active || !t.alive || !t.mesh.visible) continue;
+          const p = projectXZ(t.position.x, t.position.z);
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, 3.2, 0, Math.PI * 2);
+          ctx.fillStyle = '#34d399';
+          ctx.fill();
+        }
+      }
       for (const octo of monsters.octopuses) {
         if (!octo.alive) continue;
         const p = projectXZ(octo.position.x, octo.position.z);
@@ -1013,6 +1614,74 @@ export class HudController {
         const pp = projectXZ(player.position.x, player.position.z);
         const tp = projectXZ(t.pos.x, t.pos.z);
         this._drawRadarTargetOverlay(ctx, pp.x, pp.y, tp.x, tp.y, t.color, false);
+      }
+    }
+    if (radarOpts?.neonMode?.active) {
+      const nd = radarOpts.neonMode.getRadarData();
+      for (const c of nd.claimed) {
+        const cp = projectXZ(c.pos.x, c.pos.z);
+        ctx.fillStyle = c.color;
+        ctx.beginPath();
+        ctx.arc(cp.x, cp.y, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      for (const g of nd.gates) {
+        const gp = projectXZ(g.pos.x, g.pos.z);
+        ctx.fillStyle = g.ready ? '#67e8f9' : 'rgba(103, 232, 249, 0.35)';
+        ctx.beginPath();
+        ctx.moveTo(gp.x, gp.y - 3);
+        ctx.lineTo(gp.x + 3, gp.y);
+        ctx.lineTo(gp.x, gp.y + 3);
+        ctx.lineTo(gp.x - 3, gp.y);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.fillStyle = '#f43fff';
+      for (const m of nd.mines) {
+        const mp = projectXZ(m.pos.x, m.pos.z);
+        ctx.beginPath();
+        ctx.arc(mp.x, mp.y, 1.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      for (const b of nd.beacons) {
+        const bp = projectXZ(b.pos.x, b.pos.z);
+        this._drawRadarMissionBeacon(ctx, bp.x, bp.y, b.color, null, false);
+      }
+      if (nd.boss) {
+        const bp = projectXZ(nd.boss.pos.x, nd.boss.pos.z);
+        const pp = projectXZ(player.position.x, player.position.z);
+        this._drawRadarTargetOverlay(ctx, pp.x, pp.y, bp.x, bp.y, '#f43fff', false);
+      }
+      if (nd.portal) {
+        const tp = projectXZ(nd.portal.pos.x, nd.portal.pos.z);
+        const pp = projectXZ(player.position.x, player.position.z);
+        this._drawRadarTargetOverlay(ctx, pp.x, pp.y, tp.x, tp.y, '#fde047', false);
+      }
+    }
+    if (radarOpts?.wakeWorld?.active) {
+      const wd = radarOpts.wakeWorld.getRadarData();
+      for (const h of wd.hoops) {
+        const hp = projectXZ(h.pos.x, h.pos.z);
+        ctx.fillStyle = h.ready ? '#38f8ff' : 'rgba(56, 248, 255, 0.35)';
+        ctx.beginPath();
+        ctx.arc(hp.x, hp.y, 2.3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      for (const sh of wd.shrines) {
+        const sp = projectXZ(sh.pos.x, sh.pos.z);
+        if (sh.awakened) {
+          ctx.fillStyle = '#fde047';
+          ctx.beginPath();
+          ctx.arc(sp.x, sp.y, 3.0, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          this._drawRadarMissionBeacon(ctx, sp.x, sp.y, sh.color, null, false);
+        }
+      }
+      if (wd.boss) {
+        const bp = projectXZ(wd.boss.pos.x, wd.boss.pos.z);
+        const pp = projectXZ(player.position.x, player.position.z);
+        this._drawRadarTargetOverlay(ctx, pp.x, pp.y, bp.x, bp.y, '#fde047', false);
       }
     }
     ctx.restore();
@@ -1299,6 +1968,18 @@ export class HudController {
         ctx.fillStyle = '#38bdf8';
         ctx.fill();
       }
+      for (const bt of monsters.bulletTurtles || []) {
+        if (!bt.alive) continue;
+        for (const t of bt.turtles) {
+          if (!t.active || !t.alive || !t.mesh.visible) continue;
+          const p = projectDir(t.up);
+          if (p.farSide) continue;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, 3.2, 0, Math.PI * 2);
+          ctx.fillStyle = '#34d399';
+          ctx.fill();
+        }
+      }
       for (const octo of monsters.octopuses) {
         if (!octo.alive) continue;
         const p = projectDir(octo.up);
@@ -1440,6 +2121,83 @@ export class HudController {
         this._drawRadarTargetOverlay(ctx, pp.x, pp.y, tp.x, tp.y, t.color, tp.farSide);
       }
     }
+    if (radarOpts?.neonMode?.active) {
+      const nd = radarOpts.neonMode.getRadarData();
+      for (const c of nd.claimed) {
+        const cp = projectDir(c.up);
+        ctx.save();
+        ctx.globalAlpha = cp.farSide ? 0.35 : 0.85;
+        ctx.fillStyle = c.color;
+        ctx.beginPath();
+        ctx.arc(cp.x, cp.y, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+      for (const g of nd.gates) {
+        const gp = projectDir(g.up);
+        if (gp.farSide) continue;
+        ctx.fillStyle = g.ready ? '#67e8f9' : 'rgba(103, 232, 249, 0.35)';
+        ctx.beginPath();
+        ctx.moveTo(gp.x, gp.y - 3);
+        ctx.lineTo(gp.x + 3, gp.y);
+        ctx.lineTo(gp.x, gp.y + 3);
+        ctx.lineTo(gp.x - 3, gp.y);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.fillStyle = '#f43fff';
+      for (const m of nd.mines) {
+        const mp = projectDir(m.up);
+        if (mp.farSide) continue;
+        ctx.beginPath();
+        ctx.arc(mp.x, mp.y, 1.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      for (const b of nd.beacons) {
+        const bp = projectDir(b.up);
+        this._drawRadarMissionBeacon(ctx, bp.x, bp.y, b.color, null, bp.farSide);
+      }
+      if (nd.boss) {
+        const bp = projectDir(nd.boss.up);
+        const pp = projectDir(player.up);
+        this._drawRadarTargetOverlay(ctx, pp.x, pp.y, bp.x, bp.y, '#f43fff', bp.farSide);
+      }
+      if (nd.portal) {
+        const tp = projectDir(nd.portal.up);
+        const pp = projectDir(player.up);
+        this._drawRadarTargetOverlay(ctx, pp.x, pp.y, tp.x, tp.y, '#fde047', tp.farSide);
+      }
+    }
+    if (radarOpts?.wakeWorld?.active) {
+      const wd = radarOpts.wakeWorld.getRadarData();
+      for (const h of wd.hoops) {
+        const hp = projectDir(h.up);
+        if (hp.farSide) continue;
+        ctx.fillStyle = h.ready ? '#38f8ff' : 'rgba(56, 248, 255, 0.35)';
+        ctx.beginPath();
+        ctx.arc(hp.x, hp.y, 2.3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      for (const sh of wd.shrines) {
+        const sp = projectDir(sh.up);
+        if (sh.awakened) {
+          ctx.save();
+          ctx.globalAlpha = sp.farSide ? 0.5 : 1.0;
+          ctx.fillStyle = '#fde047';
+          ctx.beginPath();
+          ctx.arc(sp.x, sp.y, 3.0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        } else {
+          this._drawRadarMissionBeacon(ctx, sp.x, sp.y, sh.color, null, sp.farSide);
+        }
+      }
+      if (wd.boss) {
+        const bp = projectDir(wd.boss.up);
+        const pp = projectDir(player.up);
+        this._drawRadarTargetOverlay(ctx, pp.x, pp.y, bp.x, bp.y, '#fde047', bp.farSide);
+      }
+    }
   }
 
   _drawRadarMissionBeacon(ctx, tx, ty, color, priceLabel, farSide = false) {
@@ -1562,7 +2320,7 @@ export class HudController {
     ctx.restore();
   }
 
-  _updateEdgeIndicators(player, ships, delivery, camera, isUber, crazyDelivery = null, isCrazy = false) {
+  _updateEdgeIndicators(player, ships, delivery, camera, isUber, crazyDelivery = null, isCrazy = false, neonMode = null, isNeon = false, wakeWorld = null, isWake = false) {
     if (!this.edgeCanvas || !this.edgeCtx) return;
     const w = window.innerWidth;
     const h = window.innerHeight;
@@ -1580,9 +2338,11 @@ export class HudController {
 
     this._updateCrazyCountdown(player, crazyDelivery, camera, isCrazy);
 
-    if ((!isUber && !isCrazy) || !player?.alive || !camera) return;
+    if ((!isUber && !isCrazy && !isNeon && !isWake) || !player?.alive || !camera) return;
     if (isUber && !delivery?.active) return;
     if (isCrazy && !crazyDelivery?.active) return;
+    if (isNeon && !neonMode?.active) return;
+    if (isWake && !wakeWorld?.active) return;
 
     const board = isBoardMode();
     const R = getPlanetRadius();
@@ -1621,6 +2381,20 @@ export class HudController {
           dist: target.dist,
           isMissionChoice: target.kind === 'missionPickup',
         });
+      }
+    }
+
+    if (isNeon && neonMode?.active) {
+      const neonTargets = neonMode.getEdgeTargets(player.position);
+      for (const target of neonTargets) {
+        targets.push(target);
+      }
+    }
+
+    if (isWake && wakeWorld?.active) {
+      const wakeTargets = wakeWorld.getEdgeTargets(player.position);
+      for (const target of wakeTargets) {
+        targets.push(target);
       }
     }
 
@@ -1729,8 +2503,18 @@ export class HudController {
         arrowAlpha = 1.0 - over * 0.68; // 1.0 -> 0.32 semi-transparent
       }
 
-      const fill =
-        t.kind === 'crazyTarget'
+      const wrongWayCrazy =
+        isCrazy &&
+        t.kind === 'crazyTarget' &&
+        !t.isMissionChoice &&
+        crazyDelivery?.activeMission &&
+        crazyDelivery.phase !== 'pick_mission' &&
+        player.forward &&
+        player.forward.dot(tan) < -0.05;
+
+      const fill = wrongWayCrazy
+        ? '#ff3b30'
+        : t.kind === 'crazyTarget'
           ? t.color || '#facc15'
           : t.kind === 'harbor'
             ? t.ready
@@ -1739,6 +2523,11 @@ export class HudController {
             : t.isVip
               ? '#f43f5e'
               : '#facc15';
+
+      if (wrongWayCrazy) {
+        const blinkOn = Math.sin(performance.now() * 0.022) > 0;
+        arrowAlpha = blinkOn ? 1.0 : 0.2;
+      }
 
       ctx.save();
       ctx.globalAlpha = arrowAlpha;
@@ -1818,12 +2607,21 @@ export class HudController {
     const el = this.crazyCountdownHud;
     if (!el) return;
 
+    const isDeliveryLeg = crazyDelivery?.phase === 'to_deliver';
+    const rawRatio =
+      crazyDelivery && crazyDelivery.missionTimeLimit > 0
+        ? crazyDelivery.missionTimeLeft / crazyDelivery.missionTimeLimit
+        : 0;
+    const deliveryVisible =
+      !isDeliveryLeg || (crazyDelivery.missionTimeLeft > 0 && rawRatio < 0.2);
+
     const active =
       isCrazy &&
       crazyDelivery?.active &&
       crazyDelivery.activeMission &&
       crazyDelivery.phase !== 'pick_mission' &&
       crazyDelivery.missionTimeLimit > 0 &&
+      deliveryVisible &&
       player?.alive &&
       camera;
 
@@ -1900,10 +2698,16 @@ export class HudController {
       }
     }
     if (this.crazyCdReward) {
-      const mult = crazyDelivery.huntMult || 1;
-      const base = Math.round(m.baseCash || 0);
-      this.crazyCdReward.textContent =
-        mult > 1.01 ? `$${Math.round(base * mult)} (${mult.toFixed(1)}×)` : `$${base}`;
+      if (m.isUrgent && !crazyDelivery.missionDamaged) {
+        this.crazyCdReward.textContent = `⚡ +$${Math.round(m.urgentBonus || 650)} NO-DMG`;
+      } else if (!m.isUrgent && m.onTimeBonus > 0) {
+        this.crazyCdReward.textContent = `+$${Math.round(m.onTimeBonus)} BONUS`;
+      } else {
+        const mult = crazyDelivery.huntMult || 1;
+        const base = Math.round(m.baseCash || 0);
+        this.crazyCdReward.textContent =
+          mult > 1.01 ? `$${Math.round(base * mult)} (${mult.toFixed(1)}×)` : `$${base}`;
+      }
     }
     if (this.crazyCdDev) {
       this.crazyCdDev.classList.toggle('hidden', !BASE_SHIP_STATS.godMode);
@@ -2653,6 +3457,197 @@ export class HudController {
       ctx.arc(0, 6, 6.5, 0, Math.PI * 2);
       ctx.fill();
       ctx.lineWidth = 2.4;
+      ctx.stroke();
+      return;
+    }
+
+    if (id === 'godMode' || s?.godMode) {
+      // Gleaming Golden Invincibility Shield + 5-Point Star
+      ctx.beginPath();
+      ctx.moveTo(0, -30);
+      ctx.lineTo(24, -18);
+      ctx.quadraticCurveTo(25, 10, 0, 28);
+      ctx.quadraticCurveTo(-25, 10, -24, -18);
+      ctx.closePath();
+      const sg = ctx.createLinearGradient(0, -30, 0, 28);
+      sg.addColorStop(0, '#fffbeb');
+      sg.addColorStop(0.45, '#facc15');
+      sg.addColorStop(1, '#d97706');
+      ctx.fillStyle = sg;
+      ctx.fill();
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = ink;
+      ctx.stroke();
+
+      // Inner 5-point star
+      ctx.beginPath();
+      for (let i = 0; i < 10; i++) {
+        const rad = i % 2 === 0 ? 13 : 5.5;
+        const a = -Math.PI / 2 + (i * Math.PI) / 5;
+        const px = Math.cos(a) * rad;
+        const py = Math.sin(a) * rad + 1;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+      ctx.lineWidth = 2.6;
+      ctx.strokeStyle = '#92400e';
+      ctx.stroke();
+      return;
+    }
+
+    if (id === 'fixCargo' || s?.fixCargo) {
+      // Golden Wooden Crate + Glowing Green Repair Plus Badge
+      const bg = ctx.createLinearGradient(-22, -20, 22, 22);
+      bg.addColorStop(0, '#fde68a');
+      bg.addColorStop(0.55, '#d99b43');
+      bg.addColorStop(1, '#92400e');
+      ctx.beginPath();
+      ctx.roundRect(-22, -18, 44, 38, 6);
+      ctx.fillStyle = bg;
+      ctx.fill();
+      ctx.lineWidth = 3.8;
+      ctx.strokeStyle = ink;
+      ctx.stroke();
+      // Gold horizontal strap
+      ctx.fillStyle = '#facc15';
+      ctx.fillRect(-20, -4, 40, 8);
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = 2.4;
+      ctx.strokeRect(-20, -4, 40, 8);
+      // Bright emerald repair badge in corner
+      ctx.beginPath();
+      ctx.arc(16, -14, 13, 0, Math.PI * 2);
+      ctx.fillStyle = '#22c55e';
+      ctx.fill();
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = ink;
+      ctx.stroke();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(16, -21);
+      ctx.lineTo(16, -7);
+      ctx.moveTo(9, -14);
+      ctx.lineTo(23, -14);
+      ctx.stroke();
+      return;
+    }
+
+    if (id === 'magnet' || s?.magnet) {
+      // Classic Red/Silver Horseshoe U-Magnet + Electric Cyan Arcs
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(0, 4, 21, 0, Math.PI, false);
+      ctx.lineTo(-21, -20);
+      ctx.lineTo(-9, -20);
+      ctx.lineTo(-9, 4);
+      ctx.arc(0, 4, 9, Math.PI, 0, true);
+      ctx.lineTo(9, -20);
+      ctx.lineTo(21, -20);
+      ctx.closePath();
+      ctx.fillStyle = '#ef4444';
+      ctx.fill();
+      ctx.lineWidth = 3.8;
+      ctx.strokeStyle = ink;
+      ctx.stroke();
+      // Silver pole tips
+      ctx.fillStyle = '#e2e8f0';
+      ctx.fillRect(-21, -20, 12, 10);
+      ctx.fillRect(9, -20, 12, 10);
+      ctx.strokeRect(-21, -20, 12, 10);
+      ctx.strokeRect(9, -20, 12, 10);
+      // Cyan magnetic field sparks
+      ctx.strokeStyle = '#67e8f9';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(0, -24, 11, Math.PI * 1.15, Math.PI * 1.85);
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
+    if (id === 'perfectUp' || s?.perfectUp) {
+      // Radiant Sparkling Star + "+1" Badge
+      ctx.beginPath();
+      for (let i = 0; i < 10; i++) {
+        const rad = i % 2 === 0 ? 27 : 12;
+        const a = -Math.PI / 2 + (i * Math.PI) / 5;
+        const px = Math.cos(a) * rad;
+        const py = Math.sin(a) * rad;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      const pg = ctx.createRadialGradient(0, -4, 2, 0, 0, 28);
+      pg.addColorStop(0, '#ffffff');
+      pg.addColorStop(0.5, '#38bdf8');
+      pg.addColorStop(1, '#2563eb');
+      ctx.fillStyle = pg;
+      ctx.fill();
+      ctx.lineWidth = 3.8;
+      ctx.strokeStyle = ink;
+      ctx.stroke();
+      ctx.font = '700 20px "Fredoka", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineWidth = 4.5;
+      ctx.strokeStyle = ink;
+      ctx.strokeText('+1', 0, 2);
+      ctx.fillStyle = '#fef08a';
+      ctx.fillText('+1', 0, 2);
+      return;
+    }
+
+    if (id === 'tailwind' || s?.tailwind) {
+      // Sweeping Cyan/White Gale Gust Ribbons
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = 9;
+      ctx.beginPath();
+      ctx.moveTo(-26, -12);
+      ctx.quadraticCurveTo(6, -18, 18, -10);
+      ctx.arc(18, -17, 7, Math.PI * 0.5, -Math.PI * 0.65, true);
+      ctx.moveTo(-30, 2);
+      ctx.quadraticCurveTo(2, -2, 24, 2);
+      ctx.moveTo(-22, 16);
+      ctx.quadraticCurveTo(4, 18, 14, 12);
+      ctx.arc(14, 18, 6, -Math.PI * 0.5, Math.PI * 0.65, false);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#a5f3fc';
+      ctx.lineWidth = 4.5;
+      ctx.stroke();
+      return;
+    }
+
+    if (id === 'freezeClock' || s?.freezeClock) {
+      // Icy Crystal Snowflake
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = 8.5;
+      for (let i = 0; i < 3; i++) {
+        const a = (i * Math.PI) / 3;
+        ctx.beginPath();
+        ctx.moveTo(-Math.cos(a) * 24, -Math.sin(a) * 24);
+        ctx.lineTo(Math.cos(a) * 24, Math.sin(a) * 24);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = '#bae6fd';
+      ctx.lineWidth = 4.2;
+      for (let i = 0; i < 3; i++) {
+        const a = (i * Math.PI) / 3;
+        ctx.beginPath();
+        ctx.moveTo(-Math.cos(a) * 24, -Math.sin(a) * 24);
+        ctx.lineTo(Math.cos(a) * 24, Math.sin(a) * 24);
+        ctx.stroke();
+      }
+      ctx.beginPath();
+      ctx.arc(0, 0, 7, 0, Math.PI * 2);
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+      ctx.lineWidth = 2.8;
+      ctx.strokeStyle = '#0284c7';
       ctx.stroke();
       return;
     }

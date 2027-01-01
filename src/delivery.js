@@ -562,31 +562,48 @@ export class DeliveryManager {
   _updateTrailerFollow(c, leaderPos, leaderUp, targetDist, dt) {
     const board = isBoardMode();
     const R = getPlanetRadius();
+    const stepDt = Math.min(0.05, Math.max(0.0001, dt));
+    const elasticity = Math.max(0, Math.min(1, BASE_SHIP_STATS.uberCargoElasticity ?? 0.35));
+    const swing = Math.max(0, Math.min(1, BASE_SHIP_STATS.uberCargoSwing ?? 0.55));
+    if (!c.vel) c.vel = new THREE.Vector3();
+    const prevX = c.position.x;
+    const prevY = c.position.y;
+    const prevZ = c.position.z;
+
+    if (swing > 0.001) {
+      const waterDrag = 4.6 - swing * 3.1;
+      c.vel.multiplyScalar(Math.exp(-waterDrag * stepDt));
+      if (board) c.vel.y = 0;
+      else c.vel.addScaledVector(c.up, -c.vel.dot(c.up));
+      if (c.vel.lengthSq() > 58 * 58) c.vel.setLength(58);
+      c.position.addScaledVector(c.vel, stepDt);
+    }
+
     const d = worldSurfaceDistance(leaderPos, c.position);
     const away = worldTangentDirection(leaderPos, leaderUp, c.position, _awayVec);
 
-    const elasticity = Math.max(0, Math.min(1, BASE_SHIP_STATS.uberCargoElasticity ?? 0.35));
     if (away && d > 0.01) {
       if (elasticity <= 0.001) {
-        if (c.vel) c.vel.set(0, 0, 0);
         if (d > targetDist) {
-          const desiredX = leaderPos.x + away.x * targetDist;
-          const desiredY = leaderPos.y + away.y * targetDist;
-          const desiredZ = leaderPos.z + away.z * targetDist;
-          const pull = Math.min(1, dt * 15);
-          c.position.x += (desiredX - c.position.x) * pull;
-          c.position.y += (desiredY - c.position.y) * pull;
-          c.position.z += (desiredZ - c.position.z) * pull;
+          c.position.set(
+            leaderPos.x + away.x * targetDist,
+            leaderPos.y + away.y * targetDist,
+            leaderPos.z + away.z * targetDist
+          );
+          if (swing > 0.001) {
+            const vRad = c.vel.dot(away);
+            if (vRad > 0) c.vel.addScaledVector(away, -vRad);
+          } else {
+            c.vel.set(0, 0, 0);
+          }
         } else if (d < targetDist * 0.72) {
-          const push = (targetDist * 0.72 - d) * Math.min(1, dt * 6);
+          const push = (targetDist * 0.72 - d) * Math.min(1, stepDt * 6);
           c.position.addScaledVector(away, push);
         }
       } else {
-        if (!c.vel) c.vel = new THREE.Vector3();
         // Damped spring toward targetDist behind leader (higher elasticity = softer spring + lower damping)
         const stiffness = 85 - elasticity * 69;
         const damping = 14 - elasticity * 10.2;
-        const stepDt = Math.min(0.05, dt);
 
         if (d > targetDist) {
           const desiredX = leaderPos.x + away.x * targetDist;
@@ -616,6 +633,18 @@ export class DeliveryManager {
         }
         c.position.addScaledVector(c.vel, stepDt);
       }
+    }
+
+    if (swing > 0.001 && elasticity <= 0.001) {
+      const vx = (c.position.x - prevX) / stepDt;
+      const vy = (c.position.y - prevY) / stepDt;
+      const vz = (c.position.z - prevZ) / stepDt;
+      const blend = Math.min(1, stepDt * (8.5 - swing * 4.5));
+      c.vel.x += (vx - c.vel.x) * blend;
+      c.vel.y += (vy - c.vel.y) * blend;
+      c.vel.z += (vz - c.vel.z) * blend;
+      if (board) c.vel.y = 0;
+      else c.vel.addScaledVector(c.up, -c.vel.dot(c.up));
     }
 
     if (board) {

@@ -186,18 +186,18 @@ const COMPOSITE_FRAG = /* glsl */ `
 
     col = acesFilm(col * uExposure);
 
-    // Filmic maritime grade: luminous deep-teal shadows, sun-kissed golden highlights, crisp chroma
+    // Filmic storybook Nintendo grade: clean saturated colors, azure-teal shadows, sun-kissed highlights
     float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-    col = mix(vec3(luma), col, 1.17);
-    col += vec3(-0.010, 0.006, 0.018) * (1.0 - smoothstep(0.0, 0.42, luma));
+    col = mix(vec3(luma), col, 1.22);
+    col += vec3(-0.008, 0.008, 0.024) * (1.0 - smoothstep(0.0, 0.42, luma));
     col *= mix(vec3(1.0), uWarmTint, smoothstep(0.45, 1.0, luma));
     col = clamp(col, 0.0, 1.0);
 
     // Linear -> sRGB
     col = mix(col * 12.92, 1.055 * pow(col, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, col));
 
-    // Fine film dither to prevent gradient banding without muddying smooth water
-    col += (hash12(gl_FragCoord.xy + fract(uTime) * 91.7) - 0.5) * 0.011;
+    // Subtle dither to prevent gradient banding with zero gritty grain
+    col += (hash12(gl_FragCoord.xy + fract(uTime) * 91.7) - 0.5) * 0.0032;
 
     gl_FragColor = vec4(col, 1.0);
   }
@@ -293,23 +293,28 @@ export function createPostPipeline(renderer) {
   }
 
   const settings = {
-    bloomStrength: 0.58,
-    exposure: 0.86,
-    vignette: 0.28,
-    hazeStrength: 0.34,
+    bloomStrength: 0.56,
+    exposure: 0.94,
+    vignette: 0.14,
+    hazeStrength: 0.24,
     // Depth of field, expressed relative to the focus distance so it tracks camera zoom
-    focusRange: 0.22,
-    focusFalloff: 0.4,
-    maxBlur: 0.0038, // fraction of screen height
+    focusRange: 0.25,
+    focusFalloff: 0.42,
+    maxBlur: 0.0044, // fraction of screen height
   };
 
   const POST_MOODS = {
-    skirmish: { haze: 0x205d7a, hazeStrength: 0.32, exposure: 0.85, warm: [1.035, 1.0, 0.955] },
-    solo: { haze: 0x1d5672, hazeStrength: 0.34, exposure: 0.85, warm: [1.04, 1.0, 0.95] },
-    bomber: { haze: 0x2a6173, hazeStrength: 0.26, exposure: 0.86, warm: [1.06, 1.005, 0.93] },
-    uber: { haze: 0x256a7e, hazeStrength: 0.32, exposure: 0.87, warm: [1.055, 1.008, 0.935] },
-    crazy: { haze: 0x2a7d96, hazeStrength: 0.34, exposure: 0.88, warm: [1.045, 1.01, 0.945] },
+    skirmish: { haze: 0x5cc4e6, hazeStrength: 0.24, exposure: 0.89, warm: [1.04, 1.01, 0.955], bloomStrength: 0.5, vignette: 0.14 },
+    solo: { haze: 0x54bce0, hazeStrength: 0.25, exposure: 0.88, warm: [1.04, 1.01, 0.955], bloomStrength: 0.5, vignette: 0.14 },
+    bomber: { haze: 0x66cde4, hazeStrength: 0.2, exposure: 0.9, warm: [1.055, 1.015, 0.94], bloomStrength: 0.54, vignette: 0.13 },
+    uber: { haze: 0x60cae4, hazeStrength: 0.24, exposure: 0.9, warm: [1.05, 1.015, 0.945], bloomStrength: 0.52, vignette: 0.14 },
+    crazy: { haze: 0x68d4ee, hazeStrength: 0.24, exposure: 0.91, warm: [1.045, 1.018, 0.95], bloomStrength: 0.52, vignette: 0.13 },
+    neon: { haze: 0x0d1338, hazeStrength: 0.28, exposure: 0.94, warm: [0.98, 0.97, 1.08], bloomStrength: 0.82, vignette: 0.24 },
+    wake: { haze: 0x1d3850, hazeStrength: 0.34, exposure: 0.8, warm: [0.96, 0.99, 1.04], bloomStrength: 0.56, vignette: 0.22 },
   };
+
+  const _wakeHazeA = new THREE.Color(0x1d3850);
+  const _wakeHazeB = new THREE.Color(0x6cd6f0);
 
   return {
     settings,
@@ -320,6 +325,20 @@ export function createPostPipeline(renderer) {
       compositeMat.uniforms.uWarmTint.value.setRGB(m.warm[0], m.warm[1], m.warm[2]);
       settings.hazeStrength = m.hazeStrength;
       settings.exposure = m.exposure;
+      settings.bloomStrength = m.bloomStrength ?? 0.54;
+      settings.vignette = m.vignette ?? 0.14;
+    },
+    setWakeSunlight(progress01 = 0) {
+      const t = Math.max(0, Math.min(1, Number(progress01) || 0));
+      settings.exposure = 0.8 + (0.96 - 0.8) * t;
+      settings.hazeStrength = 0.34 + (0.2 - 0.34) * t;
+      settings.vignette = 0.22 + (0.12 - 0.22) * t;
+      compositeMat.uniforms.uHazeColor.value.copy(_wakeHazeA).lerp(_wakeHazeB, t);
+      compositeMat.uniforms.uWarmTint.value.setRGB(
+        0.96 + (1.06 - 0.96) * t,
+        0.99 + (1.025 - 0.99) * t,
+        1.04 + (0.945 - 1.04) * t
+      );
     },
     render(scene, camera, focusDistance, time) {
       const prevAutoClear = renderer.autoClear;

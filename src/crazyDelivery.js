@@ -24,12 +24,120 @@ const _arrowMat = new THREE.Matrix4();
 const RING_GEO = new THREE.RingGeometry(0.84, 1.0, 32);
 RING_GEO.rotateX(-Math.PI / 2);
 
+const FW_SPARK_GEO = new THREE.OctahedronGeometry(0.62, 0);
+const FW_STREAK_GEO = new THREE.CylinderGeometry(0.15, 0.03, 2.4, 6);
+const FW_FLASH_GEO = new THREE.SphereGeometry(1.0, 10, 10);
+const FW_RING_GEO = new THREE.RingGeometry(0.76, 1.0, 28);
+const WHIP_BRUSH_GEO = new THREE.PlaneGeometry(9.2, 5.2);
+WHIP_BRUSH_GEO.rotateX(-Math.PI / 2);
+WHIP_BRUSH_GEO.rotateY(Math.PI); // Top of canvas (y=0) maps cleanly to +Z (forward travel direction)
+const WHIP_AURA_GEO = new THREE.BoxGeometry(2.35, 1.95, 2.35);
+let _whipBrushTex = null;
+
+function getWhipBrushTexture() {
+  if (_whipBrushTex) return _whipBrushTex;
+  const w = 512;
+  const h = 256;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, w, h);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  // Helper to paint a tapered multi-bristle crescent arc (convex toward y=0 / +Z forward!)
+  const drawBrushArc = (yCenter, rx, ry, baseWidth, color, alpha, bristleCount = 9, jitter = 1.0) => {
+    for (let b = 0; b < bristleCount; b++) {
+      const bf = bristleCount > 1 ? (b / (bristleCount - 1)) * 2 - 1 : 0; // -1..+1 across brush thickness
+      const segs = 34;
+      const startAng = Math.PI * (0.06 + Math.abs(bf) * 0.05);
+      const endAng = Math.PI * (0.94 - Math.abs(bf) * 0.05);
+      ctx.strokeStyle = color;
+      for (let s = 0; s < segs; s++) {
+        const t0 = s / segs;
+        const t1 = (s + 1) / segs;
+        const a0 = startAng + (endAng - startAng) * t0;
+        const a1 = startAng + (endAng - startAng) * t1;
+        const midT = (t0 + t1) * 0.5;
+        // Taper sharply at both tips, thick bold belly in the middle
+        const taper = Math.pow(Math.sin(midT * Math.PI), 0.72);
+        // Dry-brush break near tips on outer bristles
+        const dryBreak =
+          Math.abs(bf) > 0.65 && (midT < 0.22 || midT > 0.78) && (s + b) % 3 === 0 ? 0.18 : 1.0;
+
+        const rOff = bf * baseWidth * 0.42 * taper;
+        const wob0 = Math.sin(t0 * 19 + b * 2.3) * 2.4 * jitter;
+        const wob1 = Math.sin(t1 * 19 + b * 2.3) * 2.4 * jitter;
+
+        const x0 = w * 0.5 - Math.cos(a0) * (rx + rOff);
+        const y0 = yCenter - Math.sin(a0) * (ry + rOff) + wob0;
+        const x1 = w * 0.5 - Math.cos(a1) * (rx + rOff);
+        const y1 = yCenter - Math.sin(a1) * (ry + rOff) + wob1;
+
+        ctx.globalAlpha = Math.max(0.02, alpha * taper * dryBreak * (1 - Math.abs(bf) * 0.22));
+        ctx.lineWidth = Math.max(1.4, (baseWidth / bristleCount) * 1.95 * taper);
+        ctx.beginPath();
+        ctx.moveTo(x0, y0);
+        ctx.lineTo(x1, y1);
+        ctx.stroke();
+      }
+    }
+  };
+
+  // 1. Deep ocean-ink shadow under-stroke for crisp stylized contrast on bright cyan water
+  drawBrushArc(236, 224, 174, 46, '#034e7b', 0.85, 11, 1.3);
+
+  // 2. Vibrant painterly cyan-turquoise main brush sweep
+  drawBrushArc(226, 220, 176, 40, '#0ea5e9', 0.92, 12, 1.1);
+  drawBrushArc(220, 214, 176, 30, '#38f8ff', 0.95, 10, 0.9);
+
+  // 3. Thick creamy white-gold impasto highlight ridge along the leading front edge
+  drawBrushArc(212, 208, 176, 17, '#ffffff', 0.98, 8, 0.7);
+  drawBrushArc(207, 200, 174, 8, '#fef08a', 0.82, 5, 0.5);
+
+  // 4. Stylized paint-splatter droplets flicking off the leading edge & trailing tips
+  const splatters = [
+    [68, 146, 7.5, '#ffffff'],
+    [44, 178, 5.0, '#38f8ff'],
+    [444, 146, 7.0, '#ffffff'],
+    [468, 176, 5.2, '#38f8ff'],
+    [138, 66, 6.2, '#ffffff'],
+    [175, 42, 4.5, '#fef08a'],
+    [256, 22, 6.8, '#ffffff'],
+    [332, 44, 5.0, '#fef08a'],
+    [376, 68, 6.0, '#ffffff'],
+    [98, 112, 4.2, '#034e7b'],
+    [414, 110, 4.4, '#034e7b'],
+    [206, 86, 4.0, '#ffffff'],
+    [308, 84, 4.2, '#ffffff'],
+    [28, 204, 3.8, '#0ea5e9'],
+    [484, 202, 3.8, '#0ea5e9'],
+  ];
+  for (const [sx, sy, sr, col] of splatters) {
+    ctx.globalAlpha = 0.92;
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.ellipse(sx, sy, sr * 1.35, sr * 0.78, (sx - 256) * 0.003, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1.0;
+
+  _whipBrushTex = new THREE.CanvasTexture(c);
+  _whipBrushTex.needsUpdate = true;
+  return _whipBrushTex;
+}
+const _fwTanA = new THREE.Vector3();
+const _fwTanB = new THREE.Vector3();
+const _fwVelDir = new THREE.Vector3();
+
 const HARBOR_RADIUS = 7.5;
 
 const MISSION_TIER_VISUALS = {
   red: { hex: 0xf87171, css: '#f87171', signCss: '#fca5a5' },
   yellow: { hex: 0xfacc15, css: '#facc15', signCss: '#fde047' },
   green: { hex: 0x4ade80, css: '#4ade80', signCss: '#86efac' },
+  urgent: { hex: 0xff3b9a, css: '#ff3b9a', signCss: '#ff85c0' },
   special: { hex: 0xc084fc, css: '#c084fc', signCss: '#f5d0fe' },
 };
 
@@ -39,6 +147,7 @@ function getMissionTierVisual(colorTier) {
 
 function formatMissionPriceLabel(mission) {
   const cash = Math.max(0, Math.round(mission?.baseCash || 0));
+  if (mission?.isUrgent) return `⚡ $${cash}`;
   return mission?.isSpecial ? `👑 $${cash}` : `$${cash}`;
 }
 
@@ -139,60 +248,237 @@ function buildCrateVisual() {
   addInkEdges(raft, 30);
   g.add(raft);
 
-  const box = new THREE.Mesh(
-    new THREE.BoxGeometry(1.75, 1.45, 1.75),
-    toonMat(0xd99b43, { surface: 'wood' })
-  );
+  const boxMat = toonMat(0xd99b43, { surface: 'wood' });
+  const box = new THREE.Mesh(new THREE.BoxGeometry(1.75, 1.45, 1.75), boxMat);
   box.position.y = 1.08;
   box.castShadow = true;
   addInkEdges(box, 30);
   g.add(box);
 
-  const strap = new THREE.Mesh(
-    new THREE.BoxGeometry(1.82, 0.2, 1.82),
-    toonMat(0xf5c542, { surface: 'metal' })
-  );
+  const strapMat = toonMat(0xf5c542, { surface: 'metal' });
+  const strap = new THREE.Mesh(new THREE.BoxGeometry(1.82, 0.2, 1.82), strapMat);
   strap.position.y = 1.45;
   g.add(strap);
 
-  const flag = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.95, 0.5),
-    new THREE.MeshBasicMaterial({ color: 0xfacc15, side: DoubleSideFallback() })
-  );
+  const flagMat = new THREE.MeshBasicMaterial({ color: 0xfacc15, side: DoubleSideFallback() });
+  const flag = new THREE.Mesh(new THREE.PlaneGeometry(0.95, 0.5), flagMat);
   flag.position.set(0.9, 2.5, 0.45);
   g.add(flag);
 
-  return { group: g };
+  // Translucent hydro-shield aura that lights up when crate enters Boosted Whip Mode
+  const auraMat = new THREE.MeshBasicMaterial({
+    color: 0x38f8ff,
+    transparent: true,
+    opacity: 0.0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const aura = new THREE.Mesh(WHIP_AURA_GEO, auraMat);
+  aura.position.y = 1.08;
+  aura.visible = false;
+  g.add(aura);
+
+  return { group: g, box, boxMat, strapMat, flagMat, aura, auraMat };
 }
 
 function DoubleSideFallback() {
   return THREE.DoubleSide;
 }
 
-function buildBowArrowMesh() {
-  const g = new THREE.Group();
-  const mat = new THREE.MeshStandardMaterial({
-    color: 0x4ade80,
-    emissive: 0x22c55e,
-    emissiveIntensity: 1.05,
-    roughness: 0.25,
-    metalness: 0.1,
+const _arrowColorTmp = new THREE.Color();
+const _arrowPastelTmp = new THREE.Color();
+const _arrowWhite = new THREE.Color(0xffffff);
+let _sharedBowArrowGeos = null;
+
+function buildRoundedArrowContour2D(pts, cornerRadii) {
+  const shape = new THREE.Shape();
+  const curvePts = [];
+  const n = pts.length;
+  for (let i = 0; i < n; i++) {
+    const prev = pts[(i - 1 + n) % n];
+    const curr = pts[i];
+    const next = pts[(i + 1) % n];
+    const v1x = prev[0] - curr[0];
+    const v1y = prev[1] - curr[1];
+    const v2x = next[0] - curr[0];
+    const v2y = next[1] - curr[1];
+    const l1 = Math.hypot(v1x, v1y) || 1;
+    const l2 = Math.hypot(v2x, v2y) || 1;
+    const r = Math.min(cornerRadii[i] ?? 0.14, l1 * 0.35, l2 * 0.35);
+    const pAx = curr[0] + (v1x / l1) * r;
+    const pAy = curr[1] + (v1y / l1) * r;
+    const pBx = curr[0] + (v2x / l2) * r;
+    const pBy = curr[1] + (v2y / l2) * r;
+
+    if (i === 0) shape.moveTo(pAx, pAy);
+    else shape.lineTo(pAx, pAy);
+    shape.quadraticCurveTo(curr[0], curr[1], pBx, pBy);
+
+    // Sample the rounded corner cleanly for the 3D neon outline tube
+    const segs = 4;
+    for (let s = 0; s <= segs; s++) {
+      const t = s / segs;
+      const omt = 1 - t;
+      const qx = omt * omt * pAx + 2 * omt * t * curr[0] + t * t * pBx;
+      const qy = omt * omt * pAy + 2 * omt * t * curr[1] + t * t * pBy;
+      curvePts.push(new THREE.Vector3(qx, 0, qy));
+    }
+  }
+  shape.closePath();
+  return { shape, curvePts };
+}
+
+function getSharedBowArrowGeos() {
+  if (_sharedBowArrowGeos) return _sharedBowArrowGeos;
+
+  // Plump rounded arcade arrow silhouette (2D +Y maps to 3D +Z forward)
+  const outerPts = [
+    [0.0, 1.88],    // 0: rounded tip
+    [-1.54, 0.14],  // 1: left wing
+    [-0.68, 0.14],  // 2: left notch
+    [-0.68, -1.66], // 3: bottom-left
+    [0.68, -1.66],  // 4: bottom-right
+    [0.68, 0.14],   // 5: right notch
+    [1.54, 0.14],   // 6: right wing
+  ];
+  const radii = [0.22, 0.18, 0.08, 0.16, 0.16, 0.08, 0.18];
+  const { shape: arrowShape, curvePts } = buildRoundedArrowContour2D(outerPts, radii);
+
+  // 1. Sleek beveled 3D translucent core
+  const depth = 0.22;
+  const coreGeo = new THREE.ExtrudeGeometry(arrowShape, {
+    depth,
+    bevelEnabled: true,
+    bevelThickness: 0.07,
+    bevelSize: 0.05,
+    bevelSegments: 3,
+    curveSegments: 10,
   });
+  coreGeo.rotateX(Math.PI / 2);
+  coreGeo.translate(0, depth * 0.5, 0);
 
-  const shaft = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.42, 2.2), mat);
-  shaft.position.z = -0.45;
-  addInkEdges(shaft, 30);
-  g.add(shaft);
+  // 2. Closed 3D CurvePath for crisp neon rim + soft outer glow halo
+  const outlinePath = new THREE.CurvePath();
+  for (let i = 0; i < curvePts.length; i++) {
+    const a = curvePts[i];
+    const b = curvePts[(i + 1) % curvePts.length];
+    if (a.distanceToSquared(b) > 1e-6) {
+      outlinePath.add(new THREE.LineCurve3(a, b));
+    }
+  }
+  const rimGeo = new THREE.TubeGeometry(outlinePath, 96, 0.062, 8, true);
+  const haloGeo = new THREE.TubeGeometry(outlinePath, 72, 0.14, 8, true);
 
-  const head = new THREE.Mesh(new THREE.ConeGeometry(1.45, 2.15, 4), mat);
-  head.rotation.x = Math.PI / 2;
-  head.rotation.y = Math.PI / 4;
-  head.position.z = 1.45;
-  addInkEdges(head, 30);
-  g.add(head);
+  // 3. Bold crisp forward-pointing chevron (3 stacked inside the shaft, high-readability at gameplay distance)
+  const chevShape = new THREE.Shape();
+  const cw = 0.50;
+  const ch = 0.30;
+  const ct = 0.17;
+  chevShape.moveTo(0, ch);
+  chevShape.lineTo(-cw, -0.10);
+  chevShape.lineTo(-cw, -0.10 - ct);
+  chevShape.lineTo(0, ch - ct);
+  chevShape.lineTo(cw, -0.10 - ct);
+  chevShape.lineTo(cw, -0.10);
+  chevShape.closePath();
+  const chevGeo = new THREE.ShapeGeometry(chevShape);
+  chevGeo.rotateX(Math.PI / 2);
 
-  g.scale.setScalar(1.35);
-  return { group: g, mat };
+  // 4. Tiny sparkle diamond for rim shimmer specks
+  const sparkGeo = new THREE.OctahedronGeometry(0.085, 0);
+
+  _sharedBowArrowGeos = { coreGeo, rimGeo, haloGeo, chevGeo, sparkGeo };
+  return _sharedBowArrowGeos;
+}
+
+function buildBowArrowMesh() {
+  const geos = getSharedBowArrowGeos();
+  const g = new THREE.Group();
+
+  // Rich saturated translucent body (MeshBasicMaterial avoids sun/bloom blowout so rim & chevrons pop!)
+  const mat = new THREE.MeshBasicMaterial({
+    color: 0xf46b6b,
+    transparent: true,
+    opacity: 0.78,
+    depthWrite: false,
+  });
+  const core = new THREE.Mesh(geos.coreGeo, mat);
+  core.renderOrder = 2;
+  g.add(core);
+
+  // Crisp glowing bright white-tinted neon contour rim (sits cleanly inside/on outer lip)
+  const rimMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0.95,
+    depthWrite: false,
+  });
+  const rim = new THREE.Mesh(geos.rimGeo, rimMat);
+  rim.position.y = 0.15;
+  rim.scale.set(0.95, 1.0, 0.95);
+  rim.renderOrder = 3;
+  g.add(rim);
+
+  // Soft colored outer neon glow hugging the outer perimeter (subtle, never washes out the body)
+  const haloMat = new THREE.MeshBasicMaterial({
+    color: 0xf46b6b,
+    transparent: true,
+    opacity: 0.24,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const halo = new THREE.Mesh(geos.haloGeo, haloMat);
+  halo.position.y = 0.04;
+  halo.scale.set(1.06, 1.0, 1.06);
+  halo.renderOrder = 1;
+  g.add(halo);
+
+  // 3 stacked animated forward-scrolling white chevrons inside the shaft
+  const chevrons = [];
+  const chevZ = [-1.26, -0.72, -0.18];
+  for (let i = 0; i < chevZ.length; i++) {
+    const cMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.92,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const cMesh = new THREE.Mesh(geos.chevGeo, cMat);
+    cMesh.position.set(0, 0.23, chevZ[i]);
+    cMesh.renderOrder = 4;
+    g.add(cMesh);
+    chevrons.push({ mesh: cMesh, mat: cMat, baseZ: chevZ[i], idx: i });
+  }
+
+  // 6 tiny twinkling ambient rim sparkles
+  const sparkAnchors = [
+    [-1.48, 0.18, 0.55],
+    [1.46, 0.22, 0.72],
+    [0.54, 0.24, 1.76],
+    [-1.0, 0.16, -0.95],
+    [1.02, 0.18, -1.25],
+    [-0.48, 0.22, 1.68],
+  ];
+  const sparkles = [];
+  for (let i = 0; i < sparkAnchors.length; i++) {
+    const [sx, sy, sz] = sparkAnchors[i];
+    const sMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.85,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const sMesh = new THREE.Mesh(geos.sparkGeo, sMat);
+    sMesh.position.set(sx, sy, sz);
+    sMesh.renderOrder = 5;
+    g.add(sMesh);
+    sparkles.push({ mesh: sMesh, mat: sMat, bx: sx, by: sy, bz: sz, phase: i * 1.15 });
+  }
+
+  g.scale.setScalar(1.56);
+  return { group: g, mat, rimMat, haloMat, chevrons, sparkles };
 }
 
 function createHarborBeaconTexture() {
@@ -336,6 +622,14 @@ export class CrazyDeliveryManager {
     this.masterTimeLeft = 90;
     this.missionTimeLimit = 0;
     this.missionTimeLeft = 0;
+    this.clockFreezeTimer = 0;
+    this.missionDamaged = false;
+    this.cargoDamaged = false;
+    this.perfectStreak = 0;
+    this.tallyActive = false;
+    this._cargoToastCooldown = 0;
+    this._missionLastHp = 0;
+    this._onTimeExpiredNotified = false;
     this.timeUpTriggered = false;
 
     this.activeMission = null;
@@ -353,6 +647,12 @@ export class CrazyDeliveryManager {
     });
     this.dockBeacons = [];
     this.train = [];
+    this.fireworks = [];
+    this.whipWaves = [];
+    this._tailPeakSwing = 0;
+    this._tailWhipCooldown = 0;
+    this._wasBoostingWhip = false;
+    this._whipToastCd = 0;
     this.bowArrow = null;
     this.combatSystem = null;
     this.spawnField = null;
@@ -616,9 +916,17 @@ export class CrazyDeliveryManager {
     this.huntMult = 1.0;
     this.specialCounter = 0;
 
-    this.masterTimeLeft = Math.max(20, BASE_SHIP_STATS.crazyMasterTime ?? 60);
+    this.masterTimeLeft = Math.max(15, BASE_SHIP_STATS.crazyMasterTime ?? 60);
     this.missionTimeLimit = 0;
     this.missionTimeLeft = 0;
+    this.clockFreezeTimer = 0;
+    this.missionDamaged = false;
+    this.cargoDamaged = false;
+    this.perfectStreak = 0;
+    this.tallyActive = false;
+    this._cargoToastCooldown = 0;
+    this._missionLastHp = 0;
+    this._onTimeExpiredNotified = false;
     this.timeUpTriggered = false;
     this.activeMission = null;
     this.lastOriginIdx = 0;
@@ -646,7 +954,10 @@ export class CrazyDeliveryManager {
 
   clear() {
     this.active = false;
+    this.tallyActive = false;
     this._clearSpecialState();
+    this._clearFireworks();
+    this._clearWhipWaves();
     if (this.bowArrow) {
       this.scene.remove(this.bowArrow.group);
       this.bowArrow = null;
@@ -886,7 +1197,12 @@ export class CrazyDeliveryManager {
     const loadedMult = Math.max(0.55, 1 - crateCount * drag);
 
     const tMin = (d2Raw + obs2) / (shipSpeed * loadedMult) + 2.5;
-    const tierMult = colorTier === 'red' ? 1.18 : colorTier === 'green' ? 1.38 : 1.28;
+    const tierMult =
+      colorTier === 'red' || colorTier === 'urgent'
+        ? 1.18
+        : colorTier === 'green'
+          ? 1.38
+          : 1.28;
     const userMult = (BASE_SHIP_STATS.crazyTimeMult ?? 1.28) / 1.28;
     const flat = Math.max(0, BASE_SHIP_STATS.crazyFlatBuffer ?? 10);
 
@@ -994,37 +1310,52 @@ export class CrazyDeliveryManager {
     }
     pickupCandidates.sort((a, b) => a.dShip - b.dShip);
 
+    const spawnUrgent = this.deliveries > 0 && this.deliveries % 3 === 1;
     const specs = [
       {
         colorTier: 'red',
         label: 'RUSH',
         crateCount: 2,
         baseCash: 120,
+        onTimeBonus: 80,
         masterBonusSec: 8,
-        pickMin: 0.08,
-        pickMax: 0.34,
+        pickupRank: 0, // 1st nearest island
         delMin: 0.32,
         delMax: 0.52,
       },
-      {
-        colorTier: 'yellow',
-        label: 'STANDARD',
-        crateCount: 3,
-        baseCash: 260,
-        masterBonusSec: 14,
-        pickMin: 0.20,
-        pickMax: 0.50,
-        delMin: 0.46,
-        delMax: 0.72,
-      },
+      spawnUrgent
+        ? {
+            colorTier: 'urgent',
+            label: '⚡ URGENT',
+            isUrgent: true,
+            crateCount: 3,
+            baseCash: 260,
+            onTimeBonus: 150,
+            urgentBonus: 650,
+            masterBonusSec: 16,
+            pickupRank: 1, // 2nd nearest island
+            delMin: 0.46,
+            delMax: 0.72,
+          }
+        : {
+            colorTier: 'yellow',
+            label: 'STANDARD',
+            crateCount: 3,
+            baseCash: 260,
+            onTimeBonus: 150,
+            masterBonusSec: 14,
+            pickupRank: 1, // 2nd nearest island
+            delMin: 0.46,
+            delMax: 0.72,
+          },
       {
         colorTier: 'green',
         label: 'LONG HAUL',
         crateCount: 4,
         baseCash: 480,
+        onTimeBonus: 260,
         masterBonusSec: 22,
-        pickMin: 0.30,
-        pickMax: 0.62,
+        pickupRank: 3, // 4th nearest island
         delMin: 0.65,
         delMax: 0.96,
       },
@@ -1034,16 +1365,17 @@ export class CrazyDeliveryManager {
     const usedDeliver = new Set();
 
     const pickPickupIsland = (sp) => {
-      const avail = pickupCandidates.filter((c) => !usedPickup.has(c.idx));
-      const pool = avail.length > 0 ? avail : pickupCandidates;
-      const lo = sp.pickMin * maxSpan;
-      const hi = sp.pickMax * maxSpan;
-      const inBand = pool.filter((c) => c.dShip >= lo && c.dShip <= hi);
-      if (inBand.length > 0) {
-        return inBand[Math.floor(Math.random() * inBand.length)];
+      const target = pickupCandidates[sp.pickupRank];
+      if (target && !usedPickup.has(target.idx)) {
+        return target;
       }
-      const mid = (lo + hi) * 0.5;
-      return pool.slice().sort((a, b) => Math.abs(a.dShip - mid) - Math.abs(b.dShip - mid))[0];
+      // Fallback if fewer than 4 eligible islands exist: pick the closest unused rank
+      const avail = pickupCandidates.filter((c) => !usedPickup.has(c.idx));
+      if (avail.length > 0) {
+        const clamped = Math.min(sp.pickupRank, avail.length - 1);
+        return avail[clamped];
+      }
+      return pickupCandidates[Math.min(sp.pickupRank, pickupCandidates.length - 1)];
     };
 
     const pickDeliverIsland = (pickupItem, sp) => {
@@ -1088,6 +1420,7 @@ export class CrazyDeliveryManager {
         id: `m_${this.deliveries}_${idx}`,
         type: 'delivery',
         isSpecial: false,
+        isUrgent: Boolean(sp.isUrgent),
         tier: 1,
         requiredGear: null,
         colorTier: sp.colorTier,
@@ -1098,6 +1431,8 @@ export class CrazyDeliveryManager {
         crateCount: sp.crateCount,
         baseCash: sp.baseCash,
         basePts: sp.baseCash,
+        onTimeBonus: sp.onTimeBonus || 100,
+        urgentBonus: sp.urgentBonus || 0,
         timeLimit: legBudget.timeLimit,
         masterBonusSec: sp.masterBonusSec,
         distance: legBudget.legDist,
@@ -1179,16 +1514,33 @@ export class CrazyDeliveryManager {
     );
     this.missionTimeLimit = legBudget.timeLimit;
     this.missionTimeLeft = legBudget.timeLimit;
+    this.missionDamaged = false;
+    this.cargoDamaged = false;
+    this._cargoToastCooldown = 0;
+    this._missionLastHp = player.hp ?? 100;
+    this._onTimeExpiredNotified = false;
     this.masterTimeLeft = Math.min(240, this.masterTimeLeft + legBudget.timeLimit);
     this._spawnTrainForMission(player, mission.crateCount);
     this.phase = 'to_deliver';
     sound.playPickup();
 
     const delName = CRAZY_ISLANDS[mission.deliverIdx]?.name || 'Destination';
-    this.onToast?.(
-      `📦 $${mission.baseCash} CARGO LOADED! RUSH TO ${delName.toUpperCase()}!`,
-      '#4ade80'
-    );
+    const nextPerfectPct = (this.perfectStreak + 1) * 15;
+    const streakNote =
+      this.perfectStreak > 0
+        ? ` | ✨ PERFECT CHAIN ×${this.perfectStreak + 1} (+${nextPerfectPct}%)`
+        : ` | ✨ NO-DMG +15%`;
+    if (mission.isUrgent) {
+      this.onToast?.(
+        `⚡ URGENT → ${delName.toUpperCase()}! +$${mission.urgentBonus} BONUS IF ON TIME (${legBudget.timeLimit}s) & NO DAMAGE!${streakNote}`,
+        '#ff3b9a'
+      );
+    } else {
+      this.onToast?.(
+        `📦 CARGO LOADED → ${delName.toUpperCase()}! +$${mission.onTimeBonus || 100} ON-TIME (${legBudget.timeLimit}s)${streakNote}`,
+        '#4ade80'
+      );
+    }
     this.onMissionStarted?.(mission);
   }
 
@@ -1255,36 +1607,274 @@ export class CrazyDeliveryManager {
       this.scene.add(visual.group);
       this.train.push({
         position: pos,
+        prevPos: pos.clone(),
+        frameDelta: new THREE.Vector3(),
         up,
         forward: player.forward.clone(),
         vel: new THREE.Vector3(),
+        latDir: new THREE.Vector3(),
+        latSpeed: 0,
+        whipCharge: 0,
+        whipArmed: false,
+        whipHitCd: 0,
         phase: Math.random() * Math.PI * 2,
+        maxHp: 3,
+        hp: 3,
+        invulnTimer: 0,
+        hitFlash: 0,
+        tiltSign: i % 2 === 0 ? 1 : -1,
         visual,
       });
     }
   }
 
-  _updateCrateFollow(c, leaderPos, leaderUp, targetDist, dt) {
+  getCargoIntegrity() {
+    if (!this.train || this.train.length === 0) return 1.0;
+    let hpSum = 0;
+    let maxSum = 0;
+    for (const c of this.train) {
+      hpSum += Math.max(0, c.hp ?? 3);
+      maxSum += Math.max(1, c.maxHp ?? 3);
+    }
+    return maxSum > 0 ? hpSum / maxSum : 1.0;
+  }
+
+  _syncCrateVisual(crate) {
+    const v = crate?.visual;
+    if (!v || !v.boxMat) return;
+    if (crate.hitFlash > 0) {
+      v.boxMat.color.setHex(0xff5555);
+      v.strapMat.color.setHex(0xffffff);
+      v.flagMat.color.setHex(0xff3b30);
+      return;
+    }
+    const ratio = crate.maxHp > 0 ? crate.hp / crate.maxHp : 1;
+    if (ratio >= 0.99) {
+      v.boxMat.color.setHex(0xd99b43);
+      v.strapMat.color.setHex(0xf5c542);
+      v.flagMat.color.setHex(this.activeMission?.isUrgent ? 0xff3b9a : 0xfacc15);
+    } else if (ratio > 0.4) {
+      v.boxMat.color.setHex(0x9e632b);
+      v.strapMat.color.setHex(0xf97316);
+      v.flagMat.color.setHex(0xfb923c);
+    } else {
+      v.boxMat.color.setHex(0x5c3622);
+      v.strapMat.color.setHex(0xef4444);
+      v.flagMat.color.setHex(0xef4444);
+    }
+  }
+
+  damageCrate(crate, amount = 1) {
+    if (!this.active || this.phase !== 'to_deliver' || !crate) return false;
+    if (this._playerRef?.godShieldTimer > 0) return false;
+    if (crate.whipArmed) return false; // Boosted Whip Mode parries hazards & protects Perfect Chain!
+    if (crate.invulnTimer > 0) return false;
+    crate.hp = Math.max(0, (crate.hp ?? 3) - Math.max(1, amount));
+    crate.invulnTimer = 1.1;
+    crate.hitFlash = 0.35;
+    this.cargoDamaged = true;
+    this.missionDamaged = true;
+    this._syncCrateVisual(crate);
+    sound.playHit();
+
+    if (this._cargoToastCooldown <= 0) {
+      this._cargoToastCooldown = 1.8;
+      const pct = Math.round(this.getCargoIntegrity() * 100);
+      if (this.activeMission?.isUrgent && this.missionTimeLeft > 0) {
+        this.onToast?.(
+          `📦 CARGO HIT (${pct}% INTACT) — URGENT & PERFECT BONUS LOST!`,
+          '#f87171'
+        );
+      } else {
+        this.onToast?.(
+          `📦 CARGO DAMAGED! (${pct}% INTACT — BONUS REDUCED)`,
+          '#fb923c'
+        );
+      }
+    }
+    return true;
+  }
+
+  repairAllCargo() {
+    let repaired = 0;
+    if (this.train && this.train.length > 0) {
+      for (const c of this.train) {
+        const missing = Math.max(0, (c.maxHp ?? 3) - (c.hp ?? 3));
+        if (missing > 0) repaired += missing;
+        c.hp = c.maxHp ?? 3;
+        c.hitFlash = 0;
+        c.invulnTimer = Math.max(c.invulnTimer || 0, 1.5);
+        this._syncCrateVisual(c);
+        if (c.visual?.box) {
+          c.visual.box.rotation.set(0, 0, 0);
+        }
+      }
+    }
+    const hadDamage = Boolean(this.cargoDamaged || this.missionDamaged || repaired > 0);
+    this.cargoDamaged = false;
+    this.missionDamaged = false;
+    return { repaired, hadDamage };
+  }
+
+  damageCargoInRadius(pos, radius, amount = 1) {
+    if (!this.active || this.phase !== 'to_deliver' || !this.train?.length || !pos) return 0;
+    let hits = 0;
+    for (const c of this.train) {
+      if (worldSurfaceDistance(pos, c.position) <= radius + 1.6) {
+        if (this.damageCrate(c, amount)) hits += 1;
+      }
+    }
+    return hits;
+  }
+
+  _checkCrateHazardCollisions() {
+    if (!this.train?.length) return;
+    const board = isBoardMode();
+
+    // 1. Spike walls hitting towed cargo crates
+    const walls = this.obstacles?.spikeWalls || [];
+    if (walls.length > 0) {
+      for (const c of this.train) {
+        if (c.invulnTimer > 0) continue;
+        for (const w of walls) {
+          const minDist = w.halfThickness + 1.45;
+          if (worldSurfaceDistance(c.position, w.position) > w.halfLength + minDist + 2) continue;
+          if (board) {
+            const cosA = Math.cos(w.angle);
+            const sinA = Math.sin(w.angle);
+            const axX = cosA;
+            const axZ = -sinA;
+            const dx = c.position.x - w.position.x;
+            const dz = c.position.z - w.position.z;
+            const proj = Math.max(-w.halfLength, Math.min(w.halfLength, dx * axX + dz * axZ));
+            const cx = w.position.x + axX * proj;
+            const cz = w.position.z + axZ * proj;
+            if (Math.hypot(c.position.x - cx, c.position.z - cz) < minDist) {
+              this.damageCrate(c, 1);
+              break;
+            }
+          } else {
+            const axisX = _tmpVec.set(1, 0, 0).applyQuaternion(w.mesh.quaternion).normalize();
+            const dVecX = c.position.x - w.position.x;
+            const dVecY = c.position.y - w.position.y;
+            const dVecZ = c.position.z - w.position.z;
+            const proj = Math.max(
+              -w.halfLength,
+              Math.min(w.halfLength, dVecX * axisX.x + dVecY * axisX.y + dVecZ * axisX.z)
+            );
+            const cx = w.position.x + axisX.x * proj;
+            const cy = w.position.y + axisX.y * proj;
+            const cz = w.position.z + axisX.z * proj;
+            if (Math.hypot(c.position.x - cx, c.position.y - cy, c.position.z - cz) < minDist) {
+              this.damageCrate(c, 1);
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    // 2. Hostile monsters directly striking towed cargo crates
+    const mm = this.monsters;
+    if (!mm) return;
+    for (const c of this.train) {
+      if (c.invulnTimer > 0) continue;
+      let hit = false;
+      if (mm.octopuses) {
+        for (const o of mm.octopuses) {
+          if (o.alive && worldSurfaceDistance(c.position, o.position) <= (o.radius || 3.2) + 1.4) {
+            this.damageCrate(c, 1);
+            hit = true;
+            break;
+          }
+        }
+      }
+      if (!hit && mm.electricEels) {
+        for (const e of mm.electricEels) {
+          if (e.alive && e.attackActive && worldSurfaceDistance(c.position, e.position) <= 3.6) {
+            this.damageCrate(c, 1);
+            hit = true;
+            break;
+          }
+        }
+      }
+      if (!hit && mm.bulletTurtlePacks) {
+        for (const pack of mm.bulletTurtlePacks) {
+          if (!pack.alive || !pack.babies) continue;
+          for (const b of pack.babies) {
+            if (b.active && worldSurfaceDistance(c.position, b.position) <= 2.3) {
+              this.damageCrate(c, 1);
+              hit = true;
+              break;
+            }
+          }
+          if (hit) break;
+        }
+      }
+    }
+  }
+
+  _updateCrateFollow(c, leaderPos, leaderUp, targetDist, dt, player = null, chainIdx = 0) {
     const board = isBoardMode();
     const R = getPlanetRadius();
+    const stepDt = Math.min(0.05, Math.max(0.0001, dt));
+    const elasticity = Math.max(0, Math.min(1, BASE_SHIP_STATS.uberCargoElasticity ?? 0));
+    const swing = Math.max(0, Math.min(1, BASE_SHIP_STATS.uberCargoSwing ?? 0.55));
+    const prevX = c.position.x;
+    const prevY = c.position.y;
+    const prevZ = c.position.z;
+    if (c.prevPos) c.prevPos.copy(c.position);
+
+    // 1. Inertial swing drift + centrifugal whip when the ship carves a turn
+    if (swing > 0.001) {
+      if (player && player.speed > 1.0 && Math.abs(player.turnInput || 0) > 0.01) {
+        // Outward centrifugal side vector (opposite to turn direction; amplifies down the tail)
+        const side = _tmpVec.crossVectors(c.up, player.forward);
+        if (side.lengthSq() > 1e-5) {
+          side.normalize();
+          const speedRatio = Math.min(1.6, (player.speed || 0) / Math.max(4, player.getMaxSpeed?.() || 10));
+          const whipGain = (1 + chainIdx * 0.34) * swing * 18.0 * speedRatio;
+          c.vel.addScaledVector(side, -(player.turnInput || 0) * whipGain * stepDt);
+        }
+      }
+      // Integrate inertial momentum with water drag (lower drag = wider, silkier water-ski swing)
+      const waterDrag = 4.6 - swing * 3.1;
+      c.vel.multiplyScalar(Math.exp(-waterDrag * stepDt));
+      if (board) {
+        c.vel.y = 0;
+      } else {
+        c.vel.addScaledVector(c.up, -c.vel.dot(c.up));
+      }
+      if (c.vel.lengthSq() > 58 * 58) c.vel.setLength(58);
+      c.position.addScaledVector(c.vel, stepDt);
+    }
+
     const d = worldSurfaceDistance(leaderPos, c.position);
     const away = worldTangentDirection(leaderPos, leaderUp, c.position, _awayVec);
-    const elasticity = Math.max(0, Math.min(1, BASE_SHIP_STATS.uberCargoElasticity ?? 0));
 
+    // 2. Rope constraint (taut pendulum arc preserves tangential swing velocity; elastic adds spring bounce)
     if (away && d > 0.01) {
       if (elasticity <= 0.001) {
-        c.vel.set(0, 0, 0);
         if (d > targetDist) {
           c.position.set(
             leaderPos.x + away.x * targetDist,
             leaderPos.y + away.y * targetDist,
             leaderPos.z + away.z * targetDist
           );
+          if (swing > 0.001) {
+            // Remove outward radial velocity while keeping tangential swing velocity intact!
+            const vRad = c.vel.dot(away);
+            if (vRad > 0) c.vel.addScaledVector(away, -vRad);
+          } else {
+            c.vel.set(0, 0, 0);
+          }
+        } else if (d < targetDist * 0.72) {
+          const push = (targetDist * 0.72 - d) * Math.min(1, stepDt * 8);
+          c.position.addScaledVector(away, push);
         }
       } else {
         const stiffness = 85 - elasticity * 69;
         const damping = 14 - elasticity * 10.2;
-        const stepDt = Math.min(0.05, dt);
         if (d > targetDist) {
           c.vel.x += (leaderPos.x + away.x * targetDist - c.position.x) * stiffness * stepDt;
           c.vel.y += (leaderPos.y + away.y * targetDist - c.position.y) * stiffness * stepDt;
@@ -1310,15 +1900,454 @@ export class CrazyDeliveryManager {
       c.up.copy(c.position).normalize();
       c.position.copy(c.up).multiplyScalar(R);
     }
+
+    // Record exact frame-to-frame surface displacement (pos_now - pos_prevFrame)
+    if (c.frameDelta) {
+      c.frameDelta.set(c.position.x - prevX, c.position.y - prevY, c.position.z - prevZ);
+      if (board) c.frameDelta.y = 0;
+      else c.frameDelta.addScaledVector(c.up, -c.frameDelta.dot(c.up));
+    }
+
+    // 3. Feed actual frame motion back into inertial velocity so tight rope pulls carry real swing momentum!
+    if (swing > 0.001 && elasticity <= 0.001) {
+      const vx = (c.position.x - prevX) / stepDt;
+      const vy = (c.position.y - prevY) / stepDt;
+      const vz = (c.position.z - prevZ) / stepDt;
+      const blend = Math.min(1, stepDt * (8.5 - swing * 4.5));
+      c.vel.x += (vx - c.vel.x) * blend;
+      c.vel.y += (vy - c.vel.y) * blend;
+      c.vel.z += (vz - c.vel.z) * blend;
+      if (board) c.vel.y = 0;
+      else c.vel.addScaledVector(c.up, -c.vel.dot(c.up));
+    }
+
+    // 4. Orient crate toward leader & compute lateral banking roll during swing
+    const toLeader = worldTangentDirection(c.position, c.up, leaderPos, _tmpVec);
+    if (toLeader) {
+      c.forward.lerp(toLeader, Math.min(1, stepDt * 10)).normalize();
+      c.forward.addScaledVector(c.up, -c.forward.dot(c.up));
+      if (c.forward.lengthSq() > 1e-5) c.forward.normalize();
+    }
+    const crateSide = _awayVec.crossVectors(c.up, c.forward);
+    let latSpeed = 0;
+    if (crateSide.lengthSq() > 1e-5) {
+      crateSide.normalize();
+      latSpeed = c.vel.dot(crateSide);
+      if (c.latDir) {
+        c.latDir.copy(crateSide).multiplyScalar(latSpeed >= 0 ? 1 : -1);
+      }
+    }
+    c.latSpeed = latSpeed;
+    const targetRoll = Math.max(-0.48, Math.min(0.48, latSpeed * 0.025 * swing));
+    c.swingRoll = (c.swingRoll || 0) + (targetRoll - (c.swingRoll || 0)) * Math.min(1, stepDt * 9);
   }
 
-  update(dt, time, player) {
-    if (!this.active) return;
+  _clearWhipWaves() {
+    if (!this.whipWaves) return;
+    for (const w of this.whipWaves) {
+      if (w.group) {
+        this.scene.remove(w.group);
+        w.bodyMat?.dispose?.();
+        w.crestMat?.dispose?.();
+      }
+    }
+    this.whipWaves = [];
+  }
 
-    // 1. Master Clock countdown (paused during active Boss Stage fights or Dev Mode!)
+  _applyWhipImpact(pos, radius, damage, ships, hitIds = null, isWave = false) {
+    let hitAny = false;
+    if (this.monsters?.damageInRadius) {
+      const mHits = this.monsters.damageInRadius(pos, radius, damage, ships || [], this.combatSystem, true);
+      if (mHits > 0) hitAny = true;
+    }
+    if (ships && ships.length > 0) {
+      for (const s of ships) {
+        if (!s.alive || s.team === 'blue') continue;
+        if (hitIds && hitIds.has(s.id)) continue;
+        if (worldSurfaceDistance(pos, s.position) <= radius + (s.radius || 2.2)) {
+          hitIds?.add(s.id);
+          hitAny = true;
+          const sunk = s.takeDamage(damage);
+          s.applyStun?.(1.2);
+          this.combatSystem?.spawnMonsterSplash?.(s.position, isWave ? 3.8 : 3.0);
+          if (sunk) {
+            this.combatSystem?.notifyExternalShipSink?.(s, this._playerRef || null);
+            this.cash += 50;
+            this.onCashEarned?.(50);
+            if (this._whipToastCd <= 0) {
+              this._whipToastCd = 1.6;
+              this.onToast?.('🌀 CARGO WHIP KILL! +$50', '#38f8ff');
+            }
+          }
+        }
+      }
+    }
+    return hitAny;
+  }
+
+  spawnWhipWave(originPos, originUp, launchDir, waveScale = 1.0) {
+    const dir = launchDir.clone();
+    dir.addScaledVector(originUp, -dir.dot(originUp));
+    if (dir.lengthSq() < 1e-5) return;
+    dir.normalize();
+
+    const brushTex = getWhipBrushTexture();
+    const g = new THREE.Group();
+
+    // Primary cel-painted brush-stroke wave (NormalBlending for bold ink/cyan contrast on bright water)
+    const bodyMat = new THREE.MeshBasicMaterial({
+      map: brushTex,
+      transparent: true,
+      opacity: 0.96,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const body = new THREE.Mesh(WHIP_BRUSH_GEO, bodyMat);
+    body.position.set(0, 0.32, 0.85);
+    g.add(body);
+
+    // Subtle sunlit additive paint-crest shimmer layer slightly above
+    const crestMat = new THREE.MeshBasicMaterial({
+      map: brushTex,
+      color: 0xe0faff,
+      transparent: true,
+      opacity: 0.38,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const crest = new THREE.Mesh(WHIP_BRUSH_GEO, crestMat);
+    crest.position.set(0, 0.48, 1.05);
+    crest.scale.set(0.96, 1.0, 0.92);
+    g.add(crest);
+
+    const pos = originPos.clone();
+    const up = originUp.clone().normalize();
+    setSurfaceQuaternion(up, dir, _tmpQuat);
+    g.position.copy(pos);
+    g.quaternion.copy(_tmpQuat);
+    g.scale.setScalar(0.85 * waveScale);
+    this.scene.add(g);
+
+    this.combatSystem?.spawnMonsterSplash?.(pos, 3.6 * waveScale);
+    sound.playSplash(0.95);
+    sound.playWakeGateSlice?.();
+
+    this.whipWaves.push({
+      group: g,
+      bodyMat,
+      crestMat,
+      position: pos,
+      up,
+      forward: dir,
+      age: 0,
+      maxLife: 0.78 * Math.pow(waveScale, 0.35),
+      speed: 34.0,
+      waveScale,
+      hitIds: new Set(),
+      monsterTickCd: 0,
+    });
+  }
+
+  updateWhipWaves(dt, ships) {
+    if (!this.whipWaves || this.whipWaves.length === 0) return;
+    const board = isBoardMode();
+    const R = getPlanetRadius();
+    const B = getBoardHalfSize();
+    const baseDmg = Math.max(15, BASE_SHIP_STATS.cargoWhipDamage ?? 55);
+
+    for (let i = this.whipWaves.length - 1; i >= 0; i--) {
+      const w = this.whipWaves[i];
+      w.age += dt;
+      const t = w.age / w.maxLife;
+      if (t >= 1) {
+        this.scene.remove(w.group);
+        w.bodyMat?.dispose?.();
+        w.crestMat?.dispose?.();
+        this.whipWaves.splice(i, 1);
+        continue;
+      }
+
+      const step = w.speed * (1 - t * 0.35) * dt;
+      if (board) {
+        w.position.x += w.forward.x * step;
+        w.position.z += w.forward.z * step;
+        w.position.y = 0;
+        w.up.set(0, 1, 0);
+        if (Math.abs(w.position.x) > B - 1.5 || Math.abs(w.position.z) > B - 1.5) {
+          w.age = w.maxLife;
+          continue;
+        }
+      } else {
+        const theta = step / R;
+        w.up
+          .multiplyScalar(Math.cos(theta))
+          .addScaledVector(w.forward, Math.sin(theta))
+          .normalize();
+        w.forward.addScaledVector(w.up, -w.forward.dot(w.up)).normalize();
+        w.position.copy(w.up).multiplyScalar(R);
+      }
+
+      const sc = (0.78 + Math.pow(t, 0.65) * 1.42) * w.waveScale;
+      const zStretch = (1.18 - t * 0.28) * w.waveScale;
+      w.group.position.copy(w.position);
+      setSurfaceQuaternion(w.up, w.forward, _tmpQuat);
+      w.group.quaternion.copy(_tmpQuat);
+      w.group.scale.set(sc, 1.0, sc * 0.85 * (zStretch / w.waveScale));
+      w.bodyMat.opacity = Math.max(0, (1 - t * t) * 0.96);
+      w.crestMat.opacity = Math.max(0, (1 - t) * 0.42);
+
+      w.monsterTickCd -= dt;
+      if (w.monsterTickCd <= 0) {
+        w.monsterTickCd = 0.08;
+        const hitRadius = 3.2 * sc;
+        this._applyWhipImpact(w.position, hitRadius, baseDmg, ships, w.hitIds, true);
+      }
+    }
+  }
+
+  _clearFireworks() {
+    if (!this.fireworks) return;
+    for (const fw of this.fireworks) {
+      if (fw.mesh) {
+        this.scene.remove(fw.mesh);
+        fw.mesh.material?.dispose?.();
+      }
+    }
+    this.fireworks = [];
+  }
+
+  spawnDeliveryFireworks(islandIdx, isUrgent = false, isPerfect = false) {
+    if (BASE_SHIP_STATS.crazyDeliveryFireworks === false) return;
+    const { pos, up } = getIslandHarborPose(islandIdx);
+    const ref = Math.abs(up.y) < 0.9 ? UP_Y : new THREE.Vector3(1, 0, 0);
+    _fwTanA.crossVectors(up, ref).normalize();
+    _fwTanB.crossVectors(up, _fwTanA).normalize();
+
+    const palette = isUrgent
+      ? [0xff3b9a, 0xfde047, 0x38bdf8, 0xffffff, 0xf97316]
+      : isPerfect
+        ? [0xfde047, 0x4ade80, 0x38bdf8, 0xfb923c, 0xc084fc]
+        : [0xfde047, 0x4ade80, 0x38bdf8, 0xfb923c];
+
+    const burstCount = isUrgent || isPerfect ? 4 : 3;
+    const offsets = [
+      [0, 0, 14.5],
+      [-7.2, 3.6, 17.5],
+      [7.4, -3.2, 16.5],
+      [0.8, 6.8, 20.5],
+    ];
+
+    for (let b = 0; b < burstCount; b++) {
+      const delay = b * 0.24;
+      const [ox, oz, baseH] = offsets[b % offsets.length];
+      const spreadA = ox + (Math.random() - 0.5) * 2.4;
+      const spreadB = oz + (Math.random() - 0.5) * 2.4;
+      const height = baseH + Math.random() * 2.2;
+
+      const origin = pos
+        .clone()
+        .addScaledVector(up, height)
+        .addScaledVector(_fwTanA, spreadA)
+        .addScaledVector(_fwTanB, spreadB);
+
+      const mainColor = palette[b % palette.length];
+      const coreColor = palette[(b + 2) % palette.length];
+
+      // 1. Bright detonation flash orb
+      const flashMat = new THREE.MeshBasicMaterial({
+        color: 0xfffbeb,
+        transparent: true,
+        opacity: 0.95,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const flashMesh = new THREE.Mesh(FW_FLASH_GEO, flashMat);
+      flashMesh.position.copy(origin);
+      flashMesh.visible = delay <= 0;
+      flashMesh.scale.setScalar(0.5);
+      this.scene.add(flashMesh);
+      this.fireworks.push({
+        kind: 'flash',
+        mesh: flashMesh,
+        delay,
+        age: 0,
+        maxLife: 0.28,
+        maxScale: isUrgent ? 6.4 : 5.2,
+      });
+
+      // 2. Double expanding shockwave rings (colored outer + white tilted inner)
+      for (let r = 0; r < 2; r++) {
+        const ringMat = new THREE.MeshBasicMaterial({
+          color: r === 0 ? mainColor : 0xffffff,
+          transparent: true,
+          opacity: r === 0 ? 0.95 : 0.8,
+          side: THREE.DoubleSide,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        });
+        const ringMesh = new THREE.Mesh(FW_RING_GEO, ringMat);
+        ringMesh.position.copy(origin);
+        ringMesh.quaternion.setFromUnitVectors(UP_Y, up);
+        ringMesh.rotateX(r === 0 ? Math.PI / 2 : Math.PI * 0.28);
+        if (r === 1) ringMesh.rotateY(b * 1.1);
+        ringMesh.visible = delay <= 0;
+        ringMesh.scale.setScalar(0.4);
+        this.scene.add(ringMesh);
+        this.fireworks.push({
+          kind: 'ring',
+          mesh: ringMesh,
+          delay,
+          age: 0,
+          maxLife: r === 0 ? 0.68 : 0.48,
+          maxScale: (r === 0 ? 11.2 : 7.6) + (isUrgent ? 2.4 : 0),
+          playPop: r === 0,
+        });
+      }
+
+      // 3. Outer blazing comet streaks (chrysanthemum shell)
+      const streakCount = isUrgent ? 24 : 20;
+      for (let i = 0; i < streakCount; i++) {
+        const phi = Math.acos(1 - (2 * (i + 0.5)) / streakCount);
+        const theta = Math.PI * (1 + Math.sqrt(5)) * i + b * 0.8;
+        const speed = 15.5 + Math.random() * 8.5;
+        const vel = new THREE.Vector3()
+          .addScaledVector(_fwTanA, Math.sin(phi) * Math.cos(theta) * speed)
+          .addScaledVector(_fwTanB, Math.sin(phi) * Math.sin(theta) * speed)
+          .addScaledVector(up, Math.cos(phi) * speed + 3.5);
+
+        const col = i % 3 === 0 ? 0xffffff : palette[(i + b) % palette.length];
+        const mat = new THREE.MeshBasicMaterial({
+          color: col,
+          transparent: true,
+          opacity: 1.0,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        });
+        const mesh = new THREE.Mesh(FW_STREAK_GEO, mat);
+        mesh.position.copy(origin);
+        mesh.visible = delay <= 0;
+        this.scene.add(mesh);
+        this.fireworks.push({
+          kind: 'streak',
+          mesh,
+          vel,
+          up: up.clone(),
+          delay,
+          age: 0,
+          maxLife: 0.92 + Math.random() * 0.36,
+          twinklePhase: Math.random() * Math.PI * 2,
+        });
+      }
+
+      // 4. Inner contrasting glitter star burst
+      const innerCount = 12;
+      for (let i = 0; i < innerCount; i++) {
+        const theta = (Math.PI * 2 * i) / innerCount + (Math.random() - 0.5) * 0.3;
+        const elev = (Math.random() - 0.2) * 1.1;
+        const speed = 8.0 + Math.random() * 4.5;
+        const vel = new THREE.Vector3()
+          .addScaledVector(_fwTanA, Math.cos(theta) * Math.cos(elev) * speed)
+          .addScaledVector(_fwTanB, Math.sin(theta) * Math.cos(elev) * speed)
+          .addScaledVector(up, Math.sin(elev) * speed + 2.5);
+
+        const mat = new THREE.MeshBasicMaterial({
+          color: i % 2 === 0 ? coreColor : 0xfef08a,
+          transparent: true,
+          opacity: 1.0,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        });
+        const mesh = new THREE.Mesh(FW_SPARK_GEO, mat);
+        mesh.position.copy(origin);
+        mesh.visible = delay <= 0;
+        this.scene.add(mesh);
+        this.fireworks.push({
+          kind: 'spark',
+          mesh,
+          vel,
+          up: up.clone(),
+          delay: delay + 0.04,
+          age: 0,
+          maxLife: 0.85 + Math.random() * 0.3,
+          twinklePhase: Math.random() * Math.PI * 2,
+        });
+      }
+    }
+  }
+
+  updateFireworks(dt) {
+    if (!this.fireworks || this.fireworks.length === 0) return;
+    for (let i = this.fireworks.length - 1; i >= 0; i--) {
+      const fw = this.fireworks[i];
+      if (fw.delay > 0) {
+        fw.delay -= dt;
+        if (fw.delay <= 0) {
+          fw.mesh.visible = true;
+          if (fw.playPop) sound.playSplash(0.45);
+        }
+        continue;
+      }
+      fw.age += dt;
+      const t = fw.age / fw.maxLife;
+      if (t >= 1) {
+        this.scene.remove(fw.mesh);
+        fw.mesh.material?.dispose?.();
+        this.fireworks.splice(i, 1);
+        continue;
+      }
+      if (fw.kind === 'flash') {
+        const ease = 1 - Math.pow(1 - t, 3);
+        fw.mesh.scale.setScalar(0.5 + ease * fw.maxScale);
+        fw.mesh.material.opacity = Math.max(0, (1 - t) * (1 - t) * 0.95);
+      } else if (fw.kind === 'ring') {
+        const ease = 1 - Math.pow(1 - t, 3);
+        fw.mesh.scale.setScalar(0.4 + ease * fw.maxScale);
+        fw.mesh.material.opacity = Math.max(0, (1 - t) * 0.92);
+      } else if (fw.kind === 'streak') {
+        fw.vel.multiplyScalar(Math.pow(0.24, dt));
+        fw.vel.addScaledVector(fw.up, -12.0 * dt);
+        fw.mesh.position.addScaledVector(fw.vel, dt);
+        const spd = fw.vel.length();
+        if (spd > 0.2) {
+          _fwVelDir.copy(fw.vel).divideScalar(spd);
+          fw.mesh.quaternion.setFromUnitVectors(UP_Y, _fwVelDir);
+        }
+        const stretch = Math.max(0.35, Math.min(1.6, spd * 0.085));
+        const width = Math.max(0.15, 1.25 - t * 0.95);
+        fw.mesh.scale.set(width, stretch, width);
+        const twinkle = t > 0.55 ? 0.55 + 0.45 * Math.sin(fw.age * 38 + fw.twinklePhase) : 1.0;
+        fw.mesh.material.opacity = Math.max(0, (1 - t * t) * twinkle);
+      } else {
+        fw.vel.multiplyScalar(Math.pow(0.22, dt));
+        fw.vel.addScaledVector(fw.up, -10.5 * dt);
+        fw.mesh.position.addScaledVector(fw.vel, dt);
+        fw.mesh.rotation.x += dt * 8;
+        fw.mesh.rotation.y += dt * 10;
+        const twinkle = 0.65 + 0.35 * Math.sin(fw.age * 32 + fw.twinklePhase);
+        const sc = Math.max(0.08, (1 - t * 0.85) * 1.25 * twinkle);
+        fw.mesh.scale.setScalar(sc);
+        fw.mesh.material.opacity = Math.max(0, (1 - t * t) * twinkle);
+      }
+    }
+  }
+
+  update(dt, time, player, ships = []) {
+    if (!this.active) return;
+    this._playerRef = player || null;
+    this.updateFireworks(dt);
+    this.updateWhipWaves(dt, ships);
+    if (this._tailWhipCooldown > 0) this._tailWhipCooldown = Math.max(0, this._tailWhipCooldown - dt);
+    if (this._whipToastCd > 0) this._whipToastCd = Math.max(0, this._whipToastCd - dt);
+
+    // 1. Master Clock countdown (paused during Boss fights, Dev Mode, or Freeze Clock!)
     const devMode = Boolean(BASE_SHIP_STATS.godMode);
+    if (this.clockFreezeTimer > 0) {
+      this.clockFreezeTimer = Math.max(0, this.clockFreezeTimer - dt);
+    }
+    const clockFrozen = this.clockFreezeTimer > 0;
     const inBossFight = this.phase === 'defending' || this.phase === 'bounty_hunt';
-    if (!this.timeUpTriggered && !inBossFight && !devMode) {
+    if (!this.timeUpTriggered && !inBossFight && !devMode && !clockFrozen) {
       this.masterTimeLeft = Math.max(0, this.masterTimeLeft - dt);
       if (this.masterTimeLeft <= 0) {
         this.timeUpTriggered = true;
@@ -1364,11 +2393,23 @@ export class CrazyDeliveryManager {
         return;
       }
     } else if (this.phase !== 'pick_mission' && this.activeMission) {
-      if (!devMode) {
+      // Track hull damage during active deliveries (used for Urgent No-Damage bonus)
+      if (this.phase === 'to_deliver' && player && player.alive) {
+        if (!this.missionDamaged && player.hp < this._missionLastHp - 0.01) {
+          this.missionDamaged = true;
+          if (this.activeMission.isUrgent && this.missionTimeLeft > 0) {
+            this.onToast?.('⚠️ HULL DAMAGED — URGENT NO-DAMAGE BONUS LOST!', '#fb923c');
+          }
+        }
+        this._missionLastHp = player.hp;
+      }
+
+      // Bonus timer ticks down without failing the delivery
+      if (!devMode && !clockFrozen && this.missionTimeLeft > 0) {
         this.missionTimeLeft = Math.max(0, this.missionTimeLeft - dt);
-        if (this.missionTimeLeft <= 0) {
-          this._failMission(player, 'FAILED TO DELIVER');
-          return;
+        if (this.missionTimeLeft <= 0 && !this._onTimeExpiredNotified) {
+          this._onTimeExpiredNotified = true;
+          this.onToast?.('⏱️ ON-TIME BONUS EXPIRED — DELIVER FOR BASE PAY!', '#fb923c');
         }
       }
     }
@@ -1407,11 +2448,15 @@ export class CrazyDeliveryManager {
         signText = formatMissionPriceLabel(this.activeMission);
         signColor = '#fde047';
       } else if (this.phase === 'to_deliver' && this.activeMission?.deliverIdx === idx) {
+        const urgentLive =
+          this.activeMission.isUrgent && !this.missionDamaged && this.missionTimeLeft > 0;
         visible = true;
         isActiveContractHarbor = true;
-        colorHex = 0x4ade80;
-        signText = `🏁 $${Math.round(this.activeMission.baseCash || 0)}`;
-        signColor = '#86efac';
+        colorHex = urgentLive ? 0xff3b9a : 0x4ade80;
+        signText = urgentLive
+          ? `⚡🏁 $${Math.round(this.activeMission.baseCash || 0)}`
+          : `🏁 $${Math.round(this.activeMission.baseCash || 0)}`;
+        signColor = urgentLive ? '#ff85c0' : '#86efac';
       } else if (
         (this.phase === 'to_defense' || this.phase === 'defending') &&
         this.activeMission?.pickupIdx === idx
@@ -1467,7 +2512,11 @@ export class CrazyDeliveryManager {
     }
 
     // 4. Update towed cargo train & rope
+    if (this._cargoToastCooldown > 0) {
+      this._cargoToastCooldown = Math.max(0, this._cargoToastCooldown - dt);
+    }
     if (player && player.alive && this.train.length > 0) {
+      this._checkCrateHazardCollisions();
       const dragPerCrate = Math.max(0, BASE_SHIP_STATS.uberCargoDrag ?? 0.025);
       player.cargoSpeedMult = Math.max(0.55, 1 - this.train.length * dragPerCrate);
       const baseSpacing = Math.max(2.6, BASE_SHIP_STATS.uberCargoSpacing || 4.6);
@@ -1479,20 +2528,111 @@ export class CrazyDeliveryManager {
           .addScaledVector(player.forward, -2.8),
       ];
 
+      let maxWhipCharge = 0;
+      const whipBaseDmg = Math.max(15, BASE_SHIP_STATS.cargoWhipDamage ?? 55);
+      const waveEnabled = BASE_SHIP_STATS.cargoWhipWaveEnabled !== false;
+      const waveScale = Math.max(0.5, Math.min(2.2, BASE_SHIP_STATS.cargoWhipWaveSize ?? 1.0));
+
       for (let i = 0; i < this.train.length; i++) {
         const c = this.train[i];
+        const isTail = i === this.train.length - 1;
+        if (c.invulnTimer > 0) c.invulnTimer = Math.max(0, c.invulnTimer - dt);
+        if (c.whipHitCd > 0) c.whipHitCd = Math.max(0, c.whipHitCd - dt);
+        if (c.hitFlash > 0) {
+          c.hitFlash = Math.max(0, c.hitFlash - dt);
+          if (c.hitFlash <= 0) this._syncCrateVisual(c);
+        }
         const leader = i === 0 ? player : this.train[i - 1];
         const dist = i === 0 ? baseSpacing + 1.2 : baseSpacing;
-        this._updateCrateFollow(c, leader.position, leader.up, dist, dt);
+        this._updateCrateFollow(c, leader.position, leader.up, dist, dt, player, i);
 
+        // Charge Whip Mode when boosting + swinging/carving
+        const latAbs = Math.abs(c.latSpeed || 0);
+        const carvingBoost = Boolean(
+          player.isBoosting && (latAbs >= 3.8 || Math.abs(player.turnInput || 0) > 0.25)
+        );
+        if (carvingBoost) {
+          const chargeRate = 2.6 + Math.min(2.4, latAbs * 0.16) + (isTail ? 0.5 : 0);
+          c.whipCharge = Math.min(1.0, (c.whipCharge || 0) + dt * chargeRate);
+        } else {
+          c.whipCharge = Math.max(0.0, (c.whipCharge || 0) - dt * 2.1);
+        }
+        c.whipArmed = c.whipCharge >= 0.45;
+        if (c.whipCharge > maxWhipCharge) maxWhipCharge = c.whipCharge;
+
+        // Direct Whip-Slam contact damage when charged!
+        if (c.whipArmed && c.whipHitCd <= 0) {
+          const hitR = isTail ? 4.2 : 3.2;
+          const hitDmg = Math.round(whipBaseDmg * (isTail ? 1.35 : 1.0));
+          if (this._applyWhipImpact(c.position, hitR, hitDmg, ships, null, false)) {
+            c.whipHitCd = 0.26;
+            sound.playHit();
+            this.combatSystem?.spawnMonsterSplash?.(c.position, isTail ? 3.8 : 2.8);
+          }
+        }
+
+        // Visual transformation: glowing hydro-shield aura + slight scale surge
+        if (c.visual.aura && c.visual.auraMat) {
+          const showAura = c.whipCharge > 0.15;
+          c.visual.aura.visible = showAura;
+          if (showAura) {
+            const pulse = 0.5 + 0.5 * Math.sin(time * 24 + i * 1.4);
+            c.visual.auraMat.color.setHex(isTail && c.whipCharge >= 0.72 ? 0xfde047 : 0x38f8ff);
+            c.visual.auraMat.opacity = Math.min(0.62, (c.whipCharge - 0.15) * (0.55 + pulse * 0.25));
+            c.visual.aura.scale.setScalar(1.0 + c.whipCharge * 0.16 + pulse * 0.05);
+          }
+        }
+
+        const dmgLevel = Math.max(0, (c.maxHp ?? 3) - (c.hp ?? 3));
         const bob = Math.sin(time * 3.4 + c.phase) * 0.16;
         c.visual.group.position.copy(c.position).addScaledVector(c.up, bob);
-        if (isBoardMode()) {
-          c.visual.group.quaternion.setFromUnitVectors(UP_Y, c.up);
-        } else {
-          c.visual.group.quaternion.setFromUnitVectors(UP_Y, c.up);
+        setSurfaceQuaternion(c.up, c.forward, _tmpQuat);
+        c.visual.group.quaternion.copy(_tmpQuat);
+        c.visual.group.scale.setScalar(1.0 + c.whipCharge * 0.12);
+        if (c.visual.box) {
+          const shake = c.hitFlash > 0 ? Math.sin(time * 55) * 0.18 : 0;
+          c.visual.box.rotation.z = dmgLevel * 0.11 * (c.tiltSign || 1) + (c.swingRoll || 0) + shake;
+          c.visual.box.rotation.x = dmgLevel * 0.06;
         }
         ropePoints.push(c.position.clone().addScaledVector(c.up, 0.75));
+      }
+
+      // Option B/C: "Crack the Whip" — fling a crescent Surf Wave off the tail crate!
+      const tail = this.train[this.train.length - 1];
+      if (waveEnabled && tail) {
+        const tailLat = Math.abs(tail.latSpeed || 0);
+        if (tail.whipCharge >= 0.65 && tailLat > this._tailPeakSwing) {
+          this._tailPeakSwing = tailLat;
+        }
+        const snapBack = this._tailPeakSwing >= 8.5 && tailLat < this._tailPeakSwing * 0.84;
+        const boostReleaseSnap = !player.isBoosting && this._wasBoostingWhip && tail.whipCharge >= 0.55;
+        const extremeCrack = tail.whipCharge >= 0.88 && tailLat >= 14.5;
+
+        if (this._tailWhipCooldown <= 0 && (snapBack || boostReleaseSnap || extremeCrack)) {
+          // Exact frame-to-frame tail swing vector: tail.position - tail.prevPos!
+          const launchDir = new THREE.Vector3();
+          if (tail.frameDelta && tail.frameDelta.lengthSq() > 1e-6) {
+            launchDir.copy(tail.frameDelta).normalize();
+          } else if (tail.vel && tail.vel.lengthSq() > 1e-4) {
+            launchDir.copy(tail.vel).normalize();
+          } else if (tail.latDir && tail.latDir.lengthSq() > 0.1) {
+            launchDir.copy(tail.latDir).normalize();
+          } else {
+            launchDir.copy(player.forward).normalize();
+          }
+          this.spawnWhipWave(tail.position, tail.up, launchDir, waveScale);
+          this._tailWhipCooldown = 0.85;
+          this._tailPeakSwing = 0;
+        }
+        if (tail.whipCharge < 0.25) {
+          this._tailPeakSwing = 0;
+        }
+        this._wasBoostingWhip = Boolean(player.isBoosting && tail.whipCharge >= 0.55);
+      }
+
+      // Shift tow rope color from calm gold -> crackling electric cyan as whip charges!
+      if (this.ropeLine?.material?.color) {
+        this.ropeLine.material.color.setHex(maxWhipCharge >= 0.45 ? 0x38f8ff : 0xfde68a);
       }
 
       this.ropeGeo.setFromPoints(ropePoints);
@@ -1658,13 +2798,56 @@ export class CrazyDeliveryManager {
   _completeDelivery(player, islandIdx) {
     const m = this.activeMission;
     if (!m) return;
-    const ratio = this.missionTimeLimit > 0 ? this.missionTimeLeft / this.missionTimeLimit : 0;
-    const speedBonusTime = ratio >= 0.35 ? 8 : ratio >= 0.1 ? 3 : 0;
-    const speedTag = ratio >= 0.35 ? 'SPEEDY!' : ratio >= 0.1 ? 'NORMAL' : 'CLOSE!';
+    const onTime = this.missionTimeLeft > 0;
+    const integrity = this.getCargoIntegrity();
+    const cargoPerfect = !this.cargoDamaged && integrity >= 0.999;
+    const urgentPerfect = Boolean(m.isUrgent && onTime && !this.missionDamaged && cargoPerfect);
+
+    let speedBonusTime = 0;
+    let speedCashBonus = 0;
+    let speedTag = 'DELIVERED';
+    let bonusLabel = '';
+
+    if (urgentPerfect) {
+      speedBonusTime = 12;
+      speedCashBonus = m.urgentBonus || 650;
+      speedTag = '⚡ URGENT PERFECT!';
+      bonusLabel = 'Urgent No-Damage Bonus';
+    } else if (m.isUrgent && onTime && (!cargoPerfect || this.missionDamaged)) {
+      speedBonusTime = 3;
+      speedCashBonus = 0;
+      speedTag = 'DELIVERED (DAMAGED)';
+      bonusLabel = '';
+    } else if (onTime) {
+      speedBonusTime = cargoPerfect ? 6 : Math.round(6 * integrity);
+      speedCashBonus = Math.round((m.onTimeBonus || 100) * integrity);
+      speedTag = cargoPerfect ? 'ON-TIME BONUS!' : `ON-TIME (${Math.round(integrity * 100)}% CARGO)`;
+      bonusLabel = cargoPerfect ? 'On-Time Bonus' : 'Reduced On-Time';
+    } else {
+      speedBonusTime = 0;
+      speedCashBonus = 0;
+      speedTag = cargoPerfect ? 'DELIVERED' : `DELIVERED (${Math.round(integrity * 100)}% CARGO)`;
+      bonusLabel = '';
+    }
+
     const totalTimeAdd = m.masterBonusSec + speedBonusTime;
-    const speedCashBonus = speedBonusTime * 15;
     const huntMultUsed = this.huntMult;
-    const payout = Math.round(m.basePts * huntMultUsed) + speedCashBonus;
+    const baseWithHunt = Math.round(m.basePts * huntMultUsed);
+
+    // Chained No-Damage Cargo Bonus: 15% on 1st perfect, 30% on 2nd, 45% on 3rd...
+    let perfectBonusPct = 0;
+    let perfectCashBonus = 0;
+    if (cargoPerfect) {
+      this.perfectStreak += 1;
+      perfectBonusPct = this.perfectStreak * 15;
+      perfectCashBonus = Math.round(baseWithHunt * (perfectBonusPct / 100));
+    } else {
+      this.perfectStreak = 0;
+    }
+
+    const payout = baseWithHunt + speedCashBonus + perfectCashBonus;
+    const prevCash = this.cash;
+    const prevTime = this.masterTimeLeft;
 
     this.cash += payout;
     this.deliveries += 1;
@@ -1674,8 +2857,22 @@ export class CrazyDeliveryManager {
     const receipt = {
       speedTag,
       baseCash: m.basePts,
+      baseWithHunt,
       huntMult: huntMultUsed,
       speedCashBonus,
+      bonusLabel,
+      perfectStreak: this.perfectStreak,
+      perfectBonusPct,
+      perfectCashBonus,
+      cargoIntegrity: integrity,
+      cargoPerfect,
+      isUrgent: Boolean(m.isUrgent),
+      urgentPerfect,
+      onTime,
+      prevCash,
+      newCash: this.cash,
+      prevTime,
+      newTime: this.masterTimeLeft,
       payout,
       timeAdded: totalTimeAdd,
       deliveries: this.deliveries,
@@ -1687,7 +2884,12 @@ export class CrazyDeliveryManager {
     this.activeMission = null;
     this.missionTimeLimit = 0;
     this.missionTimeLeft = 0;
+    this.missionDamaged = false;
+    this.cargoDamaged = false;
+    this._onTimeExpiredNotified = false;
     this.huntMult = 1.0;
+    this.tallyActive = true;
+    this.spawnDeliveryFireworks(islandIdx, Boolean(m.isUrgent || urgentPerfect), cargoPerfect);
     sound.playPickup();
 
     this.lastOriginIdx = islandIdx;
@@ -1852,10 +3054,59 @@ export class CrazyDeliveryManager {
       return;
     }
 
-    const colorHex = new THREE.Color(target.color).getHex();
+    const onMission = Boolean(this.activeMission && this.phase !== 'pick_mission');
+    const wrongWay = onMission && player.forward && player.forward.dot(dir) < -0.05;
+
     this.bowArrow.group.visible = true;
-    this.bowArrow.mat.color.setHex(colorHex);
-    this.bowArrow.mat.emissive.setHex(colorHex);
+    let alphaMult = 1.0;
+    if (wrongWay) {
+      const blinkOn = Math.sin(time * 22.0) > 0;
+      _arrowColorTmp.setHex(0xff3b30);
+      this.bowArrow.mat.color.copy(_arrowColorTmp);
+      alphaMult = blinkOn ? 1.0 : 0.2;
+      this.bowArrow.mat.opacity = 0.84 * alphaMult;
+      this.bowArrow.group.scale.setScalar(blinkOn ? 1.68 : 1.38);
+    } else {
+      _arrowColorTmp.set(target.color);
+      // Keep body rich & saturated (slightly deepened so white rim & chevrons contrast sharply!)
+      _arrowPastelTmp.copy(_arrowColorTmp).multiplyScalar(0.86);
+      this.bowArrow.mat.color.copy(_arrowPastelTmp);
+      this.bowArrow.mat.opacity = 0.78;
+      this.bowArrow.group.scale.setScalar(1.56);
+    }
+
+    // Crisp bright white-tinted inner neon rim + soft colored outer bloom halo
+    if (this.bowArrow.rimMat) {
+      this.bowArrow.rimMat.color.copy(_arrowColorTmp).lerp(_arrowWhite, 0.78);
+      this.bowArrow.rimMat.opacity = 0.96 * alphaMult;
+    }
+    if (this.bowArrow.haloMat) {
+      this.bowArrow.haloMat.color.copy(_arrowColorTmp);
+      const pulse = 0.2 + 0.08 * Math.sin(time * 5.2);
+      this.bowArrow.haloMat.opacity = (wrongWay ? 0.36 : pulse) * alphaMult;
+    }
+
+    // Animate 3 stacked forward-scrolling chevrons inside the shaft
+    if (this.bowArrow.chevrons) {
+      const waveRate = wrongWay ? 9.5 : 5.2;
+      for (const ch of this.bowArrow.chevrons) {
+        const w = 0.5 + 0.5 * Math.sin(time * waveRate - ch.idx * 1.25);
+        ch.mat.color.copy(_arrowColorTmp).lerp(_arrowWhite, 0.82);
+        ch.mat.opacity = (0.45 + 0.53 * w) * alphaMult;
+        ch.mesh.position.z = ch.baseZ + w * 0.08;
+      }
+    }
+
+    // Twinkling ambient rim sparkles
+    if (this.bowArrow.sparkles) {
+      for (const sp of this.bowArrow.sparkles) {
+        const tw = Math.pow(0.5 + 0.5 * Math.sin(time * 4.4 + sp.phase), 2.0);
+        sp.mat.opacity = (0.15 + 0.85 * tw) * alphaMult;
+        sp.mesh.scale.setScalar(0.45 + tw * 0.9);
+        sp.mesh.position.y = sp.by + Math.sin(time * 3.1 + sp.phase) * 0.12;
+        sp.mesh.rotation.y = time * 2.5 + sp.phase;
+      }
+    }
 
     const bob = Math.sin(time * 5.0) * 0.28;
     this.bowArrow.group.position

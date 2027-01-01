@@ -24,10 +24,64 @@ function getIslandWorldPos(isl, out = _tmpVec) {
   return out.copy(isl.dir).multiplyScalar(getPlanetRadius());
 }
 
+function buildVolcanoShoreApron(seed = 1.7) {
+  const segs = 28;
+  // 4 concentric rings matching buildIslandShoreApron: dark basalt shelf -> volcanic sand -> wet surf rim -> submerged turquoise sandbar
+  const ringSpecs = [
+    { rFrac: 0.86, y: 0.72, col: new THREE.Color(0x4b4244) },
+    { rFrac: 1.04, y: 0.28, col: new THREE.Color(0x524844) },
+    { rFrac: 1.18, y: 0.02, col: new THREE.Color(0x3a3d42) },
+    { rFrac: 1.36, y: -1.12, col: new THREE.Color(0x347474) },
+  ];
+  const baseR = 7.4;
+  const positions = [];
+  const colors = [];
+  const indices = [];
+  const colsPerRing = segs + 1;
+
+  for (let ri = 0; ri < ringSpecs.length; ri++) {
+    const spec = ringSpecs[ri];
+    for (let si = 0; si <= segs; si++) {
+      const ang = (si / segs) * Math.PI * 2;
+      const coastWave =
+        Math.sin(ang * 4 + seed * 1.9) * 0.075 +
+        Math.cos(ang * 7 - seed * 1.3) * 0.045;
+      const r = baseR * spec.rFrac * (1.0 + coastWave);
+      positions.push(Math.cos(ang) * r, spec.y, Math.sin(ang) * r);
+      colors.push(spec.col.r, spec.col.g, spec.col.b);
+    }
+  }
+  for (let ri = 0; ri < ringSpecs.length - 1; ri++) {
+    for (let si = 0; si < segs; si++) {
+      const a = ri * colsPerRing + si;
+      const b = a + 1;
+      const c = (ri + 1) * colsPerRing + si;
+      const d = c + 1;
+      indices.push(a, b, c, b, d, c);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  const mat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.94,
+    metalness: 0.0,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.receiveShadow = true;
+  return mesh;
+}
+
 function buildVolcanoMesh() {
   const group = new THREE.Group();
   const body = new THREE.Group();
   group.add(body);
+
+  // Island-matching coastal shore apron (basalt -> volcanic beach -> wet rim -> submerged turquoise sandbar)
+  body.add(buildVolcanoShoreApron(Math.random() * 6.28));
 
   const basaltMat = toonMat(0x3a3235, { surface: 'stone' });
   const darkRockMat = toonMat(0x282124, { surface: 'stone' });
@@ -474,6 +528,7 @@ export class FieldObstacleManager {
     this.mortarForts = [];
     this.volcanoes = [];
     this._allVolcanoes = [];
+    this.onVolcanoesChanged = null;
     this.spikeWalls = [];
     this.broadsideSwitches = [];
     this._clusterCenters = new Map();
@@ -495,6 +550,7 @@ export class FieldObstacleManager {
     for (const v of this._allVolcanoes) this.scene.remove(v.mesh);
     this._allVolcanoes = [];
     this.volcanoes.length = 0;
+    this.onVolcanoesChanged?.(this.volcanoes);
     for (const w of this.spikeWalls) this.scene.remove(w.mesh);
     this.spikeWalls = [];
     for (const sw of this.broadsideSwitches) this.scene.remove(sw.mesh);
@@ -516,6 +572,7 @@ export class FieldObstacleManager {
     for (const v of this._allVolcanoes) {
       if (!v.hiddenBySpacing) this.volcanoes.push(v);
     }
+    this.onVolcanoesChanged?.(this.volcanoes);
   }
 
   _updateWallTransform(wall) {
@@ -893,7 +950,9 @@ export class FieldObstacleManager {
         const scale = Math.max(0.6, Math.min(2.4, Number(vc.scale ?? 1.0)));
         const minDistMult = Math.max(0.8, Math.min(12.0, Number(vc.minDistMult ?? 1.5)));
         const volcDiam = 14.4 * scale;
-        const stoneCount = Math.max(2, Math.min(10, Math.round(Number(vc.stoneCount ?? 5))));
+        const legacyStones = vc.stoneCount ?? 5;
+        const stoneCountMin = Math.max(1, Math.min(12, Math.round(Number(vc.stoneCountMin ?? Math.max(2, legacyStones - 1)))));
+        const stoneCountMax = Math.max(stoneCountMin, Math.min(12, Math.round(Number(vc.stoneCountMax ?? Math.min(12, legacyStones + 2)))));
         const eruptInterval = Math.max(2.5, Math.min(16.0, Number(vc.eruptInterval ?? 6.5)));
         const maxRange = Math.max(20, Math.min(90, Math.round(Number(vc.maxRange ?? 46))));
         const keptVolc = trimCluster(this._allVolcanoes, c.id, count);
@@ -943,7 +1002,8 @@ export class FieldObstacleManager {
             scale,
             minDistMult,
             radius: 7.2 * scale,
-            stoneCount,
+            stoneCountMin,
+            stoneCountMax,
             eruptInterval,
             maxRange,
             timer: 2.2 + Math.random() * 2.5,
@@ -970,7 +1030,11 @@ export class FieldObstacleManager {
     const vc = cluster.volcanoConfig || {};
     const scale = Math.max(0.6, Math.min(2.4, Number(vc.scale ?? 1.0)));
     const minDistMult = Math.max(0.8, Math.min(12.0, Number(vc.minDistMult ?? 1.5)));
-    const stoneCount = Math.max(2, Math.min(10, Math.round(Number(vc.stoneCount ?? 5))));
+    const legacyStones = vc.stoneCount ?? 5;
+    const rawMin = Math.max(1, Math.min(12, Math.round(Number(vc.stoneCountMin ?? Math.max(2, legacyStones - 1)))));
+    const rawMax = Math.max(1, Math.min(12, Math.round(Number(vc.stoneCountMax ?? Math.min(12, legacyStones + 2)))));
+    const stoneCountMin = Math.min(rawMin, rawMax);
+    const stoneCountMax = Math.max(rawMin, rawMax);
     const eruptInterval = Math.max(2.5, Math.min(16.0, Number(vc.eruptInterval ?? 6.5)));
     const maxRange = Math.max(20, Math.min(90, Math.round(Number(vc.maxRange ?? 46))));
 
@@ -985,7 +1049,8 @@ export class FieldObstacleManager {
         v.scale = scale;
         v.minDistMult = minDistMult;
         v.radius = 7.2 * scale;
-        v.stoneCount = stoneCount;
+        v.stoneCountMin = stoneCountMin;
+        v.stoneCountMax = stoneCountMax;
         v.eruptInterval = eruptInterval;
         v.maxRange = maxRange;
         v.hiddenBySpacing = false;
@@ -1432,7 +1497,9 @@ export class FieldObstacleManager {
           this.combatSystem?.shake?.(0.26);
         }
 
-        const count = Math.max(2, v.stoneCount || 5);
+        const lo = Math.max(1, Math.min(v.stoneCountMin ?? 3, v.stoneCountMax ?? 7));
+        const hi = Math.max(lo, Math.max(v.stoneCountMin ?? 3, v.stoneCountMax ?? 7));
+        const count = lo + Math.floor(Math.random() * (hi - lo + 1));
         const baseAngle = Math.random() * Math.PI * 2;
         const h0 = 9.2 * (v.scale || 1.0);
         for (let i = 0; i < count; i++) {

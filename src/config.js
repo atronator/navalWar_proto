@@ -82,11 +82,16 @@ export const DEFAULT_SHIP_STATS = {
   waterFoamScale: 1.0,    // Ocean swell & whitecap foam scale (0.05x to 2.5x)
   waterSwellBlend: 1.0,   // Layer 3 ocean swell/crest color blend (0.0 to 2.0)
   waterFoamAmount: 1.0,   // Layer 4 whitecap foam blend (0.0 to 2.0)
+  waterDepthPoolBlend: 0.0,     // Base ocean depth-pool mottling blend (0.0 to 2.0)
+  waterWaveNormalStrength: 1.0, // 3D wave bump normal tilt / sun-shadow relief strength (0.0 to 2.0)
   waterSurfaceWebEnabled: true,
   waterSubCausticEnabled: true,
   waterSwellEnabled: true,
   waterFoamEnabled: true,
   waterGlareEnabled: true,
+  waterDepthPoolsEnabled: false,
+  waterWaveNormalsEnabled: true,
+  waterCloudShadowEnabled: true,
   waterSunGlare: 1.0,     // Sun specular glint & sheen intensity (0.0 to 2.5)
   waterReflection: 0.52,  // PBR environment/sky reflection intensity (0.0 to 2.0)
   waterFresnel: 1.0,      // Fresnel grazing-angle sky reflection (0.0 to 2.5)
@@ -144,8 +149,25 @@ export const DEFAULT_SHIP_STATS = {
   largeBombSpeed: 4.4,    // Large bomb fish speed
   largeBombDamage: 44,    // Large bomb fish explosion damage
   largeBombBlastRadius: 12.5, // Large bomb fish blast radius
-  fishSchoolSpeed: 16.5,  // Fish school dart speed
+  fishSchoolSpeed: 11.5,  // Fish school forward leap speed (slower for readable arcs)
   fishSchoolDamage: 18,   // Fish school ram damage
+  fishSchoolSpawnDelay: 0.85, // Fish school bubble telegraph delay before surfacing & charging (s)
+  fishSchoolJumpHeight: 6.5,  // Peak leap height (m) — sail underneath when > 2.35m!
+  fishSchoolJumpPeriod: 1.8,  // Seconds per full leap arc (longer = slower, more hangtime)
+  fishSchoolMinCount: 5,      // Minimum fish per school set (variable 1..15)
+  fishSchoolMaxCount: 9,      // Maximum fish per school set (variable 1..15)
+  fishSchoolBubbleTrack: false, // Soft capped yaw tracking during early bubble delay (hard-locks before breach)
+  bulletTurtlePackSize: 3,    // Giant Carrier Turtles surfacing together (2-4)
+  bulletTurtleScale: 1.0,     // Visual & hitbox scale multiplier for Giant & Baby Turtles (0.5-2.5)
+  bulletTurtleDistance: 24,   // Swim-along orbit distance around the player ship (m)
+  bulletTurtleBabyCount: 6,   // Baby turtles arranged in an arc/circle on each back (3-12)
+  bulletTurtleSpreadDeg: 35,  // Half-angle fan spread in degrees (0 = straight, 35 = ±35° fan, 180 = full 360°)
+  bulletTurtleRingRadius: 2.6,// Launch ring radius of baby turtles on water (1.6-4.8)
+  bulletTurtleBabySpeed: 18.5,// Baby turtle skimming bullet speed (m/s)
+  bulletTurtleBabyDamage: 14, // Baby turtle collision damage
+  bulletTurtleCycles: 2,      // Reappear cycles with fresh baby turtles (1-5)
+  bulletTurtleLingerSec: 1.8, // Seconds Giant Turtles linger before diving (0.4-4.5)
+  bulletTurtleHp: 48,         // Giant Carrier Turtle HP (shootable to cancel/stop cycles)
   electricEelHp: 68,      // Jumping electric eel HP
   electricEelSpeed: 1.0,  // Jumping electric eel leap speed multiplier
   electricEelDamage: 24,  // Electric eel launch/landing AoE shock damage
@@ -154,6 +176,7 @@ export const DEFAULT_SHIP_STATS = {
   electricEelJumpRange: 28,    // Max leap distance (m)
   electricEelJumpHeight: 13.0, // Peak jump arc height (m)
   electricEelRestSec: 2.2,     // Seconds submerged between jumps
+  electricEelMinSpacing: 22,   // Minimum distance between Electric Eels in a cluster / crossing lane (m)
   sawSharkHp: 56,              // Circular Saw Shark HP
   sawSharkFovDeg: 50,          // Front vision cone angle in degrees (blind behind!)
   sawSharkViewRange: 34,       // Max vision cone range (m)
@@ -182,11 +205,16 @@ export const DEFAULT_SHIP_STATS = {
   enableOctopus: true,
   enableElectricEel: true,
   enableSawShark: true,
+  enableBulletTurtle: true,
   uberCargoCount: 8,      // Max free-floating cargo crates in Uber Delivery
   uberMaxCargo: 7,        // Base max cargo capacity player can tow (mission = maxCargo - 4)
   uberCargoSpacing: 4.6,  // Follow distance between towed cargo trailers
   uberCargoDrag: 0.035,   // Speed penalty per towed crate (0 - 0.12)
   uberCargoElasticity: 0,    // Spring elasticity of towed cargo chain (0 = rigid, 1 = bouncy)
+  uberCargoSwing: 0.55,      // Centrifugal whip/drift swing on turns (0 = strict follow, 1 = wide water-ski whip)
+  cargoWhipDamage: 55,       // Boosted cargo whip-slam & crescent wave damage
+  cargoWhipWaveEnabled: true,// Release a crescent Surf Wave off the tail crate when cracking the whip
+  cargoWhipWaveSize: 1.0,    // Scale of the released crescent Surf Wave (0.5 - 2.2)
   uberWaveInterval: 45,   // Seconds between hard enemy waves in Uber Delivery
   uberBoostDuration: 6.0, // Duration of Speed Boost pickup (seconds)
   uberBoostMult: 1.55,    // Speed multiplier while Speed Boost is active
@@ -197,10 +225,18 @@ export const DEFAULT_SHIP_STATS = {
   crazyMasterTime: 60,    // Crazy Delivery starting unified clock (s)
   crazyTimeMult: 1.28,    // Crazy Delivery contract timer multiplier
   crazyFlatBuffer: 10,    // Crazy Delivery flat safety buffer (s)
+  crazyDeliveryFireworks: true, // Launch 3D harbor fireworks on delivery completion
   crazyTopology: 'sphere',// Crazy Delivery topology ('sphere' | 'board')
   difficultyCurvesEnabled: true, // When false, all Difficulty Curves & unlock gates are bypassed (1.00x neutral)
   crazyUseDifficultyCurve: true, // When true, master Difficulty curve scales all Spawn Map clusters & overrides individual curves
   crazySpecialEvery: 2,   // Spawn a Special Mission on the Sea Chart every N deliveries
+  neonBeaconChargeSec: 15.0, // Seconds to charge a Neon Beacon inside its ring
+  neonOverdriveDuration: 9.0, // Base duration of Neon Overdrive (seconds)
+  neonComboWindow: 5.5,   // Seconds before Neon kill combo resets
+  neonFluxMult: 1.0,      // Multiplier on Neon Flux & Score gains
+  wakeBowlSpeed: 36.0,    // Bowled Bomb Fish shell speed (m/s)
+  wakeDizzySec: 7.5,      // Dizzy belly-up duration after splash/tap (s)
+  wakeEelTowSec: 28.0,    // Towed Electric Eel tether duration (s)
   crazyDefenseDuration: 28,// Island Defense siege duration (seconds)
   crazyDefenseHarborHp: 100,// Island Defense harbor HP pool
   crazySpikeClusters: 3,  // Crazy Delivery number of spike-wall clusters
@@ -210,10 +246,10 @@ export const DEFAULT_SHIP_STATS = {
   crazySwitchCount: 2,    // Crazy Delivery broadside switch buttons per cluster
   itemSpawnInterval: 4.5, // Seconds between item buoy spawns
   maxAmbientItems: 14,    // Max ambient item buoys on the ocean at once
-  monsterPrizeEveryN: 2,  // Every Nth spawned monster carries a grab-it-alive prize (in monsterLoot modes)
-  monsterPairGemChance: 0.85, // Probability (0-1) a Sea Gem spawns between close monsters (excluding fish schools)
+  monsterPrizeEveryN: 4,  // Every Nth spawned monster carries a grab-it-alive prize (in monsterLoot modes)
+  monsterPairGemChance: 0.42, // Probability (0-1) a Sea Gem spawns between close monsters (excluding fish schools)
   monsterPairGemDist: 38, // Max distance (m) between two monsters to pair a Sea Gem between them
-  monsterPairGemMax: 16,  // Max simultaneous active pair Sea Gems on the ocean
+  monsterPairGemMax: 8,   // Max simultaneous active pair Sea Gems on the ocean
   smallBombGemChance: 1.0,    // Per-type gem chance multiplier (0-1)
   largeBombGemChance: 1.0,    // Per-type gem chance multiplier (0-1)
   octopusGemChance: 1.0,      // Per-type gem chance multiplier (0-1)
@@ -226,6 +262,20 @@ export const DEFAULT_SHIP_STATS = {
   gemBarDecayRate: 2.2,   // % per second slow drain on Gem Gauge after grace period
   wheelFailChance: 0.15,  // Fraction (0-0.75) of main Treasure Wheel that is "BUST!" (Fail)
   gambleFailChance: 0.50, // Fraction (0-0.95) of Risk 2x Double-Down wheel that is "BUST!" (Fail)
+  wheelGodModePct: 0.09,  // Wheel real-estate % for God Mode (Invincible) item (0-0.60)
+  wheelGodModeDuration: 10, // Duration (s) of Wheel God Mode invincibility
+  wheelFixCargoPct: 0.09, // Wheel real-estate % for Fix Cargo Damage item (0-0.60)
+  wheelFillBoostPct: 0.10,// Wheel real-estate % for Fill Boost item (0-0.60)
+  wheelTimePct: 0.11,     // Wheel real-estate % for Bonus Time item (0-0.60)
+  wheelTimeAmount: 15,    // Seconds added by Wheel Bonus Time item
+  wheelMagnetPct: 0.06,   // Wheel real-estate % for Gem & Sea Magnet item (0-0.60)
+  wheelMagnetDuration: 14,// Duration (s) of Gem & Sea Magnet
+  wheelWaveClearPct: 0.06,// Wheel real-estate % for Shockwave Clear item (0-0.60)
+  wheelPerfectUpPct: 0.06,// Wheel real-estate % for Instant +1 Perfect Chain item (0-0.60)
+  wheelTailwindPct: 0.06, // Wheel real-estate % for Super Tailwind item (0-0.60)
+  wheelTailwindDuration: 10, // Duration (s) of Super Tailwind (+35% speed, zero cargo drag)
+  wheelFreezeClockPct: 0.06, // Wheel real-estate % for Freeze Clock item (0-0.60)
+  wheelFreezeClockDuration: 10, // Duration (s) of Freeze Clock (pauses Master + Bonus timers)
   enemyDropChance: 1.0,   // Probability (0-1) a sunk enemy ship drops an item
   weightRepair: 0.45,     // Spawn weight for Hull Timber (repair)
   weightWaveBomb: 0.35,   // Spawn weight for Wave Bomb
@@ -250,6 +300,8 @@ export const MODE_LABELS = {
   bomber: 'BOMBER SEA',
   uber: 'UBER DELIVERY',
   crazy: 'CRAZY DELIVERY',
+  neon: 'NEON MODE',
+  wake: 'WAKE THE WORLD',
 };
 
 // Optional per-mode default overrides (add new modes here!)
@@ -268,6 +320,23 @@ export const MODE_DEFAULT_OVERRIDES = {
     enemyCount: 7,
     uberCargoDrag: 0.025,
     uberCargoElasticity: 0,
+    uberCargoSwing: 0.55,
+  },
+  neon: {
+    worldScale: 2.2,
+    shipSpeed: 9.4,
+    turnRate: 2.4,
+    enemyCount: 6,
+    hitInvulnDuration: 3.5,
+  },
+  wake: {
+    worldScale: 1.9,
+    shipSpeed: 9.2,
+    turnRate: 2.6,
+    splashMinAngle: 16,
+    splashCooldown: 0.45,
+    hitInvulnDuration: 4.5,
+    enemyCount: 3,
   },
 };
 
@@ -352,6 +421,10 @@ export const MODE_CURVE_OVERRIDES = {
   },
   crazy: {
     difficulty: [1.0, 1.2, 1.4, 1.65, 1.9, 2.15, 2.4, 2.65, 2.85, 3.0],
+  },
+  neon: {
+    enemyHp: [1.0, 1.18, 1.38, 1.6, 1.85, 2.1, 2.35, 2.6, 2.85, 3.0],
+    enemySpeed: [1.0, 1.06, 1.12, 1.18, 1.25, 1.32, 1.38, 1.45, 1.52, 1.6],
   },
 };
 

@@ -34,6 +34,8 @@ export const DEBUG_SLIDER_KEYS = [
   'waterFoamScale',
   'waterSwellBlend',
   'waterFoamAmount',
+  'waterDepthPoolBlend',
+  'waterWaveNormalStrength',
   'waterSunGlare',
   'waterReflection',
   'waterFresnel',
@@ -72,6 +74,22 @@ export const DEBUG_SLIDER_KEYS = [
   'largeBombBlastRadius',
   'fishSchoolSpeed',
   'fishSchoolDamage',
+  'fishSchoolSpawnDelay',
+  'fishSchoolJumpHeight',
+  'fishSchoolJumpPeriod',
+  'fishSchoolMinCount',
+  'fishSchoolMaxCount',
+  'bulletTurtlePackSize',
+  'bulletTurtleScale',
+  'bulletTurtleDistance',
+  'bulletTurtleBabyCount',
+  'bulletTurtleSpreadDeg',
+  'bulletTurtleRingRadius',
+  'bulletTurtleBabySpeed',
+  'bulletTurtleBabyDamage',
+  'bulletTurtleCycles',
+  'bulletTurtleLingerSec',
+  'bulletTurtleHp',
   'electricEelHp',
   'electricEelSpeed',
   'electricEelDamage',
@@ -118,6 +136,9 @@ export const DEBUG_SLIDER_KEYS = [
   'uberCargoSpacing',
   'uberCargoDrag',
   'uberCargoElasticity',
+  'uberCargoSwing',
+  'cargoWhipDamage',
+  'cargoWhipWaveSize',
   'uberWaveInterval',
   'uberBoostDuration',
   'uberBoostMult',
@@ -135,6 +156,13 @@ export const DEBUG_SLIDER_KEYS = [
   'crazySpikeWallCount',
   'crazySpikeWallScale',
   'crazySwitchCount',
+  'neonBeaconChargeSec',
+  'neonOverdriveDuration',
+  'neonComboWindow',
+  'neonFluxMult',
+  'wakeBowlSpeed',
+  'wakeDizzySec',
+  'wakeEelTowSec',
   'itemSpawnInterval',
   'maxAmbientItems',
   'monsterPrizeEveryN',
@@ -151,6 +179,20 @@ export const DEBUG_SLIDER_KEYS = [
   'gemBarDecayRate',
   'wheelFailChance',
   'gambleFailChance',
+  'wheelGodModePct',
+  'wheelGodModeDuration',
+  'wheelFixCargoPct',
+  'wheelFillBoostPct',
+  'wheelTimePct',
+  'wheelTimeAmount',
+  'wheelMagnetPct',
+  'wheelMagnetDuration',
+  'wheelWaveClearPct',
+  'wheelPerfectUpPct',
+  'wheelTailwindPct',
+  'wheelTailwindDuration',
+  'wheelFreezeClockPct',
+  'wheelFreezeClockDuration',
   'enemyDropChance',
   'weightRepair',
   'weightWaveBomb',
@@ -162,6 +204,9 @@ const WATER_LAYER_TOGGLE_KEYS = [
   'waterSwellEnabled',
   'waterFoamEnabled',
   'waterGlareEnabled',
+  'waterDepthPoolsEnabled',
+  'waterWaveNormalsEnabled',
+  'waterCloudShadowEnabled',
   'coralReefEnabled',
 ];
 
@@ -173,6 +218,7 @@ const ENEMY_TOGGLE_KEYS = [
   'enableOctopus',
   'enableElectricEel',
   'enableSawShark',
+  'enableBulletTurtle',
 ];
 
 const ITEM_TOGGLE_MAP = {
@@ -203,6 +249,8 @@ function formatDebugVal(key, val) {
     key === 'waterFoamScale' ||
     key === 'waterSwellBlend' ||
     key === 'waterFoamAmount' ||
+    key === 'waterDepthPoolBlend' ||
+    key === 'waterWaveNormalStrength' ||
     key === 'waterSunGlare' ||
     key === 'waterReflection' ||
     key === 'waterFresnel' ||
@@ -224,16 +272,19 @@ function formatDebugVal(key, val) {
     key === 'uberBoostMult' ||
     key === 'uberTimeBufferMult' ||
     key === 'crazyTimeMult' ||
+    key === 'fishSchoolSpawnDelay' ||
     key === 'weightRepair' ||
     key === 'weightWaveBomb' ||
     key === 'ironcladPatternSpread' ||
-    key === 'ironcladFanSpread'
+    key === 'ironcladFanSpread' ||
+    key === 'neonFluxMult'
   ) {
     return val.toFixed(2);
   }
   if (
     key === 'uberCargoDrag' ||
     key === 'uberCargoElasticity' ||
+    key === 'uberCargoSwing' ||
     key === 'uberVipBonus' ||
     key === 'enemyDropChance' ||
     key === 'monsterPairGemChance' ||
@@ -243,7 +294,16 @@ function formatDebugVal(key, val) {
     key === 'electricEelGemChance' ||
     key === 'sawSharkGemChance' ||
     key === 'wheelFailChance' ||
-    key === 'gambleFailChance'
+    key === 'gambleFailChance' ||
+    key === 'wheelGodModePct' ||
+    key === 'wheelFixCargoPct' ||
+    key === 'wheelFillBoostPct' ||
+    key === 'wheelTimePct' ||
+    key === 'wheelMagnetPct' ||
+    key === 'wheelWaveClearPct' ||
+    key === 'wheelPerfectUpPct' ||
+    key === 'wheelTailwindPct' ||
+    key === 'wheelFreezeClockPct'
   ) {
     return `${Math.round(val * 100)}%`;
   }
@@ -515,6 +575,7 @@ export class DebugPanelController {
         document.getElementById('dbg-tab-ship')?.classList.toggle('hidden', target !== 'ship');
         document.getElementById('dbg-tab-obstacles')?.classList.toggle('hidden', target !== 'obstacles');
         document.getElementById('dbg-tab-monsters')?.classList.toggle('hidden', target !== 'monsters');
+        document.getElementById('dbg-tab-bulletfish')?.classList.toggle('hidden', target !== 'bulletfish');
         document.getElementById('dbg-tab-ships')?.classList.toggle('hidden', target !== 'ships');
         document.getElementById('dbg-tab-items')?.classList.toggle('hidden', target !== 'items');
       });
@@ -545,6 +606,8 @@ export class DebugPanelController {
           key === 'waterFoamScale' ||
           key === 'waterSwellBlend' ||
           key === 'waterFoamAmount' ||
+          key === 'waterDepthPoolBlend' ||
+          key === 'waterWaveNormalStrength' ||
           key === 'waterSunGlare' ||
           key === 'waterReflection' ||
           key === 'waterFresnel' ||
@@ -591,6 +654,10 @@ export class DebugPanelController {
           this.applyTurtleCountLive();
         } else if (key === 'icebergCount') {
           this.applyIcebergCountLive();
+        } else if (key === 'crazyMasterTime' && phase === 'playing' && mode === 'crazy' && crazyDelivery.active) {
+          crazyDelivery.masterTimeLeft = Math.max(5, val);
+          crazyDelivery.timeUpTriggered = false;
+          hud.pulseMetric('crazyTime');
         } else if (
           (key === 'crazySpikeClusters' ||
             key === 'crazySpikeClusterRadius' ||
@@ -612,7 +679,12 @@ export class DebugPanelController {
           player.isPlayer
         ) {
           player._rebuildAimGuides();
-        } else if (key === 'wheelFailChance' || key === 'gambleFailChance') {
+        } else if (
+          key === 'wheelFailChance' ||
+          key === 'gambleFailChance' ||
+          key.startsWith('wheel')
+        ) {
+          this._updateWheelShareSummary();
           this.ctx.onWheelChanceChanged?.();
         } else {
           this.applyMonsterSliderLive(key, val);
@@ -673,6 +745,9 @@ export class DebugPanelController {
       applyDebugCash(0);
       if (dbgUberCashEl) dbgUberCashEl.value = '0';
     });
+    document.getElementById('btn-dbg-wake-next')?.addEventListener('click', () => {
+      this.ctx.wakeWorld?.wakeNextShrineForDebug?.();
+    });
 
     // Toggles
     const autoSaveDebug = () => {
@@ -704,6 +779,18 @@ export class DebugPanelController {
     });
     document.getElementById('dbg-debugBlastGrid')?.addEventListener('change', (e) => {
       BASE_SHIP_STATS.debugBlastGrid = e.target.checked;
+      autoSaveDebug();
+    });
+    document.getElementById('dbg-crazyDeliveryFireworks')?.addEventListener('change', (e) => {
+      BASE_SHIP_STATS.crazyDeliveryFireworks = e.target.checked;
+      autoSaveDebug();
+    });
+    document.getElementById('dbg-fishSchoolBubbleTrack')?.addEventListener('change', (e) => {
+      BASE_SHIP_STATS.fishSchoolBubbleTrack = e.target.checked;
+      autoSaveDebug();
+    });
+    document.getElementById('dbg-cargoWhipWaveEnabled')?.addEventListener('change', (e) => {
+      BASE_SHIP_STATS.cargoWhipWaveEnabled = e.target.checked;
       autoSaveDebug();
     });
     document.getElementById('dbg-sawSharkPackAlert')?.addEventListener('change', (e) => {
@@ -749,6 +836,11 @@ export class DebugPanelController {
     document.getElementById('btn-spawn-ironclad')?.addEventListener('click', () => {
       if (this.ctx.getPhase() !== 'playing') return;
       this.ctx.spawnDebugEnemy('ironclad');
+    });
+    document.getElementById('btn-dbg-spawn-bullet-turtle')?.addEventListener('click', () => {
+      const player = this.ctx.getPlayer();
+      if (!player || !player.alive) return;
+      monsters.spawnBulletTurtlePack(player.position, player.position, { player });
     });
 
     for (const key of ENEMY_TOGGLE_KEYS) {
@@ -802,6 +894,7 @@ export class DebugPanelController {
       const mode = this.ctx.getMode();
       resetModeDebugStats(mode);
       this.syncInputs();
+      this.ctx.environment.syncWaterUniforms?.();
       this.applyWorldScaleLive();
       this.applyTurtleCountLive();
       this.applyIcebergCountLive();
@@ -960,12 +1053,39 @@ export class DebugPanelController {
     }
   }
 
+  _updateWheelShareSummary() {
+    const el = document.getElementById('val-wheelCashRemain');
+    if (!el) return;
+    const isCrazy = this.ctx.getMode() === 'crazy';
+    const clamp60 = (k, d) => Math.max(0, Math.min(0.60, Number(BASE_SHIP_STATS[k] ?? d)));
+    const bust = Math.max(0, Math.min(0.75, Number(BASE_SHIP_STATS.wheelFailChance ?? 0.15)));
+    const god = clamp60('wheelGodModePct', 0.09);
+    const fix = isCrazy ? clamp60('wheelFixCargoPct', 0.09) : 0;
+    const boost = clamp60('wheelFillBoostPct', 0.10);
+    const time = isCrazy ? clamp60('wheelTimePct', 0.11) : 0;
+    const magnet = clamp60('wheelMagnetPct', 0.06);
+    const wave = clamp60('wheelWaveClearPct', 0.06);
+    const perf = isCrazy ? clamp60('wheelPerfectUpPct', 0.06) : 0;
+    const tail = clamp60('wheelTailwindPct', 0.06);
+    const freeze = isCrazy ? clamp60('wheelFreezeClockPct', 0.06) : 0;
+    const used = bust + god + fix + boost + time + magnet + wave + perf + tail + freeze;
+    const remain = Math.max(0, 1 - used);
+    if (used > 1.005) {
+      el.textContent = `0% (scaled ${Math.round(used * 100)}%)`;
+      el.style.color = '#fb923c';
+    } else {
+      el.textContent = `${Math.round(remain * 100)}%`;
+      el.style.color = '#fde047';
+    }
+  }
+
   syncInputs() {
     const mode = this.ctx.getMode();
     const badge = document.getElementById('debug-mode-badge');
     if (badge) {
       badge.textContent = `DEBUG · ${MODE_LABELS[mode] || mode.toUpperCase()}`;
     }
+    this._updateWheelShareSummary();
     document.querySelectorAll('#debug-panel [data-modes]').forEach((el) => {
       const allowed = el.dataset.modes.split(/\s+/);
       el.classList.toggle('hidden', !allowed.includes(mode));
@@ -984,6 +1104,12 @@ export class DebugPanelController {
     if (godCheck) godCheck.checked = Boolean(BASE_SHIP_STATS.godMode);
     const gridCheck = document.getElementById('dbg-debugBlastGrid');
     if (gridCheck) gridCheck.checked = Boolean(BASE_SHIP_STATS.debugBlastGrid);
+    const fwCheck = document.getElementById('dbg-crazyDeliveryFireworks');
+    if (fwCheck) fwCheck.checked = BASE_SHIP_STATS.crazyDeliveryFireworks !== false;
+    const fsTrackCheck = document.getElementById('dbg-fishSchoolBubbleTrack');
+    if (fsTrackCheck) fsTrackCheck.checked = Boolean(BASE_SHIP_STATS.fishSchoolBubbleTrack);
+    const whipWaveCheck = document.getElementById('dbg-cargoWhipWaveEnabled');
+    if (whipWaveCheck) whipWaveCheck.checked = BASE_SHIP_STATS.cargoWhipWaveEnabled !== false;
     const packAlertCheck = document.getElementById('dbg-sawSharkPackAlert');
     if (packAlertCheck) packAlertCheck.checked = Boolean(BASE_SHIP_STATS.sawSharkPackAlert);
     const booCheck = document.getElementById('dbg-sawSharkBooMode');
@@ -1042,6 +1168,8 @@ export class DebugPanelController {
     this.ctx.monsters.syncToPlanetRadius();
     this.ctx.deliveryManager.syncWorldScale(ratio);
     this.ctx.crazyDelivery?.syncWorldScale?.(ratio, prevB);
+    this.ctx.neonMode?.syncWorldScale?.();
+    this.ctx.wakeWorld?.syncWorldScale?.();
     for (const s of this.ctx.getShips()) {
       s.syncToPlanetRadius();
     }
@@ -1087,6 +1215,22 @@ export class DebugPanelController {
     } else if (key === 'fishSchoolSpeed') {
       for (const fs of m.fishSchools || []) {
         if (fs.alive) fs.speed = val * (fs.speedMult || 1.0);
+      }
+    } else if (key === 'fishSchoolSpawnDelay') {
+      for (const fs of m.fishSchools || []) {
+        if (fs.alive) {
+          fs.windupTime = Math.max(0.2, val);
+          fs.maxAge = fs.windupTime + 11.5;
+        }
+      }
+    } else if (key === 'fishSchoolMinCount' || key === 'fishSchoolMaxCount') {
+      const lo = Math.min(BASE_SHIP_STATS.fishSchoolMinCount ?? 5, BASE_SHIP_STATS.fishSchoolMaxCount ?? 9);
+      const hi = Math.max(BASE_SHIP_STATS.fishSchoolMinCount ?? 5, BASE_SHIP_STATS.fishSchoolMaxCount ?? 9);
+      for (const fs of m.fishSchools || []) {
+        if (fs.alive && fs.age < fs.windupTime && (fs.schoolSize < lo || fs.schoolSize > hi)) {
+          fs.schoolSize = Math.max(lo, Math.min(hi, fs.schoolSize));
+          fs._layoutActiveFish?.();
+        }
       }
     } else if (key.startsWith('electricEel')) {
       for (const eel of m.electricEels || []) {
@@ -1142,7 +1286,7 @@ export class DebugPanelController {
     } else if (key === 'enableFishSchools') {
       if (!enabled) monsters.removeByType('fishSchool');
       else if (monsters.fishSchools.length === 0) {
-        monsters.spawnFishSchool(findSafeSpawnDir(player.position, 34, 52), player.position);
+        monsters.spawnFishSchool(findSafeSpawnDir(player.position, 34, 52), player.position, null, { player });
       }
     } else if (key === 'enableOctopus') {
       if (!enabled) monsters.removeByType('octopus');
@@ -1159,6 +1303,11 @@ export class DebugPanelController {
       else if ((monsters.sawSharks || []).length === 0) {
         const pack = Math.max(1, Math.round(BASE_SHIP_STATS.sawSharkPackSize ?? 3));
         monsters.spawnSawSharkCluster(findSafeSpawnDir(player.position, 26, 46), pack);
+      }
+    } else if (key === 'enableBulletTurtle') {
+      if (!enabled) monsters.removeByType('bulletTurtle');
+      else if ((monsters.bulletTurtles || []).length === 0) {
+        monsters.spawnBulletTurtlePack(player.position, player.position, { player });
       }
     }
   }

@@ -29,6 +29,18 @@ import {
   disposeSurfaceEmergence,
 } from './shared.js';
 
+const BOMB_BODY_GEO = new THREE.DodecahedronGeometry(1.15, 1);
+const BOMB_BELLY_GEO = new THREE.SphereGeometry(0.92, 10, 8);
+const BOMB_SPIKE_GEO = new THREE.ConeGeometry(0.22, 0.72, 5);
+const BOMB_EYE_GEO = new THREE.SphereGeometry(0.24, 8, 8);
+const BOMB_PUPIL_GEO = new THREE.SphereGeometry(0.11, 6, 6);
+const BOMB_TAIL_GEO = new THREE.ConeGeometry(0.62, 1.05, 4);
+BOMB_TAIL_GEO.rotateX(-Math.PI / 2);
+const BOMB_BELLY_MAT = toonMat(0xf2dfc1);
+const BOMB_SPIKE_MAT = toonMat(0x262e33);
+const BOMB_EYE_MAT = new THREE.MeshBasicMaterial({ color: 0xffe466 });
+const BOMB_PUPIL_MAT = new THREE.MeshBasicMaterial({ color: 0x1a1a1a });
+
 /**
  * 1 & 2. Small & Large Monster Bomb Fish
  * Swims toward player's boat; explodes on death or contact, damaging EVERYTHING nearby (including enemies!).
@@ -89,6 +101,9 @@ export class BombFish {
     this.alive = true;
     this.hitFlash = 0;
     this.stunTimer = 0;
+    this.dizzyBellyUp = false;
+    this.bowlState = null;
+    this.onWakeDamage = null;
     this.phase = Math.random() * Math.PI * 2;
 
     this.mesh = this._buildMesh();
@@ -110,7 +125,7 @@ export class BombFish {
     const spikeColor = 0x262e33;
 
     this.bodyMat = toonMat(bodyColor);
-    const body = new THREE.Mesh(new THREE.DodecahedronGeometry(1.15, 1), this.bodyMat);
+    const body = new THREE.Mesh(BOMB_BODY_GEO, this.bodyMat);
     body.scale.set(0.95, 0.9, 1.15);
     body.position.y = 0.85;
     body.castShadow = true;
@@ -118,14 +133,12 @@ export class BombFish {
     g.add(body);
 
     // Cream puffer belly
-    const belly = new THREE.Mesh(new THREE.SphereGeometry(0.92, 10, 8), toonMat(bellyColor));
+    const belly = new THREE.Mesh(BOMB_BELLY_GEO, BOMB_BELLY_MAT);
     belly.scale.set(0.95, 0.65, 1.05);
     belly.position.set(0, 0.52, 0.1);
     g.add(belly);
 
     // Naval-mine spikes jutting around body
-    const spikeGeo = new THREE.ConeGeometry(0.22, 0.72, 5);
-    const spikeMat = toonMat(spikeColor);
     const spikeDirs = [
       [0, 1, 0],
       [0.85, 0.5, 0.2],
@@ -137,28 +150,24 @@ export class BombFish {
     ];
     for (const [sx, sy, sz] of spikeDirs) {
       const v = new THREE.Vector3(sx, sy, sz).normalize();
-      const sp = new THREE.Mesh(spikeGeo, spikeMat);
+      const sp = new THREE.Mesh(BOMB_SPIKE_GEO, BOMB_SPIKE_MAT);
       sp.quaternion.setFromUnitVectors(UP_Y, v);
       sp.position.set(0, 0.85, 0).addScaledVector(v, 1.25);
       g.add(sp);
     }
 
     // Angry glowing yellow eyes
-    const eyeMat = new THREE.MeshBasicMaterial({ color: 0xffe466 });
-    const pupilMat = new THREE.MeshBasicMaterial({ color: 0x1a1a1a });
     for (const side of [-1, 1]) {
-      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.24, 8, 8), eyeMat);
+      const eye = new THREE.Mesh(BOMB_EYE_GEO, BOMB_EYE_MAT);
       eye.position.set(side * 0.54, 1.08, 0.96);
       g.add(eye);
-      const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.11, 6, 6), pupilMat);
+      const pupil = new THREE.Mesh(BOMB_PUPIL_GEO, BOMB_PUPIL_MAT);
       pupil.position.set(side * 0.56, 1.08, 1.15);
       g.add(pupil);
     }
 
     // Wiggling tail fin
-    const tailGeo = new THREE.ConeGeometry(0.62, 1.05, 4);
-    tailGeo.rotateX(-Math.PI / 2);
-    this.tail = new THREE.Mesh(tailGeo, toonMat(this.isLarge ? 0x9b3656 : 0xe05d44));
+    this.tail = new THREE.Mesh(BOMB_TAIL_GEO, toonMat(this.isLarge ? 0x9b3656 : 0xe05d44));
     this.tail.scale.set(0.32, 1.0, 1.0);
     this.tail.position.set(0, 0.85, -1.45);
     addInkEdges(this.tail);
@@ -218,7 +227,11 @@ export class BombFish {
     const bob = emerging ? 0 : Math.sin(time * 4.2 + this.phase) * 0.18;
     if (this.bodyGroup) {
       this.bodyGroup.visible = !this.emerge || this.emerge.state !== 'bubbling';
-      this.bodyGroup.position.y = emerging ? this.emerge.depthOffset : 0;
+      if (emerging) {
+        this.bodyGroup.position.y = this.emerge.depthOffset;
+      } else if (!this.dizzyBellyUp && !this.bowlState) {
+        this.bodyGroup.position.y = 0;
+      }
     }
     setSurfaceQuaternion(this.up, this.forward, this.surfaceQuat);
     if (isBoardMode()) {
@@ -233,6 +246,10 @@ export class BombFish {
 
   takeDamage(amount) {
     if (!this.alive) return false;
+    if (this.onWakeDamage && this.onWakeDamage(this, amount)) {
+      this.hitFlash = 0.18;
+      return false;
+    }
     this.hp -= amount;
     this.hitFlash = 0.18;
     if (this.hpBar) {
@@ -274,6 +291,32 @@ export class BombFish {
       if (st === 'rising') return;
     }
 
+    if (this.bowlState) {
+      const bs = this.bowlState;
+      const step = bs.speed * dt;
+      advanceWorldPose(this.position, this.up, bs.dir, step, 3.2, false);
+      this.forward.copy(bs.dir);
+      bs.traveled += step;
+      if (this.bodyGroup) {
+        this.bodyGroup.rotation.z = Math.PI;
+        this.bodyGroup.rotation.y += dt * 16;
+        this.bodyGroup.position.y = 1.65;
+      }
+      if (this.stunVisual) this.stunVisual.visible = false;
+      this._syncTransform(time);
+      if (bs.onStep?.(this, dt) || bs.traveled >= bs.maxDist) {
+        this.bowlState = null;
+        this.dizzyBellyUp = false;
+        if (this.bodyGroup) {
+          this.bodyGroup.rotation.set(0, 0, 0);
+          this.bodyGroup.position.y = 0;
+        }
+        this.alive = false;
+        onExplode(this);
+      }
+      return;
+    }
+
     if (this.stunTimer > 0) {
       this.stunTimer = Math.max(0, this.stunTimer - dt);
       if (this.stunVisual) {
@@ -281,10 +324,21 @@ export class BombFish {
         this.stunVisual.rotation.y = time * 5.5;
       }
       this._syncTransform(time);
-      this.mesh.rotateZ(Math.sin(time * 15 + this.phase) * 0.24);
+      if (this.dizzyBellyUp && this.bodyGroup) {
+        this.bodyGroup.rotation.z = Math.PI;
+        this.bodyGroup.position.y = 1.65;
+      }
+      this.mesh.rotateZ(Math.sin(time * (this.dizzyBellyUp ? 12 : 15) + this.phase) * (this.dizzyBellyUp ? 0.22 : 0.24));
       return;
-    } else if (this.stunVisual && this.stunVisual.visible) {
-      this.stunVisual.visible = false;
+    } else {
+      if (this.stunVisual && this.stunVisual.visible) this.stunVisual.visible = false;
+      if (this.dizzyBellyUp) {
+        this.dizzyBellyUp = false;
+        if (this.bodyGroup) {
+          this.bodyGroup.rotation.set(0, 0, 0);
+          this.bodyGroup.position.y = 0;
+        }
+      }
     }
 
     // Steer toward harbor siege target (unless player ship is nearby, then aggro player!)
@@ -426,6 +480,13 @@ export class BombFish {
     this.harborTarget = null;
     this.spawnSlot = null;
     this.spawnCluster = null;
+    this.dizzyBellyUp = false;
+    this.bowlState = null;
+    this.onWakeDamage = null;
+    if (this.bodyGroup) {
+      this.bodyGroup.rotation.set(0, 0, 0);
+      this.bodyGroup.position.y = 0;
+    }
     this.mesh.visible = false;
     if (this.stunVisual) this.stunVisual.visible = false;
     if (this.emerge?.group) this.emerge.group.visible = false;
@@ -477,6 +538,13 @@ export class BombFish {
     this.alive = true;
     this.hitFlash = 0;
     this.stunTimer = 0;
+    this.dizzyBellyUp = false;
+    this.bowlState = null;
+    this.onWakeDamage = null;
+    if (this.bodyGroup) {
+      this.bodyGroup.rotation.set(0, 0, 0);
+      this.bodyGroup.position.y = 0;
+    }
     this.phase = Math.random() * Math.PI * 2;
     this.orbitDir = Math.random() < 0.5 ? 1 : -1;
     if (this.stunVisual) this.stunVisual.visible = false;

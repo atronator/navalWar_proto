@@ -123,9 +123,28 @@
               <span class="crazy-metric-row"><span class="crazy-ico">🧭</span><span id="crazy-master-time" class="score-val yellow">60s</span></span>
             </div>
             <div class="divider"></div>
-            <div class="score-block" title="Sink enemy ships (+0.35x) &amp; monsters (+0.15x–0.50x) during contracts to multiply Cash!">
-              <span class="score-label">HUNT</span>
-              <span class="crazy-metric-row"><span class="crazy-ico">⚓</span><span id="crazy-hunt-mult" class="score-val green">1.0×</span></span>
+            <div class="score-block crazy-gem-block" id="crazy-gem-ring" title="Collect Sea Gems from monsters, Electric Eel arcs &amp; Spike Walls before it drains to spin the Treasure Wheel!">
+              <div class="crazy-gem-dial">
+                <svg class="crazy-gem-svg" viewBox="0 0 44 44" aria-hidden="true">
+                  <defs>
+                    <linearGradient id="crazyGemGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                      <stop offset="0%" stop-color="#22d3ee" />
+                      <stop offset="55%" stop-color="#a855f7" />
+                      <stop offset="100%" stop-color="#facc15" />
+                    </linearGradient>
+                  </defs>
+                  <circle class="crazy-gem-track" cx="22" cy="22" r="17.5" />
+                  <circle id="crazy-gem-arc" class="crazy-gem-arc" cx="22" cy="22" r="17.5" stroke-dasharray="109.96" stroke-dashoffset="109.96" />
+                  <g class="crazy-gem-ticks">
+                    <line x1="22" y1="2.5" x2="22" y2="6.5" />
+                    <line x1="41.5" y1="22" x2="37.5" y2="22" />
+                    <line x1="22" y1="41.5" x2="22" y2="37.5" />
+                    <line x1="2.5" y1="22" x2="6.5" y2="22" />
+                  </g>
+                </svg>
+                <span class="crazy-gem-ico">💎</span>
+                <span id="crazy-gem-pct" class="crazy-gem-pct">0%</span>
+              </div>
             </div>
             <div class="divider"></div>
             <div class="score-block">
@@ -133,10 +152,61 @@
               <span class="crazy-metric-row"><span class="crazy-ico">📦</span><span id="crazy-deliveries" class="score-val">0</span></span>
             </div>
             <div class="divider"></div>
-            <div class="score-block">
+            <div class="score-block crazy-perfect-block" id="crazy-perfect-block" title="Consecutive no-damage deliveries add +15% bonus per chain (+15%, +30%, +45%...)">
+              <span class="score-label">PERFECT</span>
+              <span class="crazy-metric-row"><span class="crazy-ico">✨</span><span id="crazy-perfect-mult" class="score-val">+0%</span></span>
+            </div>
+            <div class="divider"></div>
+            <div class="score-block" id="crazy-cash-block">
               <span class="score-label">CASH</span>
               <span class="crazy-metric-row"><span class="crazy-ico">🪙</span><span id="crazy-cash" class="score-val yellow">$0</span></span>
             </div>
+          </div>
+
+          <div class="hud-card scoreboard neon-scoreboard hidden" id="scoreboard-neon">
+            <div class="score-block">
+              <span class="score-label">SECTOR</span>
+              <span id="neon-sector" class="score-val neon-cyan">1</span>
+            </div>
+            <div class="divider"></div>
+            <div class="score-block">
+              <span class="score-label">BEACONS</span>
+              <span id="neon-beacons" class="score-val neon-magenta">0/3</span>
+            </div>
+            <div class="divider"></div>
+            <div class="score-block neon-combo-block">
+              <span class="score-label">COMBO</span>
+              <span id="neon-combo" class="score-val neon-combo-val">×0</span>
+              <div class="neon-combo-track"><div id="neon-combo-fill" class="neon-combo-fill" style="width: 0%"></div></div>
+            </div>
+            <div class="divider"></div>
+            <div class="score-block">
+              <span class="score-label">SCORE</span>
+              <span id="neon-score" class="score-val neon-gold">0</span>
+            </div>
+          </div>
+
+          <button id="neon-overdrive-bar" type="button" class="hud-card neon-overdrive-bar hidden" title="Press F / Shift or click when full to unleash Neon Overdrive!">
+            <div id="neon-overdrive-fill" class="neon-overdrive-fill" style="width: 0%"></div>
+            <span id="neon-overdrive-text" class="neon-overdrive-text">⚡ OVERDRIVE 0%</span>
+          </button>
+
+          <div class="hud-card scoreboard wake-scoreboard hidden" id="scoreboard-wake">
+            <div class="score-block">
+              <span class="score-label">ISLANDS</span>
+              <span id="wake-islands" class="score-val wake-gold">0/5</span>
+            </div>
+            <div class="divider"></div>
+            <div class="score-block">
+              <span class="score-label">TRICKS</span>
+              <span id="wake-tricks" class="score-val wake-aqua">0</span>
+            </div>
+            <div class="divider"></div>
+            <div class="score-block">
+              <span class="score-label">TIME</span>
+              <span id="wake-time" class="score-val">0:00</span>
+            </div>
+            <span id="wake-tow-chip" class="wake-tow-chip hidden">⚡ EEL</span>
           </div>
 
           <div id="gem-gauge-bar" class="hud-card gem-gauge-bar hidden" title="Collect Sea Gems from monsters, Electric Eel arcs &amp; rotating Spike Walls before it drains to spin the Treasure Wheel!">
@@ -388,6 +458,18 @@
           <span id="crazy-special-val" class="crazy-special-val">100 / 100</span>
         </div>
 
+        <div id="neon-objective-bar" class="hud-card neon-objective-bar hidden">
+          <span id="neon-objective-label" class="neon-objective-label">⚡ BEACON</span>
+          <div class="neon-objective-track">
+            <div id="neon-objective-fill" class="neon-objective-fill" style="width: 0%"></div>
+          </div>
+          <span id="neon-objective-val" class="neon-objective-val">0%</span>
+        </div>
+
+        <div id="wake-hint-bar" class="hud-card wake-hint-bar hidden">
+          <span id="wake-hint-text"></span>
+        </div>
+
         <div class="hud-card top-actions">
           <button id="btn-hud-tutorial" class="icon-btn" title="How to Play Tutorial Video">🎬</button>
           <button id="btn-save-cam" class="icon-btn" title="Save Current Camera Angle as Default">📌</button>
@@ -409,6 +491,7 @@
           <button class="dbg-tab" data-tab="ship">SHIP</button>
           <button class="dbg-tab" data-tab="obstacles">OBSTACLES</button>
           <button class="dbg-tab" data-tab="monsters">MONSTERS</button>
+          <button class="dbg-tab" data-tab="bulletfish">BULLET FISH</button>
           <button class="dbg-tab" data-tab="ships">ENEMY SHIPS</button>
           <button class="dbg-tab" data-tab="items">ITEMS</button>
           <button class="dbg-tab" data-tab="curves">CURVES</button>
@@ -485,6 +568,25 @@
             <input type="range" id="dbg-uberCargoElasticity" min="0" max="1" step="0.05" value="0" />
             <span class="dbg-val" id="val-uberCargoElasticity">0%</span>
           </label>
+          <label class="dbg-row" data-modes="uber crazy">
+            <span>Cargo Swing</span>
+            <input type="range" id="dbg-uberCargoSwing" min="0" max="1" step="0.05" value="0.55" />
+            <span class="dbg-val" id="val-uberCargoSwing">55%</span>
+          </label>
+          <label class="dbg-check" data-modes="crazy">
+            <input type="checkbox" id="dbg-cargoWhipWaveEnabled" checked />
+            <span>Whip Wave Cast (Surf Wave)</span>
+          </label>
+          <label class="dbg-row" data-modes="crazy">
+            <span>Whip Damage</span>
+            <input type="range" id="dbg-cargoWhipDamage" min="15" max="150" step="5" value="55" />
+            <span class="dbg-val" id="val-cargoWhipDamage">55</span>
+          </label>
+          <label class="dbg-row" data-modes="crazy">
+            <span>Whip Wave Size</span>
+            <input type="range" id="dbg-cargoWhipWaveSize" min="0.5" max="2.2" step="0.1" value="1.0" />
+            <span class="dbg-val" id="val-cargoWhipWaveSize">1.0</span>
+          </label>
           <label class="dbg-row" data-modes="uber">
             <span>VIP Bonus</span>
             <input type="range" id="dbg-uberVipBonus" min="0.1" max="1.0" step="0.05" value="0.30" />
@@ -514,8 +616,8 @@
             </select>
           </label>
           <label class="dbg-row" data-modes="crazy">
-            <span>Start Time (s)</span>
-            <input type="range" id="dbg-crazyMasterTime" min="30" max="180" step="5" value="60" />
+            <span>Initial Time (s)</span>
+            <input type="range" id="dbg-crazyMasterTime" min="15" max="300" step="5" value="60" />
             <span class="dbg-val" id="val-crazyMasterTime">60</span>
           </label>
           <label class="dbg-row" data-modes="crazy">
@@ -528,6 +630,10 @@
             <input type="range" id="dbg-crazyFlatBuffer" min="0" max="30" step="1" value="10" />
             <span class="dbg-val" id="val-crazyFlatBuffer">10</span>
           </label>
+          <label class="dbg-check" data-modes="crazy">
+            <input type="checkbox" id="dbg-crazyDeliveryFireworks" checked />
+            <span>Delivery Fireworks</span>
+          </label>
           <label class="dbg-row" data-modes="crazy">
             <span>Special Every</span>
             <input type="range" id="dbg-crazySpecialEvery" min="1" max="5" step="1" value="2" />
@@ -538,6 +644,47 @@
             <input type="range" id="dbg-crazyDefenseDuration" min="15" max="60" step="5" value="28" />
             <span class="dbg-val" id="val-crazyDefenseDuration">28</span>
           </label>
+          <div class="dbg-section-title" data-modes="neon">NEON MODE</div>
+          <label class="dbg-row" data-modes="neon">
+            <span>Beacon Sec</span>
+            <input type="range" id="dbg-neonBeaconChargeSec" min="5" max="35" step="1" value="15" />
+            <span class="dbg-val" id="val-neonBeaconChargeSec">15</span>
+          </label>
+          <label class="dbg-row" data-modes="neon">
+            <span>Overdrive (s)</span>
+            <input type="range" id="dbg-neonOverdriveDuration" min="4" max="20" step="0.5" value="9.0" />
+            <span class="dbg-val" id="val-neonOverdriveDuration">9.0</span>
+          </label>
+          <label class="dbg-row" data-modes="neon">
+            <span>Combo Win (s)</span>
+            <input type="range" id="dbg-neonComboWindow" min="2.5" max="12" step="0.5" value="5.5" />
+            <span class="dbg-val" id="val-neonComboWindow">5.5</span>
+          </label>
+          <label class="dbg-row" data-modes="neon">
+            <span>Flux Mult</span>
+            <input type="range" id="dbg-neonFluxMult" min="0.5" max="3.0" step="0.1" value="1.0" />
+            <span class="dbg-val" id="val-neonFluxMult">1.00</span>
+          </label>
+          <div class="dbg-section-title" data-modes="wake">WAKE THE WORLD</div>
+          <label class="dbg-row" data-modes="wake">
+            <span>Bowl Speed</span>
+            <input type="range" id="dbg-wakeBowlSpeed" min="16" max="60" step="2" value="36" />
+            <span class="dbg-val" id="val-wakeBowlSpeed">36</span>
+          </label>
+          <label class="dbg-row" data-modes="wake">
+            <span>Dizzy (s)</span>
+            <input type="range" id="dbg-wakeDizzySec" min="3" max="15" step="0.5" value="7.5" />
+            <span class="dbg-val" id="val-wakeDizzySec">7.5</span>
+          </label>
+          <label class="dbg-row" data-modes="wake">
+            <span>Eel Tow (s)</span>
+            <input type="range" id="dbg-wakeEelTowSec" min="10" max="60" step="2" value="28" />
+            <span class="dbg-val" id="val-wakeEelTowSec">28</span>
+          </label>
+          <div class="dbg-row" data-modes="wake">
+            <span>Debug Toy</span>
+            <button type="button" id="btn-dbg-wake-next" class="dbg-mini-btn" style="flex:1;white-space:nowrap">☀️ Wake Next</button>
+          </div>
         </div>
 
         <div class="debug-body hidden" id="dbg-tab-ocean">
@@ -562,6 +709,18 @@
             <label class="dbg-check compact">
               <input type="checkbox" id="dbg-waterGlareEnabled" checked />
               <span>Glare / Reflect</span>
+            </label>
+            <label class="dbg-check compact">
+              <input type="checkbox" id="dbg-waterDepthPoolsEnabled" />
+              <span>Depth Pools</span>
+            </label>
+            <label class="dbg-check compact">
+              <input type="checkbox" id="dbg-waterWaveNormalsEnabled" checked />
+              <span>Wave Normals</span>
+            </label>
+            <label class="dbg-check compact">
+              <input type="checkbox" id="dbg-waterCloudShadowEnabled" checked />
+              <span>Cloud Shadows</span>
             </label>
           </div>
           <div class="dbg-section-title">PATTERN &amp; FOAM</div>
@@ -594,6 +753,16 @@
             <span>Foam Blend</span>
             <input type="range" id="dbg-waterFoamAmount" min="0.0" max="2.0" step="0.05" value="1.0" />
             <span class="dbg-val" id="val-waterFoamAmount">1.00</span>
+          </label>
+          <label class="dbg-row">
+            <span>Depth Pools</span>
+            <input type="range" id="dbg-waterDepthPoolBlend" min="0.0" max="2.0" step="0.05" value="0.0" />
+            <span class="dbg-val" id="val-waterDepthPoolBlend">0</span>
+          </label>
+          <label class="dbg-row">
+            <span>Wave Normals</span>
+            <input type="range" id="dbg-waterWaveNormalStrength" min="0.0" max="2.0" step="0.05" value="1.0" />
+            <span class="dbg-val" id="val-waterWaveNormalStrength">1.00</span>
           </label>
           <div class="dbg-section-title">GLARE &amp; REFLECTION</div>
           <label class="dbg-row">
@@ -707,7 +876,7 @@
             <input type="range" id="dbg-reloadTime" min="0.4" max="5.0" step="0.1" value="2.6" />
             <span class="dbg-val" id="val-reloadTime">2.6</span>
           </label>
-          <label class="dbg-row" data-modes="skirmish solo uber">
+          <label class="dbg-row" data-modes="skirmish solo uber neon wake">
             <span>Blast Size</span>
             <input type="range" id="dbg-blastRadius" min="2.0" max="12.0" step="0.2" value="4.2" />
             <span class="dbg-val" id="val-blastRadius">4.2</span>
@@ -850,13 +1019,42 @@
           <div class="dbg-enemy-pane hidden" data-spawn-pane="fishSchool">
             <label class="dbg-row">
               <span>Dart Speed</span>
-              <input type="range" id="dbg-fishSchoolSpeed" min="6" max="30" step="0.5" value="16.5" />
-              <span class="dbg-val" id="val-fishSchoolSpeed">16.5</span>
+              <input type="range" id="dbg-fishSchoolSpeed" min="4" max="30" step="0.5" value="11.5" />
+              <span class="dbg-val" id="val-fishSchoolSpeed">11.5</span>
+            </label>
+            <label class="dbg-row">
+              <span>Jump Height</span>
+              <input type="range" id="dbg-fishSchoolJumpHeight" min="1.0" max="16.0" step="0.5" value="6.5" />
+              <span class="dbg-val" id="val-fishSchoolJumpHeight">6.5</span>
+            </label>
+            <label class="dbg-row">
+              <span>Jump Cycle (s)</span>
+              <input type="range" id="dbg-fishSchoolJumpPeriod" min="0.6" max="4.0" step="0.1" value="1.8" />
+              <span class="dbg-val" id="val-fishSchoolJumpPeriod">1.8</span>
             </label>
             <label class="dbg-row">
               <span>Ram Dmg</span>
               <input type="range" id="dbg-fishSchoolDamage" min="4" max="50" step="1" value="18" />
               <span class="dbg-val" id="val-fishSchoolDamage">18</span>
+            </label>
+            <label class="dbg-row">
+              <span>Min Fish</span>
+              <input type="range" id="dbg-fishSchoolMinCount" min="1" max="15" step="1" value="5" />
+              <span class="dbg-val" id="val-fishSchoolMinCount">5</span>
+            </label>
+            <label class="dbg-row">
+              <span>Max Fish</span>
+              <input type="range" id="dbg-fishSchoolMaxCount" min="1" max="15" step="1" value="9" />
+              <span class="dbg-val" id="val-fishSchoolMaxCount">9</span>
+            </label>
+            <label class="dbg-row">
+              <span>Spawn Delay (s)</span>
+              <input type="range" id="dbg-fishSchoolSpawnDelay" min="0.2" max="4.0" step="0.05" value="0.85" />
+              <span class="dbg-val" id="val-fishSchoolSpawnDelay">0.85</span>
+            </label>
+            <label class="dbg-check">
+              <input type="checkbox" id="dbg-fishSchoolBubbleTrack" />
+              <span>Bubble Track (Aim During Delay)</span>
             </label>
           </div>
 
@@ -1006,6 +1204,73 @@
           </div>
         </div>
 
+        <div class="debug-body hidden" id="dbg-tab-bulletfish">
+          <div class="dbg-section-title">🐢 GIANT CARRIER TURTLES</div>
+          <label class="dbg-check">
+            <input type="checkbox" id="dbg-enableBulletTurtle" checked />
+            <span>Enable Giant Carrier Turtles</span>
+          </label>
+          <label class="dbg-row">
+            <span>Pack Size</span>
+            <input type="range" id="dbg-bulletTurtlePackSize" min="2" max="4" step="1" value="3" />
+            <span class="dbg-val" id="val-bulletTurtlePackSize">3</span>
+          </label>
+          <label class="dbg-row">
+            <span>Turtle Scale</span>
+            <input type="range" id="dbg-bulletTurtleScale" min="0.5" max="2.5" step="0.1" value="1.0" />
+            <span class="dbg-val" id="val-bulletTurtleScale">1.0</span>
+          </label>
+          <label class="dbg-row">
+            <span>Ship Dist (m)</span>
+            <input type="range" id="dbg-bulletTurtleDistance" min="12" max="55" step="1" value="24" />
+            <span class="dbg-val" id="val-bulletTurtleDistance">24</span>
+          </label>
+          <label class="dbg-row">
+            <span>Babies / Turtle</span>
+            <input type="range" id="dbg-bulletTurtleBabyCount" min="3" max="12" step="1" value="6" />
+            <span class="dbg-val" id="val-bulletTurtleBabyCount">6</span>
+          </label>
+          <label class="dbg-row">
+            <span>Spread (±°)</span>
+            <input type="range" id="dbg-bulletTurtleSpreadDeg" min="0" max="180" step="5" value="35" />
+            <span class="dbg-val" id="val-bulletTurtleSpreadDeg">35</span>
+          </label>
+          <label class="dbg-row">
+            <span>Ring Radius</span>
+            <input type="range" id="dbg-bulletTurtleRingRadius" min="1.6" max="4.8" step="0.2" value="2.6" />
+            <span class="dbg-val" id="val-bulletTurtleRingRadius">2.6</span>
+          </label>
+          <label class="dbg-row">
+            <span>Baby Speed</span>
+            <input type="range" id="dbg-bulletTurtleBabySpeed" min="10" max="32" step="0.5" value="18.5" />
+            <span class="dbg-val" id="val-bulletTurtleBabySpeed">18.5</span>
+          </label>
+          <label class="dbg-row">
+            <span>Baby Damage</span>
+            <input type="range" id="dbg-bulletTurtleBabyDamage" min="4" max="35" step="1" value="14" />
+            <span class="dbg-val" id="val-bulletTurtleBabyDamage">14</span>
+          </label>
+          <label class="dbg-row">
+            <span>Reappear (N)</span>
+            <input type="range" id="dbg-bulletTurtleCycles" min="1" max="5" step="1" value="2" />
+            <span class="dbg-val" id="val-bulletTurtleCycles">2</span>
+          </label>
+          <label class="dbg-row">
+            <span>Linger (s)</span>
+            <input type="range" id="dbg-bulletTurtleLingerSec" min="0.4" max="4.5" step="0.1" value="1.8" />
+            <span class="dbg-val" id="val-bulletTurtleLingerSec">1.8</span>
+          </label>
+          <label class="dbg-row">
+            <span>Turtle HP</span>
+            <input type="range" id="dbg-bulletTurtleHp" min="20" max="120" step="4" value="48" />
+            <span class="dbg-val" id="val-bulletTurtleHp">48</span>
+          </label>
+          <div class="dbg-row" style="margin-top:6px">
+            <span>Test Spawn</span>
+            <button type="button" id="btn-dbg-spawn-bullet-turtle" class="dbg-mini-btn" style="flex:1">🐢 Spawn Turtle Pack</button>
+          </div>
+        </div>
+
         <div class="debug-body hidden" id="dbg-tab-obstacles">
           <div class="dbg-section-title" data-modes="crazy">SPAWN MAP OBSTACLES</div>
           <div class="dbg-subtabs" id="dbg-subtabs-obstacles" data-modes="crazy"></div>
@@ -1047,13 +1312,13 @@
           </label>
           <label class="dbg-row" data-modes="skirmish crazy">
             <span>Prize Every N</span>
-            <input type="range" id="dbg-monsterPrizeEveryN" min="1" max="10" step="1" value="2" />
-            <span class="dbg-val" id="val-monsterPrizeEveryN">2</span>
+            <input type="range" id="dbg-monsterPrizeEveryN" min="1" max="10" step="1" value="4" />
+            <span class="dbg-val" id="val-monsterPrizeEveryN">4</span>
           </label>
           <label class="dbg-row" data-modes="skirmish crazy">
             <span>Pair Gem %</span>
-            <input type="range" id="dbg-monsterPairGemChance" min="0" max="1" step="0.05" value="0.85" />
-            <span class="dbg-val" id="val-monsterPairGemChance">85%</span>
+            <input type="range" id="dbg-monsterPairGemChance" min="0" max="1" step="0.05" value="0.40" />
+            <span class="dbg-val" id="val-monsterPairGemChance">40%</span>
           </label>
           <label class="dbg-row" data-modes="skirmish crazy">
             <span>Pair Dist (m)</span>
@@ -1062,8 +1327,8 @@
           </label>
           <label class="dbg-row" data-modes="skirmish crazy">
             <span>Max Pair Gems</span>
-            <input type="range" id="dbg-monsterPairGemMax" min="0" max="48" step="1" value="16" />
-            <span class="dbg-val" id="val-monsterPairGemMax">16</span>
+            <input type="range" id="dbg-monsterPairGemMax" min="0" max="48" step="1" value="8" />
+            <span class="dbg-val" id="val-monsterPairGemMax">8</span>
           </label>
           <label class="dbg-row" data-modes="skirmish crazy">
             <span>Power-Up Cap</span>
@@ -1083,7 +1348,7 @@
           <div class="dbg-section-title" data-modes="skirmish crazy">TREASURE WHEEL</div>
           <label class="dbg-row" data-modes="skirmish crazy">
             <span>Wheel Bust %</span>
-            <input type="range" id="dbg-wheelFailChance" min="0" max="0.75" step="0.05" value="0.15" />
+            <input type="range" id="dbg-wheelFailChance" min="0" max="0.75" step="0.01" value="0.15" />
             <span class="dbg-val" id="val-wheelFailChance">15%</span>
           </label>
           <label class="dbg-row" data-modes="skirmish crazy">
@@ -1091,6 +1356,80 @@
             <input type="range" id="dbg-gambleFailChance" min="0" max="0.95" step="0.05" value="0.50" />
             <span class="dbg-val" id="val-gambleFailChance">50%</span>
           </label>
+          <label class="dbg-row" data-modes="skirmish crazy">
+            <span>God Mode %</span>
+            <input type="range" id="dbg-wheelGodModePct" min="0" max="0.60" step="0.01" value="0.12" />
+            <span class="dbg-val" id="val-wheelGodModePct">12%</span>
+          </label>
+          <label class="dbg-row" data-modes="skirmish crazy">
+            <span>God Mode (s)</span>
+            <input type="range" id="dbg-wheelGodModeDuration" min="3" max="30" step="1" value="10" />
+            <span class="dbg-val" id="val-wheelGodModeDuration">10</span>
+          </label>
+          <label class="dbg-row" data-modes="crazy">
+            <span>Fix Cargo %</span>
+            <input type="range" id="dbg-wheelFixCargoPct" min="0" max="0.60" step="0.01" value="0.14" />
+            <span class="dbg-val" id="val-wheelFixCargoPct">14%</span>
+          </label>
+          <label class="dbg-row" data-modes="skirmish crazy">
+            <span>Fill Boost %</span>
+            <input type="range" id="dbg-wheelFillBoostPct" min="0" max="0.60" step="0.01" value="0.16" />
+            <span class="dbg-val" id="val-wheelFillBoostPct">16%</span>
+          </label>
+          <label class="dbg-row" data-modes="crazy">
+            <span>Time Item %</span>
+            <input type="range" id="dbg-wheelTimePct" min="0" max="0.60" step="0.01" value="0.18" />
+            <span class="dbg-val" id="val-wheelTimePct">18%</span>
+          </label>
+          <label class="dbg-row" data-modes="crazy">
+            <span>Time Gain (s)</span>
+            <input type="range" id="dbg-wheelTimeAmount" min="5" max="60" step="1" value="15" />
+            <span class="dbg-val" id="val-wheelTimeAmount">15</span>
+          </label>
+          <label class="dbg-row" data-modes="skirmish crazy">
+            <span>Magnet %</span>
+            <input type="range" id="dbg-wheelMagnetPct" min="0" max="0.60" step="0.01" value="0.06" />
+            <span class="dbg-val" id="val-wheelMagnetPct">6%</span>
+          </label>
+          <label class="dbg-row" data-modes="skirmish crazy">
+            <span>Magnet (s)</span>
+            <input type="range" id="dbg-wheelMagnetDuration" min="4" max="30" step="1" value="14" />
+            <span class="dbg-val" id="val-wheelMagnetDuration">14</span>
+          </label>
+          <label class="dbg-row" data-modes="skirmish crazy">
+            <span>Wave Clear %</span>
+            <input type="range" id="dbg-wheelWaveClearPct" min="0" max="0.60" step="0.01" value="0.06" />
+            <span class="dbg-val" id="val-wheelWaveClearPct">6%</span>
+          </label>
+          <label class="dbg-row" data-modes="crazy">
+            <span>Perfect +1 %</span>
+            <input type="range" id="dbg-wheelPerfectUpPct" min="0" max="0.60" step="0.01" value="0.06" />
+            <span class="dbg-val" id="val-wheelPerfectUpPct">6%</span>
+          </label>
+          <label class="dbg-row" data-modes="skirmish crazy">
+            <span>Tailwind %</span>
+            <input type="range" id="dbg-wheelTailwindPct" min="0" max="0.60" step="0.01" value="0.06" />
+            <span class="dbg-val" id="val-wheelTailwindPct">6%</span>
+          </label>
+          <label class="dbg-row" data-modes="skirmish crazy">
+            <span>Tailwind (s)</span>
+            <input type="range" id="dbg-wheelTailwindDuration" min="4" max="30" step="1" value="10" />
+            <span class="dbg-val" id="val-wheelTailwindDuration">10</span>
+          </label>
+          <label class="dbg-row" data-modes="crazy">
+            <span>Freeze Clk %</span>
+            <input type="range" id="dbg-wheelFreezeClockPct" min="0" max="0.60" step="0.01" value="0.06" />
+            <span class="dbg-val" id="val-wheelFreezeClockPct">6%</span>
+          </label>
+          <label class="dbg-row" data-modes="crazy">
+            <span>Freeze (s)</span>
+            <input type="range" id="dbg-wheelFreezeClockDuration" min="4" max="30" step="1" value="10" />
+            <span class="dbg-val" id="val-wheelFreezeClockDuration">10</span>
+          </label>
+          <div class="dbg-row" data-modes="skirmish crazy">
+            <span>Cash / Jackpot</span>
+            <span class="dbg-val" id="val-wheelCashRemain" style="flex:1;text-align:right;color:#fde047;">16%</span>
+          </div>
           <label class="dbg-row">
             <span>Enemy Drop %</span>
             <input type="range" id="dbg-enemyDropChance" min="0" max="1" step="0.05" value="1.0" />
@@ -1107,7 +1446,7 @@
             <span class="dbg-val" id="val-weightWaveBomb">0.35</span>
           </label>
           <div class="dbg-section-title">ITEM TYPES</div>
-          <div class="dbg-enemy-grid" data-modes="skirmish solo uber">
+          <div class="dbg-enemy-grid" data-modes="skirmish solo uber neon">
             <label class="dbg-check compact">
               <input type="checkbox" id="dbg-enableItemShipSpeed" checked />
               <span>Wind Sail</span>
@@ -1305,6 +1644,7 @@
 
       <!-- Bottom Left: Upgrade Stats -->
       <div class="hud-bottom-left">
+        <div id="neon-relics-strip" class="neon-relics-strip hidden"></div>
         <div class="hud-card stats-panel">
           <div class="stats-title">SHIP UPGRADES</div>
           <div class="stat-grid" id="stat-grid">
@@ -1430,6 +1770,31 @@
         <div id="crazy-payout-toast-sub" class="crazy-payout-toast-sub"></div>
       </div>
 
+      <!-- Crazy Delivery Celebratory Tally Modal (freezes gameplay, counts up bonuses, banks to Top HUD) -->
+      <div id="crazy-tally-overlay" class="crazy-tally-overlay hidden">
+        <div class="crazy-tally-rays" aria-hidden="true"></div>
+        <div id="crazy-tally-sparkles" class="crazy-tally-sparkles" aria-hidden="true"></div>
+        <div id="crazy-tally-card" class="crazy-tally-card">
+          <div class="crazy-tally-badge-row">
+            <span id="crazy-tally-grade" class="crazy-tally-grade">S</span>
+            <div class="crazy-tally-title-wrap">
+              <div id="crazy-tally-kicker" class="crazy-tally-kicker">DELIVERY #1 COMPLETE</div>
+              <div id="crazy-tally-headline" class="crazy-tally-headline">ON-TIME BONUS!</div>
+            </div>
+          </div>
+          <div id="crazy-tally-rows" class="crazy-tally-rows"></div>
+          <div class="crazy-tally-divider"></div>
+          <div class="crazy-tally-total-row">
+            <span class="crazy-tally-total-label">TOTAL REWARD</span>
+            <div class="crazy-tally-total-vals">
+              <span id="crazy-tally-total-cash" class="crazy-tally-total-cash">+$0</span>
+              <span id="crazy-tally-total-time" class="crazy-tally-total-time">+0s ⏱</span>
+            </div>
+          </div>
+          <div class="crazy-tally-skip-hint">CLICK OR PRESS <kbd>SPACE</kbd> TO CONTINUE</div>
+        </div>
+      </div>
+
       <!-- Floating Toasts -->
       <div id="uber-upgrade-tray" class="upgrade-tray hidden"></div>
       <div id="toast-container"></div>
@@ -1466,6 +1831,14 @@
           <button class="mode-btn crazy-card" data-mode="crazy">
             <strong>🚕 Crazy Delivery</strong>
             <span>Big Archipelago · Dual Timers · Island-to-Island Rush!</span>
+          </button>
+          <button class="mode-btn neon-card" data-mode="neon">
+            <strong>⚡ Neon Mode</strong>
+            <span>Midnight Bioluminescent Seas · Island Beacons · Relics &amp; Leviathan Bosses!</span>
+          </button>
+          <button class="mode-btn wake-card" data-mode="wake">
+            <strong>🌅 Wake the World</strong>
+            <span>Nintendo Toybox Voyage · Splash Monsters Dizzy, Bowl Bomb Fish &amp; Tow Electric Eels to Awaken 5 Islands!</span>
           </button>
         </div>
 
@@ -1521,6 +1894,7 @@
           <div><span class="fs-label" id="final-label-2">Wave Reached</span><strong id="final-wave">1</strong></div>
           <div><span class="fs-label" id="final-label-3">Crates Looted</span><strong id="final-items">0</strong></div>
         </div>
+        <div id="wake-medals-row" class="wake-medals-row hidden"></div>
         <div id="gameover-leaderboard" class="leaderboard-panel">
           <div class="lb-header">
             <span id="gameover-lb-title">🏆 LEADERBOARD</span>
@@ -1612,6 +1986,16 @@
           </label>
           <button id="btn-tutorial-close" class="primary-btn" type="button">⛵ GOT IT — SET SAIL!</button>
         </div>
+      </div>
+    </div>
+
+    <!-- Neon Mode Relic Draft Overlay -->
+    <div id="neon-relic-modal" class="neon-relic-overlay hidden">
+      <div class="neon-relic-shell">
+        <div id="neon-relic-kicker" class="neon-relic-kicker">⚡ BEACON IGNITED — CHOOSE A RELIC</div>
+        <h2 class="neon-relic-title">SELECT AN UPGRADE</h2>
+        <div id="neon-relic-cards" class="neon-relic-cards"></div>
+        <div class="neon-relic-hint">Press <kbd>1</kbd> <kbd>2</kbd> or <kbd>3</kbd> — or click a card</div>
       </div>
     </div>
 

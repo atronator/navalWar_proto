@@ -204,7 +204,9 @@ export class ElectricEel {
     // Jump state machine: 'submerged' -> 'telegraph' -> 'leap' -> 'discharge'
     this.state = 'submerged';
     this.stateTimer = 0.25 + Math.random() * 1.1;
+    this._leapGen = 0;
     this.isFirstJump = true;
+    this.crossSide = Math.random() < 0.5 ? 1 : -1;
     this.launchPos = this.position.clone();
     this.launchUp = this.up.clone();
     this.landPos = this.position.clone();
@@ -1031,7 +1033,7 @@ export class ElectricEel {
     return { pos: outPos, up: outUp };
   }
 
-  _pickNextJump(player, ships) {
+  _pickNextJump(player, ships, otherEels = null) {
     // Re-sync live debug sliders on every jump cycle
     const baseLeapSpeed = Math.max(0.3, BASE_SHIP_STATS.electricEelSpeed ?? 1.0) * (this.speedMult || 1.0);
     this.telegraphDur = Math.max(0.3, BASE_SHIP_STATS.electricEelTelegraph ?? 1.4);
@@ -1069,73 +1071,114 @@ export class ElectricEel {
     const inAggro = Boolean(blueTarget) && !leashedReturning && !(this.aggroRange > 0 && distToTarget > this.aggroRange);
 
     if (inAggro && blueTarget) {
-      // Exact arrival time: telegraph + moment the head touches landing ring (headT = u * 1.28 -> u = 0.781)
-      const tLand = this.telegraphDur + this.leapDur * 0.78;
-      const predLand = this._predictTargetPose(blueTarget, tLand);
+      // Plan a crossing leap AHEAD of the ship in its moving direction, jumping perpendicular across its lane!
+      const shipSpd = Math.max(0, blueTarget.speed || 0);
+      const tCross = this.telegraphDur + this.leapDur * 0.5;
+      // Add slight per-eel stagger so multiple eels form sequential left/right arches ahead of the ship
+      const eelOffset = ((this.phase % 1.0) * 14.0);
+      const baseAhead = Math.max(15, Math.min(46, shipSpd * tCross + 10 + eelOffset));
 
-      // 1. Landing zone aims directly at the ship's predicted future position (with gentle scatter if stationary)
-      let landPos = predLand.pos.clone();
-      let landUp = predLand.up.clone();
-      if (!this._isSpotSafe(landPos, landUp)) {
-        // Fallback: pull landing spot slightly along ship heading or back toward eel
-        const backDir = worldTangentDirection(predLand.pos, predLand.up, this.position, _tmpTan);
-        if (backDir) {
-          const pulled = this._offsetFromPoint(predLand.pos, predLand.up, backDir, 10);
-          if (this._isSpotSafe(pulled.pos, pulled.up)) {
-            landPos = pulled.pos;
-            landUp = pulled.up;
+      const shipFwd = blueTarget.forward
+        ? blueTarget.forward.clone()
+        : worldTangentDirection(blueTarget.position, blueTarget.up, this.position, _tmpTan) ||
+          arbitraryTangent(blueTarget.up);
+      shipFwd.addScaledVector(blueTarget.up, -shipFwd.dot(blueTarget.up));
+      if (shipFwd.lengthSq() < 1e-5) arbitraryTangent(blueTarget.up, shipFwd);
+      else shipFwd.normalize();
+
+      // 1. Pick crossing midpoint ahead of the ship along its moving direction,
+      //    enforcing minimum spacing from other active Electric Eels so they never overlap!
+      const minEelSpace = Math.max(
+        8,
+        Number(this.spawnCluster?.eelConfig?.minDist ?? BASE_SHIP_STATS.electricEelMinSpacing ?? 22)
+      );
+      const isClearOfOtherEels = (candPos) => {
+        if (!otherEels || otherEels.length <= 1) return true;
+        for (const other of otherEels) {
+          if (!other || other === this || !other.alive || other.state === 'submerged') continue;
+          const refPos = other.midPos || other.position;
+          if (worldSurfaceDistance(candPos, refPos) < minEelSpace) return false;
+          if (other.launchPos && worldSurfaceDistance(candPos, other.launchPos) < minEelSpace * 0.72) return false;
+          if (other.landPos && worldSurfaceDistance(candPos, other.landPos) < minEelSpace * 0.72) return false;
+        }
+        return true;
+      };
+
+      const candidateDists = [
+        baseAhead,
+        baseAhead + minEelSpace,
+        baseAhead + minEelSpace * 2,
+        Math.max(14, baseAhead - minEelSpace),
+        baseAhead + minEelSpace * 3,
+      ];
+      let mid = this._offsetFromPoint(blueTarget.position, blueTarget.up, shipFwd, baseAhead);
+      let foundSpacedMid = false;
+      for (const tryDist of candidateDists) {
+        const candMid = this._offsetFromPoint(blueTarget.position, blueTarget.up, shipFwd, tryDist);
+        if (this._isSpotSafe(candMid.pos, candMid.up) && isClearOfOtherEels(candMid.pos)) {
+          mid = candMid;
+          foundSpacedMid = true;
+          break;
+        }
+      }
+      if (!foundSpacedMid && !this._isSpotSafe(mid.pos, mid.up)) {
+        for (const tryDist of [baseAhead * 0.7, baseAhead * 1.25, 16, 28]) {
+          const candMid = this._offsetFromPoint(blueTarget.position, blueTarget.up, shipFwd, tryDist);
+          if (this._isSpotSafe(candMid.pos, candMid.up)) {
+            mid = candMid;
+            break;
           }
         }
       }
+      if (!this.midPos) this.midPos = mid.pos.clone();
+      else this.midPos.copy(mid.pos);
 
-      // 2. Choose a SMART Launch Zone relative to the ship's position & heading:
-      //    - On first jump or when submerged-repositioning far away, breach on a flanking angle
-      //      (~50-85 deg off the ship's heading) so the eel visibly arcs across the player's bow!
-      //    - Keep launch clamped within cluster leash if cluster-owned.
+      // 2. Compute perpendicular cross-direction across the ship's forward path at `mid`
+      const midFwd = shipFwd.clone();
+      midFwd.addScaledVector(mid.up, -midFwd.dot(mid.up));
+      if (midFwd.lengthSq() < 1e-5) arbitraryTangent(mid.up, midFwd);
+      else midFwd.normalize();
+      const crossDir = new THREE.Vector3().crossVectors(mid.up, midFwd).normalize();
+
+      // Alternate right->left and left->right across jumps
+      this.crossSide = -this.crossSide;
+      const halfSpan = Math.max(minRange * 0.5, Math.min(maxRange * 0.5, idealArcDist * 0.5));
+
       let launchPos = this.position.clone();
       let launchUp = this.up.clone();
-      const curDistToLand = worldSurfaceDistance(this.position, landPos);
-      const needsReposition = this.isFirstJump || curDistToLand > maxRange * 0.95 || curDistToLand < minRange * 0.85;
+      let landPos = mid.pos.clone();
+      let landUp = mid.up.clone();
 
-      if (needsReposition) {
-        const flankSide = (this.phase % 2 < 1 ? 1 : -1) * (this.isFirstJump ? 1 : Math.random() < 0.5 ? 1 : -1);
-        const shipFwdAtLand = predLand.forward.clone();
-        const tryAngles = [
-          flankSide * 1.1,   // ~63° bow-flank ambush
-          -flankSide * 1.1,
-          flankSide * 0.65,  // ~37° ahead intercept
-          -flankSide * 0.65,
-          flankSide * 1.65,  // ~95° broadside cross
-          -flankSide * 1.65,
-          0,                 // straight ahead of bow
-          Math.PI,           // behind stern
-        ];
-
-        let pickedLaunch = null;
-        for (const ang of tryAngles) {
-          const flankDir = shipFwdAtLand.clone();
-          rotateAroundUp(flankDir, landUp, ang);
-          const cand = this._offsetFromPoint(landPos, landUp, flankDir, idealArcDist);
-          if (!this._isSpotSafe(cand.pos, cand.up)) continue;
-          // Ensure launch isn't absurdly far from its own cluster home
-          if (this.homePos && this.leashRadius > 0) {
-            if (worldSurfaceDistance(cand.pos, this.homePos) > this.leashRadius * 0.95) continue;
-          }
-          // Avoid picking a launch spot right behind the ship when heading forward
-          if (this.isFirstJump) {
-            pickedLaunch = cand;
-            break;
-          }
-          // Prefer flanking spots closer to where the eel currently is submerged
-          if (!pickedLaunch || worldSurfaceDistance(this.position, cand.pos) < worldSurfaceDistance(this.position, pickedLaunch.pos)) {
-            pickedLaunch = cand;
-          }
+      // Try full perpendicular cross leap (both sides), then slightly shorter span if near an island/wall
+      let pickedPair = null;
+      const attempts = [
+        { side: this.crossSide, span: halfSpan, skew: 0 },
+        { side: -this.crossSide, span: halfSpan, skew: 0 },
+        { side: this.crossSide, span: halfSpan * 0.78, skew: 0.18 },
+        { side: -this.crossSide, span: halfSpan * 0.78, skew: -0.18 },
+        { side: this.crossSide, span: minRange * 0.5, skew: 0 },
+      ];
+      for (const att of attempts) {
+        const dirA = crossDir.clone().multiplyScalar(att.side);
+        if (att.skew) rotateAroundUp(dirA, mid.up, att.skew);
+        const dirB = dirA.clone().negate();
+        const candLaunch = this._offsetFromPoint(mid.pos, mid.up, dirA, att.span);
+        const candLand = this._offsetFromPoint(mid.pos, mid.up, dirB, att.span);
+        if (!this._isSpotSafe(candLaunch.pos, candLaunch.up) || !this._isSpotSafe(candLand.pos, candLand.up)) {
+          continue;
         }
-
-        if (pickedLaunch) {
-          launchPos = pickedLaunch.pos;
-          launchUp = pickedLaunch.up;
+        if (this.homePos && this.leashRadius > 0) {
+          if (worldSurfaceDistance(candLaunch.pos, this.homePos) > this.leashRadius * 1.15) continue;
         }
+        pickedPair = { launch: candLaunch, land: candLand };
+        break;
+      }
+
+      if (pickedPair) {
+        launchPos = pickedPair.launch.pos;
+        launchUp = pickedPair.launch.up;
+        landPos = pickedPair.land.pos;
+        landUp = pickedPair.land.up;
       }
 
       // 3. Final safety clamp: ensure leap distance stays inside [minRange, maxRange]
@@ -1150,9 +1193,7 @@ export class ElectricEel {
           }
         }
       } else if (finalDist < 6) {
-        const outDir = predLand.forward.clone();
-        rotateAroundUp(outDir, launchUp, (Math.random() < 0.5 ? 1 : -1) * 1.2);
-        const hop = this._offsetFromPoint(launchPos, launchUp, outDir, minRange);
+        const hop = this._offsetFromPoint(launchPos, launchUp, crossDir, minRange);
         if (this._isSpotSafe(hop.pos, hop.up)) {
           landPos = hop.pos;
           landUp = hop.up;
@@ -1320,7 +1361,7 @@ export class ElectricEel {
     this.stunVisual.visible = false;
   }
 
-  update(dt, time, player, ships, combat) {
+  update(dt, time, player, ships, combat, otherEels = null) {
     if (!this.alive) return;
 
     this._updateAirSparks(dt);
@@ -1356,7 +1397,8 @@ export class ElectricEel {
     if (this.state === 'submerged') {
       this._hideVisuals();
       if (this.stateTimer <= 0) {
-        this._pickNextJump(player, ships);
+        this._pickNextJump(player, ships, otherEels);
+        this._leapGen += 1;
         this.state = 'telegraph';
         this.stateTimer = this.telegraphDur;
         this.launchShockDone = false;
@@ -1638,6 +1680,7 @@ export class ElectricEel {
     this.phase = Math.random() * Math.PI * 2;
     this.state = 'submerged';
     this.stateTimer = 0.25 + Math.random() * 1.1;
+    this._leapGen = 0;
     this.isFirstJump = true;
     this.launchPos.copy(this.position);
     this.launchUp.copy(this.up);

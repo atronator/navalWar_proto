@@ -510,6 +510,8 @@ export class WakeRibbon {
 
   clear() {
     this.samples = [];
+    this.sampleAccum = 0;
+    this.trailDist = 0;
     this.geo.setDrawRange(0, 0);
     this.puffs = [];
     this.puffMesh.count = 0;
@@ -519,6 +521,9 @@ export class WakeRibbon {
     if (this.bowBubbleMesh) this.bowBubbleMesh.count = 0;
     for (const c of this.sideCrests) {
       c.mesh.visible = false;
+    }
+    if (this.hullSplash?.mesh) {
+      this.hullSplash.mesh.visible = false;
     }
   }
 

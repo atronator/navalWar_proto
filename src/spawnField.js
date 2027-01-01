@@ -110,7 +110,7 @@ export const SPAWN_ENEMY_TYPES = {
     defaultMaxActive: 8,
     defaultDensity: 2.2,
     defaultRadius: 48,
-    defaultRespawnSec: 18,
+    defaultRespawnSec: 2.5,
     defaultBatchMin: 2,
     defaultBatchMax: 4,
     isSingleMarked: false,
@@ -130,7 +130,7 @@ export const SPAWN_ENEMY_TYPES = {
     defaultMaxActive: 5,
     defaultDensity: 1.4,
     defaultRadius: 46,
-    defaultRespawnSec: 22,
+    defaultRespawnSec: 3.0,
     defaultBatchMin: 1,
     defaultBatchMax: 2,
     isSingleMarked: false,
@@ -150,7 +150,7 @@ export const SPAWN_ENEMY_TYPES = {
     defaultMaxActive: 3,
     defaultDensity: 0.85,
     defaultRadius: 58,
-    defaultRespawnSec: 26,
+    defaultRespawnSec: 4.0,
     defaultBatchMin: 1,
     defaultBatchMax: 1,
     isSingleMarked: false,
@@ -170,7 +170,7 @@ export const SPAWN_ENEMY_TYPES = {
     defaultMaxActive: 2,
     defaultDensity: 0.75,
     defaultRadius: 54,
-    defaultRespawnSec: 15,
+    defaultRespawnSec: 2.0,
     defaultBatchMin: 1,
     defaultBatchMax: 1,
     isSingleMarked: false,
@@ -185,12 +185,12 @@ export const SPAWN_ENEMY_TYPES = {
     icon: '⚡',
     color: '#22d3ee',
     enableKey: 'enableElectricEel',
-    minSpace: 14,
-    maxSpace: 24,
+    minSpace: 22,
+    maxSpace: 34,
     defaultMaxActive: 4,
     defaultDensity: 1.2,
     defaultRadius: 62,
-    defaultRespawnSec: 20,
+    defaultRespawnSec: 3.0,
     defaultBatchMin: 1,
     defaultBatchMax: 2,
     isSingleMarked: false,
@@ -210,7 +210,7 @@ export const SPAWN_ENEMY_TYPES = {
     defaultMaxActive: 6,
     defaultDensity: 1.6,
     defaultRadius: 58,
-    defaultRespawnSec: 18,
+    defaultRespawnSec: 2.5,
     defaultBatchMin: 2,
     defaultBatchMax: 4,
     isSingleMarked: false,
@@ -232,7 +232,7 @@ export const SPAWN_ENEMY_TYPES = {
     defaultMaxActive: 6,
     defaultDensity: 1.5,
     defaultRadius: 56,
-    defaultRespawnSec: 20,
+    defaultRespawnSec: 3.0,
     defaultBatchMin: 1,
     defaultBatchMax: 2,
     isSingleMarked: false,
@@ -252,7 +252,7 @@ export const SPAWN_ENEMY_TYPES = {
     defaultMaxActive: 1,
     defaultDensity: 0.45,
     defaultRadius: 52,
-    defaultRespawnSec: 32,
+    defaultRespawnSec: 4.5,
     defaultBatchMin: 1,
     defaultBatchMax: 1,
     isSingleMarked: true,
@@ -423,7 +423,7 @@ const PROC_ARCHETYPES = {
     { enemyType: 'spikeWall', names: ['Clockwork Spikes', 'Tidal Barrier', 'Gear Channel'], rMult: 0.48, desired: 3, maxActive: 4, falloff: 'gaussian', power: 2.0, spikeConfig: { rotateMode: 'interval', spikeScale: 1.05, minDistMult: 1.15, rotateSpeed: 1.1, intervalSec: 3.2, intervalAngleDeg: 90 } },
     { enemyType: 'spikeWall', names: ['Whirlwind Blades', 'Spinning Gauntlet'], rMult: 0.46, desired: 3, maxActive: 4, falloff: 'gaussian', power: 2.0, spikeConfig: { rotateMode: 'constant', spikeScale: 1.0, minDistMult: 1.15, rotateSpeed: 0.85, intervalSec: 3.5, intervalAngleDeg: 90 } },
     { enemyType: 'mortarFort', names: ['Channel Mortar Fort', 'Crossfire Bastion', 'Artillery Outpost', 'Watchtower Battery'], rMult: 0.36, desired: 1, maxActive: 1, falloff: 'gaussian', power: 2.0, aggro: 68 },
-    { enemyType: 'volcano', names: ['Cinder Peak', 'Ember Caldera', 'Magma Cone', 'Brimstone Atoll'], rMult: 0.38, desired: 1, maxActive: 1, falloff: 'gaussian', power: 2.0, volcanoConfig: { scale: 1.0, minDistMult: 1.5, stoneCount: 5, eruptInterval: 6.5, maxRange: 46 } },
+    { enemyType: 'volcano', names: ['Cinder Peak', 'Ember Caldera', 'Magma Cone', 'Brimstone Atoll'], rMult: 0.38, desired: 1, maxActive: 1, falloff: 'gaussian', power: 2.0, volcanoConfig: { scale: 1.0, minDistMult: 1.5, stoneCountMin: 3, stoneCountMax: 7, eruptInterval: 6.5, maxRange: 46 } },
   ],
 };
 
@@ -682,7 +682,7 @@ export function generateProceduralSpawnClusters({
     const aggroRange = clampNum(Math.round(arch.aggro * Math.pow(kV, 0.52)), 38, 92);
     const speedMult = clampNum(Number((arch.spd * (0.86 + 0.14 * kV)).toFixed(2)), 0.85, 1.5);
     const burstDelaySec = clampNum(Number((arch.burst / Math.pow(kV, 0.38)).toFixed(1)), 1.4, 6.5);
-    const respawnSec = clampNum(Math.round(arch.respawn / Math.pow(kV, 0.28)), 9, 38);
+    const respawnSec = clampNum(Number(((arch.respawn / 6) / Math.pow(kV, 0.28)).toFixed(1)), 1.0, 5.0);
 
     clusters.push(
       cloneCluster({
@@ -865,6 +865,12 @@ export function getOctopusMinDistMeters(cluster) {
   return mult * OCTOPUS_BASE_DIAMETER * scale;
 }
 
+export function getElectricEelMinDistMeters(cluster) {
+  const fallback = Number(BASE_SHIP_STATS.electricEelMinSpacing ?? 22);
+  const raw = cluster?.eelConfig?.minDist ?? fallback;
+  return Math.max(8, Math.min(60, Number(raw) || 22));
+}
+
 export function cloneCluster(c) {
   const typeDef = SPAWN_ENEMY_TYPES[c.enemyType] || SPAWN_ENEMY_TYPES.pirate;
   const dir = Array.isArray(c.dir) && c.dir.length === 3 ? normTuple(c.dir[0], c.dir[1], c.dir[2]) : [0, 1, 0];
@@ -877,6 +883,7 @@ export function cloneCluster(c) {
   const stats = c.stats || {};
   const sc = c.spikeConfig || {};
   const oc = c.octopusConfig || {};
+  const ec = c.eelConfig || {};
   const vc = c.volcanoConfig || {};
   const rotateMode =
     sc.rotateMode === 'interval' || sc.rotateMode === 'constant' ? sc.rotateMode : 'switch';
@@ -894,9 +901,9 @@ export function cloneCluster(c) {
     maxActive: Math.max(1, Math.min(16, Math.round(Number(c.maxActive ?? typeDef.defaultMaxActive)))),
     spawnBatchMin: Math.max(1, Math.min(12, Math.round(Number(c.spawnBatchMin ?? typeDef.defaultBatchMin ?? 1)))),
     spawnBatchMax: Math.max(1, Math.min(12, Math.round(Number(c.spawnBatchMax ?? typeDef.defaultBatchMax ?? 2)))),
-    burstDelaySec: Math.max(0.5, Math.min(15.0, Number(c.burstDelaySec ?? 3.5))),
+    burstDelaySec: Math.max(0.0, Math.min(15.0, Math.round(Number(c.burstDelaySec ?? 3.5) * 10) / 10)),
     leashMult: Math.max(1.0, Math.min(3.0, Number(c.leashMult ?? 1.75))),
-    respawnSec: Math.max(4, Math.min(60, Math.round(Number(c.respawnSec ?? typeDef.defaultRespawnSec)))),
+    respawnSec: Math.max(0.0, Math.min(5.0, Math.round(Number(c.respawnSec ?? typeDef.defaultRespawnSec) * 10) / 10)),
     stats: {
       hpMult: Math.max(0.3, Math.min(3.0, Number(stats.hpMult ?? 1.0))),
       speedMult: Math.max(0.4, Math.min(2.2, Number(stats.speedMult ?? 1.0))),
@@ -916,10 +923,14 @@ export function cloneCluster(c) {
     octopusConfig: {
       minDistMult: Math.max(0.5, Math.min(8.0, Number(oc.minDistMult ?? 2.0))),
     },
+    eelConfig: {
+      minDist: Math.max(8, Math.min(60, Math.round(Number(ec.minDist ?? BASE_SHIP_STATS.electricEelMinSpacing ?? 22)))),
+    },
     volcanoConfig: {
       scale: Math.max(0.6, Math.min(2.4, Number(vc.scale ?? 1.0))),
       minDistMult: Math.max(0.8, Math.min(12.0, Number(vc.minDistMult ?? 1.5))),
-      stoneCount: Math.max(2, Math.min(10, Math.round(Number(vc.stoneCount ?? 5)))),
+      stoneCountMin: Math.max(1, Math.min(12, Math.round(Number(vc.stoneCountMin ?? Math.max(2, (vc.stoneCount ?? 5) - 1))))),
+      stoneCountMax: Math.max(1, Math.min(12, Math.round(Number(vc.stoneCountMax ?? Math.min(12, (vc.stoneCount ?? 5) + 2))))),
       eruptInterval: Math.max(2.5, Math.min(16.0, Number(vc.eruptInterval ?? 6.5))),
       maxRange: Math.max(20, Math.min(90, Math.round(Number(vc.maxRange ?? 46)))),
     },
@@ -1467,7 +1478,9 @@ export class SpawnFieldManager {
       const minSpace =
         cluster.enemyType === 'octopus'
           ? getOctopusMinDistMeters(cluster)
-          : typeDef.maxSpace + (typeDef.minSpace - typeDef.maxSpace) * w;
+          : cluster.enemyType === 'electricEel'
+            ? getElectricEelMinDistMeters(cluster)
+            : typeDef.maxSpace + (typeDef.minSpace - typeDef.maxSpace) * w;
       let tooClose = false;
       for (const s of existingSlots) {
         if (worldSurfaceDistance(candPos, s.homePos) < minSpace) {
@@ -1540,13 +1553,14 @@ export class SpawnFieldManager {
 
     slot.entity = null;
     const respawnScale = 1 / Math.sqrt(Math.max(0.25, this.difficultyMult || 1.0));
-    slot.respawnAt = nowSec + Math.max(4, (cluster.respawnSec || 20) * respawnScale);
+    const baseRespawn = Math.max(0, cluster.respawnSec ?? 2.5);
+    slot.respawnAt = nowSec + baseRespawn * respawnScale;
 
     const rt = this.runtime.get(cluster.id);
     if (rt) {
       const anyAlive = rt.slots.some((s) => s.entity && s.entity.alive);
-      if (!anyAlive) {
-        rt.lullUntil = Math.max(rt.lullUntil, nowSec + 7.0);
+      if (!anyAlive && baseRespawn > 0) {
+        rt.lullUntil = Math.max(rt.lullUntil, nowSec + Math.min(7.0, baseRespawn));
       }
     }
     return cluster.stats?.timeRewardBonus || 0;
@@ -1640,7 +1654,9 @@ export class SpawnFieldManager {
       const minSpace =
         cluster.enemyType === 'octopus'
           ? getOctopusMinDistMeters(cluster)
-          : typeDef.maxSpace + (typeDef.minSpace - typeDef.maxSpace) * w;
+          : cluster.enemyType === 'electricEel'
+            ? getElectricEelMinDistMeters(cluster)
+            : typeDef.maxSpace + (typeDef.minSpace - typeDef.maxSpace) * w;
       let tooClose = false;
       for (let j = 0; j < alivePositions.length; j++) {
         if (worldSurfaceDistance(candPos, alivePositions[j]) < minSpace) {
@@ -1666,7 +1682,7 @@ export class SpawnFieldManager {
     if (!player || !player.alive || !spawnCallbacks) return;
 
     this._tickAccum += dt;
-    if (this._tickAccum < 0.35) return;
+    if (this._tickAccum < 0.22) return;
     this._tickAccum = 0;
 
     // 1. Clean dead refs & hysteresis recycle (scales lookahead horizon gently with shipSpeed!)
@@ -1761,7 +1777,7 @@ export class SpawnFieldManager {
     const maxOctoCap = Math.min(10, Math.round(6 * capScale));
     const maxEelCap = Math.min(12, Math.round(6 * capScale));
     const maxSawSharkCap = Math.min(18, Math.round(10 * capScale));
-    const maxSchoolCap = 4;
+    const maxSchoolCap = Math.min(12, Math.max(6, Math.round(6 * capScale)));
 
     let aliveYellowShips = ships.filter((s) => s.alive && s.team === 'yellow').length;
     let aliveBombFish = monsters ? monsters.bombFish.filter((b) => b.alive && !b.harborTarget).length : 0;
@@ -1771,7 +1787,7 @@ export class SpawnFieldManager {
     let aliveSchools = monsters ? monsters.fishSchools.filter((sc) => sc.alive).length : 0;
 
     let spawnsThisTick = 0;
-    const maxSpawnsPerTick = 5;
+    const maxSpawnsPerTick = 2;
 
     for (const c of this.clusters) {
       if (spawnsThisTick >= maxSpawnsPerTick) break;
@@ -1799,13 +1815,21 @@ export class SpawnFieldManager {
       }
       if (localWeight <= 0.02) continue;
 
-      // Smooth rim-to-core scaling: scouts right at the rim, full density near the core
-      const localDesired = Math.max(1, Math.round(rt.slots.length * (0.28 + 0.72 * localWeight)));
+      // Respect per-cluster Min/Max per spawn burst (1 school set = 1 spawn)
+      const bLo = Math.max(1, Math.min(c.spawnBatchMin || 1, c.spawnBatchMax || 2));
+      const bHi = Math.max(bLo, Math.max(c.spawnBatchMin || 1, c.spawnBatchMax || 2));
+
+      // Smooth rim-to-core scaling: never below bLo when cluster has enough slots
+      const localDesired = Math.min(
+        rt.slots.length,
+        Math.max(bLo, Math.round(rt.slots.length * (0.28 + 0.72 * localWeight)))
+      );
       const alivePositions = [];
       const dormant = [];
       for (const slot of rt.slots) {
         if (slot.entity && slot.entity.alive) {
-          alivePositions.push(slot.entity.position);
+          const entPos = slot.entity.position || slot.entity.centerPos;
+          if (entPos) alivePositions.push(entPos);
         } else if (nowSec >= slot.respawnAt) {
           dormant.push(slot);
         }
@@ -1814,17 +1838,15 @@ export class SpawnFieldManager {
       if (needCount <= 0 || dormant.length === 0) continue;
       if (typeDef.isPassing && aliveSchools >= maxSchoolCap) continue;
 
-      // Respect per-cluster Min/Max per spawn burst!
-      const bLo = Math.max(1, Math.min(c.spawnBatchMin || 1, c.spawnBatchMax || 2));
-      const bHi = Math.max(bLo, Math.max(c.spawnBatchMin || 1, c.spawnBatchMax || 2));
       const batchLimit = Math.min(needCount, bLo + Math.floor(Math.random() * (bHi - bLo + 1)));
 
       const cMinDist = typeDef.isPassing ? Math.max(26, minDist) : minDist;
       const cMaxDist = typeDef.isPassing ? Math.min(92, maxDist * 0.72) : maxDist;
 
       let spawnedInCluster = 0;
+      const burstSideHint = Math.random() < 0.5 ? 1 : -1;
       for (const slot of dormant) {
-        if (spawnsThisTick >= maxSpawnsPerTick || spawnedInCluster >= batchLimit) break;
+        if (spawnedInCluster >= batchLimit) break;
         if (!typeDef.isPassing) {
           if ((c.enemyType === 'pirate' || c.enemyType === 'ironclad') && aliveYellowShips >= maxShipsCap) break;
           if ((c.enemyType === 'smallBombFish' || c.enemyType === 'largeBombFish') && aliveBombFish >= maxBombCap) break;
@@ -1846,20 +1868,27 @@ export class SpawnFieldManager {
           alivePositions,
           obstacles
         );
-        if (!spot) continue;
+        if (!spot && !typeDef.isPassing) continue;
 
         // Re-anchor this slot's home to the forward spawn point so leash stays local
-        slot.homePos.copy(spot.pos);
-        slot.homeUp.copy(spot.up);
+        if (spot) {
+          slot.homePos.copy(spot.pos);
+          slot.homeUp.copy(spot.up);
+        }
 
-        const entity = spawnCallbacks.spawnFromSlot(c, slot, effR);
+        const entity = spawnCallbacks.spawnFromSlot(c, slot, effR, {
+          burstIndex: spawnedInCluster,
+          burstTotal: batchLimit,
+          sideHint: burstSideHint,
+        });
         if (entity) {
           slot.entity = entity;
           entity.spawnSlot = slot;
           entity.spawnCluster = c;
-          alivePositions.push(entity.position);
+          const entPos = entity.position || entity.centerPos;
+          if (entPos) alivePositions.push(entPos);
           if (typeDef.isPassing) {
-            slot.respawnAt = nowSec + Math.max(10, c.respawnSec || 15);
+            slot.respawnAt = nowSec + Math.max(0, c.respawnSec ?? 2.0);
             aliveSchools += 1;
           } else if (c.enemyType === 'pirate' || c.enemyType === 'ironclad') {
             aliveYellowShips += 1;
@@ -1879,7 +1908,7 @@ export class SpawnFieldManager {
 
       if (spawnedInCluster > 0) {
         const gapScale = 1 / Math.sqrt(Math.max(0.25, this.difficultyMult || 1.0));
-        rt.nextBurstAt = nowSec + Math.max(0.5, (c.burstDelaySec ?? 3.5) * gapScale);
+        rt.nextBurstAt = nowSec + Math.max(0, (c.burstDelaySec ?? 3.5) * gapScale);
       }
     }
   }
@@ -2086,7 +2115,7 @@ export class SpawnFieldManager {
         slot.entity = entity;
         entity.spawnSlot = slot;
         entity.spawnCluster = cluster;
-        slot.respawnAt = typeDef.isPassing ? nowSec + Math.max(10, cluster.respawnSec || 15) : 0;
+        slot.respawnAt = typeDef.isPassing ? nowSec + Math.max(0, cluster.respawnSec ?? 2.0) : 0;
         spawned += 1;
       }
     }

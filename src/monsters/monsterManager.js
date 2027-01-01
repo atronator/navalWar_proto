@@ -13,11 +13,17 @@ import {
 import { sound } from '../audio.js';
 import { getFoamPuffTexture } from '../wakeVfx.js';
 import { UP_Y, _tmpRepel } from './shared.js';
+import {
+  normalizeMonsterLootConfig,
+  getMonsterJewelryRule,
+  getEntityGemRate,
+} from '../modes/modeConfigs.js';
 import { BombFish } from './bombFish.js';
-import { FishSchool } from './fishSchool.js';
+import { FishSchool, planFishSchoolIntercept } from './fishSchool.js';
 import { Octopus } from './octopus.js';
 import { ElectricEel } from './electricEel.js';
 import { SawShark } from './sawShark.js';
+import { BulletTurtlePack } from './bulletTurtle.js';
 
 const _mPuffMat4 = new THREE.Matrix4();
 const _mPuffPos = new THREE.Vector3();
@@ -68,6 +74,7 @@ export class MonsterManager {
     this.octopuses = [];
     this.electricEels = [];
     this.sawSharks = [];
+    this.bulletTurtles = [];
 
     // Reusable object pools (avoids rebuilding/disposing monster meshes during fast sailing)
     this.pools = {
@@ -76,6 +83,8 @@ export class MonsterManager {
       octopus: [],
       electricEel: [],
       sawShark: [],
+      fishSchool: [],
+      bulletTurtle: [],
     };
     this.poolCaps = {
       smallBombFish: 40,
@@ -83,10 +92,22 @@ export class MonsterManager {
       octopus: 14,
       electricEel: 16,
       sawShark: 24,
+      fishSchool: 8,
+      bulletTurtle: 6,
     };
+    this._prewarmQueue = [
+      'smallBombFish', 'smallBombFish', 'smallBombFish', 'smallBombFish', 'smallBombFish', 'smallBombFish',
+      'largeBombFish', 'largeBombFish', 'largeBombFish',
+      'sawShark', 'sawShark', 'sawShark', 'sawShark',
+      'octopus', 'octopus',
+      'electricEel', 'electricEel',
+      'fishSchool', 'fishSchool',
+      'bulletTurtle',
+    ];
 
     this.lastBoardHalf = getBoardHalfSize();
     this.schoolTimer = 6.5;
+    this.bulletTurtleTimer = 11.5;
     this.bombTimer = 5.0;
     this.eelTimer = 8.0;
     this.sawSharkTimer = 9.5;
@@ -94,6 +115,7 @@ export class MonsterManager {
     this.monsterLootConfig = { enabled: false, disableAmbientUpgrades: false };
     this._prizeSpawnCounter = 0;
     this._spawnGen = 1;
+    this.onMonsterSplashed = null;
 
     // Single shared 1-draw-call instanced foam trail pool for all small enemies & monsters
     this.maxTrailPuffs = 380;
@@ -265,6 +287,7 @@ export class MonsterManager {
     for (const octo of this.octopuses) octo.syncWorldScale(ratio);
     for (const eel of this.electricEels) eel.syncWorldScale(ratio);
     for (const ss of this.sawSharks) ss.syncWorldScale(ratio);
+    for (const bt of this.bulletTurtles) bt.syncWorldScale(ratio);
   }
 
   spawnWaveMonsters(waveNum, findSafeSpawnPoint, playerRef, spawnScale = 1.0, stage = waveNum) {
@@ -333,41 +356,35 @@ export class MonsterManager {
     } else if (type === 'sawShark') {
       for (const s of this.sawSharks) s.dispose();
       this.sawSharks = [];
+    } else if (type === 'bulletTurtle') {
+      for (const bt of this.bulletTurtles) this._releaseToPool('bulletTurtle', bt);
+      this.bulletTurtles = [];
     }
   }
 
   setMonsterLootConfig(cfg = null) {
-    this.monsterLootConfig = {
-      enabled: Boolean(cfg?.enabled),
-      disableAmbientUpgrades: Boolean(cfg?.disableAmbientUpgrades),
-    };
+    this.monsterLootConfig = normalizeMonsterLootConfig(cfg);
     this._prizeSpawnCounter = 0;
     this._spawnGen = 1;
   }
 
   _getMonsterGemRate(entity) {
-    if (!entity) return 1.0;
-    let typeRate = 1.0;
-    if (entity.type === 'bombFish') {
-      typeRate = entity.isLarge
-        ? (BASE_SHIP_STATS.largeBombGemChance ?? 1.0)
-        : (BASE_SHIP_STATS.smallBombGemChance ?? 1.0);
-    } else if (entity.type === 'octopus') {
-      typeRate = BASE_SHIP_STATS.octopusGemChance ?? 1.0;
-    } else if (entity.type === 'electricEel') {
-      typeRate = BASE_SHIP_STATS.electricEelGemChance ?? 1.0;
-    } else if (entity.type === 'sawShark') {
-      typeRate = BASE_SHIP_STATS.sawSharkGemChance ?? 1.0;
-    }
-    const clusterMult = Number(entity.spawnCluster?.stats?.gemMult ?? 1.0);
-    return Math.max(0, Math.min(1, typeRate * clusterMult));
+    return Math.max(0, Math.min(1, getEntityGemRate(entity, this.monsterLootConfig)));
   }
 
   _maybeAttachMonsterPrize(entity, anchorType = 'back') {
-    if (!this.monsterLootConfig?.enabled || !this.itemManager?.spawnMonsterPrize) return;
+    if (
+      !this.monsterLootConfig?.enabled ||
+      !this.monsterLootConfig?.tetheredPrizes ||
+      !this.itemManager?.spawnMonsterPrize
+    ) {
+      return;
+    }
+    const rule = getMonsterJewelryRule(this.monsterLootConfig, entity);
+    if (!rule || !rule.tetherMode || rule.leapMidGem) return;
     const gemRate = this._getMonsterGemRate(entity);
     if (gemRate <= 0) return;
-    const everyN = Math.max(1, Math.round(BASE_SHIP_STATS.monsterPrizeEveryN ?? 2));
+    const everyN = Math.max(1, Math.round(BASE_SHIP_STATS.monsterPrizeEveryN ?? 4));
     this._prizeSpawnCounter += 1;
     if (this._prizeSpawnCounter % everyN !== 0) return;
     if (gemRate < 1 && Math.random() > gemRate) return;
@@ -379,7 +396,29 @@ export class MonsterManager {
       const picked = this.itemManager.pickRandomType?.(true);
       itemId = picked ? picked.id : 'bonusPoints';
     }
-    this.itemManager.spawnMonsterPrize(entity, itemId, anchorType);
+    this.itemManager.spawnMonsterPrize(entity, itemId, rule.tetherMode || anchorType);
+  }
+
+  // Gradually pre-warm 1 pooled monster per idle/menu frame so first gameplay spawns never hitch
+  stepPrewarm() {
+    if (!this._prewarmQueue || this._prewarmQueue.length === 0) return false;
+    const key = this._prewarmQueue.shift();
+    const pool = this.pools[key];
+    if (!pool || pool.length >= (this.poolCaps[key] ?? 0)) return true;
+    const pos = isBoardMode() ? new THREE.Vector3(0, 0, 0) : new THREE.Vector3(0, 1, 0);
+    let ent = null;
+    if (key === 'smallBombFish') ent = new BombFish(this.scene, pos, false);
+    else if (key === 'largeBombFish') ent = new BombFish(this.scene, pos, true);
+    else if (key === 'octopus') ent = new Octopus(this.scene, pos);
+    else if (key === 'electricEel') ent = new ElectricEel(this.scene, pos);
+    else if (key === 'sawShark') ent = new SawShark(this.scene, pos);
+    else if (key === 'fishSchool') ent = new FishSchool(this.scene, pos, new THREE.Vector3(0, 0, 1), 'V');
+    else if (key === 'bulletTurtle') ent = new BulletTurtlePack(this.scene, pos, new THREE.Vector3(0, 0, 1));
+    if (ent) {
+      ent.deactivate();
+      pool.push(ent);
+    }
+    return true;
   }
 
   _releaseToPool(poolKey, entity) {
@@ -411,12 +450,51 @@ export class MonsterManager {
   }
 
   spawnFishSchool(spawnPosOrDir, targetPosOrDir, formation = null, opts = null) {
-    const form = formation || (Math.random() < 0.5 ? 'V' : 'I');
-    const school = new FishSchool(this.scene, spawnPosOrDir, targetPosOrDir, form, opts);
+    let actualSpawn = spawnPosOrDir;
+    let actualTarget = targetPosOrDir;
+    let form = formation;
+    let runOpts = opts;
+
+    if (opts?.player && opts.player.alive) {
+      const plan = planFishSchoolIntercept(opts.player, {
+        ...opts,
+        formation,
+        fallbackPos: opts.fallbackPos ?? spawnPosOrDir,
+      });
+      actualSpawn = plan.spawnPosOrDir;
+      actualTarget = plan.targetPosOrDir;
+      form = plan.formation;
+      runOpts = { ...opts, tTravel: plan.tTravel };
+    } else {
+      form = formation || (Math.random() < 0.5 ? 'V' : 'I');
+    }
+
+    const pooled = this.pools.fishSchool.pop();
+    let school;
+    if (pooled) {
+      pooled.reset(actualSpawn, actualTarget, form, runOpts);
+      school = pooled;
+    } else {
+      school = new FishSchool(this.scene, actualSpawn, actualTarget, form, runOpts);
+    }
     this.fishSchools.push(school);
     // Fish schools excluded from jewelry/gem spawning per design
     this.onToast?.(`🐟 ${form}-FORMATION FISH SCHOOL INCOMING!`, '#7dd3fc');
     return school;
+  }
+
+  spawnBulletTurtlePack(spawnPosOrDir, targetPosOrDir, opts = null) {
+    const pooled = this.pools.bulletTurtle.pop();
+    let pack;
+    if (pooled) {
+      pooled.reset(spawnPosOrDir, targetPosOrDir, opts);
+      pack = pooled;
+    } else {
+      pack = new BulletTurtlePack(this.scene, spawnPosOrDir, targetPosOrDir, opts);
+    }
+    this.bulletTurtles.push(pack);
+    this.onToast?.('🐢 GIANT CARRIER TURTLES SURFACING!', '#6ee7b7');
+    return pack;
   }
 
   spawnOctopus(posOrDir, opts = null) {
@@ -541,6 +619,17 @@ export class MonsterManager {
     for (const sc of this.fishSchools) {
       if (!sc.alive) continue;
       if (sc.damageAt(impactPos, radius, damage, combat)) {
+        hitAny = true;
+      }
+    }
+
+    for (const bt of this.bulletTurtles) {
+      if (!bt.alive) continue;
+      if (
+        bt.damageAt(impactPos, radius, damage, combat, fromPlayer, (pos, byPlayer) => {
+          this.onMonsterKilled?.('bulletTurtle', byPlayer, pos, bt);
+        })
+      ) {
         hitAny = true;
       }
     }
@@ -873,7 +962,17 @@ export class MonsterManager {
           this.schoolTimer = ((11 + Math.random() * 6) / rateScale) * timingScale;
           if (this.fishSchools.length < maxSchools) {
             const spawnPt = findSafeSpawnPoint(player.position, 28, 52);
-            this.spawnFishSchool(spawnPt, player.position);
+            this.spawnFishSchool(spawnPt, player.position, null, { player });
+          }
+        }
+      }
+
+      if (BASE_SHIP_STATS.enableBulletTurtle) {
+        this.bulletTurtleTimer -= dt;
+        if (this.bulletTurtleTimer <= 0) {
+          this.bulletTurtleTimer = ((15 + Math.random() * 7) / rateScale) * timingScale;
+          if (this.bulletTurtles.length < 2) {
+            this.spawnBulletTurtlePack(player.position, player.position, { player });
           }
         }
       }
@@ -950,6 +1049,7 @@ export class MonsterManager {
               const d = worldSurfaceDistance(bf.position, sp.position);
               if (d < minD && d > 0.01) {
                 bf.applyStun(stunDur);
+                this.onMonsterSplashed?.(bf, s);
                 const away = worldTangentDirection(sp.position, bf.up, bf.position, _tmpRepel);
                 if (away) {
                   const push = minD - d + 0.8;
@@ -979,7 +1079,7 @@ export class MonsterManager {
     for (let i = this.fishSchools.length - 1; i >= 0; i--) {
       const sc = this.fishSchools[i];
       if (!sc.alive) {
-        sc.dispose();
+        this._releaseToPool('fishSchool', sc);
         this.fishSchools.splice(i, 1);
       } else {
         sc.update(dt, time, ships, combat);
@@ -1001,6 +1101,42 @@ export class MonsterManager {
             if (hitSplash) {
               sc.applyStun(creatureStunDur);
               break;
+            }
+          }
+        }
+      }
+    }
+
+    for (let i = this.bulletTurtles.length - 1; i >= 0; i--) {
+      const bt = this.bulletTurtles[i];
+      if (!bt.alive) {
+        this._releaseToPool('bulletTurtle', bt);
+        this.bulletTurtles.splice(i, 1);
+      } else {
+        bt.update(dt, time, player, ships, combat, findSafeSpawnPoint);
+        if (bt.alive) {
+          for (const s of ships) {
+            if (!s.splashShields || s.splashShields.length === 0 || s.team !== 'blue') continue;
+            for (const sp of s.splashShields) {
+              if (sp.age >= sp.maxAge * 0.92) continue;
+              let hitAny = false;
+              for (const t of bt.turtles) {
+                if (!t.active) continue;
+                if (t.alive && t.mesh.visible && worldSurfaceDistance(t.position, sp.position) <= sp.radius + t.radius) {
+                  hitAny = true;
+                  break;
+                }
+                for (const baby of t.babies) {
+                  if ((baby.state === 'skimming' || baby.state === 'jumping') &&
+                      worldSurfaceDistance(baby.position, sp.position) <= sp.radius + baby.radius + 0.4) {
+                    baby.stunTimer = Math.max(baby.stunTimer, creatureStunDur);
+                  }
+                }
+              }
+              if (hitAny) {
+                bt.applyStun(creatureStunDur);
+                break;
+              }
             }
           }
         }
@@ -1036,7 +1172,7 @@ export class MonsterManager {
         this._releaseToPool('electricEel', eel);
         this.electricEels.splice(i, 1);
       } else {
-        eel.update(dt, time, player, ships, combat);
+        eel.update(dt, time, player, ships, combat, this.electricEels);
         if (eel.alive) {
           for (const s of ships) {
             if (!s.splashShields || s.splashShields.length === 0 || s.team !== 'blue') continue;
@@ -1044,6 +1180,7 @@ export class MonsterManager {
               if (sp.age >= sp.maxAge * 0.92) continue;
               if (worldSurfaceDistance(eel.position, sp.position) <= sp.radius + eel.radius + 0.65) {
                 eel.applyStun(creatureStunDur);
+                this.onMonsterSplashed?.(eel, s);
                 break;
               }
             }
@@ -1118,29 +1255,33 @@ export class MonsterManager {
   }
 
   clear() {
-    for (const bf of this.bombFish) bf.dispose();
-    for (const sc of this.fishSchools) sc.dispose();
-    for (const octo of this.octopuses) octo.dispose();
-    for (const eel of this.electricEels) eel.dispose();
-    for (const ss of this.sawSharks) ss.dispose();
-    for (const key of Object.keys(this.pools)) {
-      for (const item of this.pools[key]) item.dispose();
-      this.pools[key] = [];
+    // Recycle active poolable monsters instead of destroying warm pools across restarts/mode changes!
+    for (const bf of this.bombFish) this._releaseToPool(bf.isLarge ? 'largeBombFish' : 'smallBombFish', bf);
+    for (const sc of this.fishSchools) this._releaseToPool('fishSchool', sc);
+    for (const octo of this.octopuses) {
+      if (octo.isAlpha) octo.dispose();
+      else this._releaseToPool('octopus', octo);
     }
+    for (const eel of this.electricEels) this._releaseToPool('electricEel', eel);
+    for (const ss of this.sawSharks) this._releaseToPool('sawShark', ss);
+    for (const bt of this.bulletTurtles) this._releaseToPool('bulletTurtle', bt);
     this.bombFish = [];
     this.fishSchools = [];
     this.octopuses = [];
     this.electricEels = [];
     this.sawSharks = [];
+    this.bulletTurtles = [];
     this.trailPuffs = [];
     if (this.trailMesh) this.trailMesh.count = 0;
     this.schoolTimer = 6.5;
+    this.bulletTurtleTimer = 11.5;
     this.bombTimer = 5.0;
     this.eelTimer = 8.0;
     this.sawSharkTimer = 9.5;
     this.monsterLootConfig = { enabled: false, disableAmbientUpgrades: false };
     this._prizeSpawnCounter = 0;
     this._spawnGen = 1;
+    this.onMonsterSplashed = null;
   }
 }
 

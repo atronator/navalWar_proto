@@ -36,44 +36,59 @@ const SHOCKWAVE_RING_GEO = new THREE.RingGeometry(0.76, 1.0, 32);
 SHOCKWAVE_RING_GEO.rotateX(-Math.PI / 2);
 const BASE_OCTOPUS_RADIUS = 3.2;
 
+let sharedTentacleSegGeos = null;
+function getSharedTentacleSegGeos() {
+  if (sharedTentacleSegGeos) return sharedTentacleSegGeos;
+  const segCount = 7;
+  const segLen = 1.32;
+  sharedTentacleSegGeos = [];
+  for (let k = 0; k < segCount; k++) {
+    const t0 = k / segCount;
+    const t1 = (k + 1) / segCount;
+    const rBot = 0.56 * (1 - t0 * 0.82);
+    const rTop = 0.56 * (1 - t1 * 0.82);
+    const cyl = new THREE.CylinderGeometry(Math.max(0.06, rTop), rBot, segLen, 10);
+    const cap = new THREE.SphereGeometry(rBot * 0.98, 8, 8);
+    const sucker = k < segCount - 1 ? new THREE.SphereGeometry(rBot * 0.34, 6, 6) : null;
+    cyl.userData.sharedGeo = true;
+    cap.userData.sharedGeo = true;
+    if (sucker) sucker.userData.sharedGeo = true;
+    sharedTentacleSegGeos.push({ cyl, cap, sucker, rBot });
+  }
+  return sharedTentacleSegGeos;
+}
+
 /**
  * Build a smooth 7-segment articulated octopus tentacle chain (nested pivots for fluid S-wave motion!)
  */
 function buildSmoothTentacle(tentacleMat, suckerMat, scale = 1.0) {
   const root = new THREE.Group();
   const segments = [];
-  const segCount = 7;
-  const segLen = 1.32 * scale;
+  const segGeos = getSharedTentacleSegGeos();
+  const segLen = 1.32;
   let parent = root;
 
-  for (let k = 0; k < segCount; k++) {
-    const t0 = k / segCount;
-    const t1 = (k + 1) / segCount;
-    const rBot = 0.56 * (1 - t0 * 0.82) * scale;
-    const rTop = 0.56 * (1 - t1 * 0.82) * scale;
-
+  for (let k = 0; k < segGeos.length; k++) {
+    const sg = segGeos[k];
     const joint = new THREE.Group();
     joint.position.y = k === 0 ? 0 : segLen * 0.94;
     parent.add(joint);
 
-    // Smooth tapered limb segment
-    const cyl = new THREE.Mesh(
-      new THREE.CylinderGeometry(Math.max(0.06, rTop), rBot, segLen, 10),
-      tentacleMat
-    );
+    // Smooth tapered limb segment (shared geometry!)
+    const cyl = new THREE.Mesh(sg.cyl, tentacleMat);
     cyl.position.y = segLen * 0.5;
     cyl.castShadow = true;
     joint.add(cyl);
 
     // Rounded joint cap so bending looks seamless & organic
-    const cap = new THREE.Mesh(new THREE.SphereGeometry(rBot * 0.98, 8, 8), tentacleMat);
+    const cap = new THREE.Mesh(sg.cap, tentacleMat);
     joint.add(cap);
 
     // Pale cream suction cups along underside (+Z side of tentacle)
-    if (k < segCount - 1) {
-      const sucker = new THREE.Mesh(new THREE.SphereGeometry(rBot * 0.34, 6, 6), suckerMat);
+    if (sg.sucker) {
+      const sucker = new THREE.Mesh(sg.sucker, suckerMat);
       sucker.scale.set(1, 0.6, 0.55);
-      sucker.position.set(0, segLen * 0.5, rBot * 0.82);
+      sucker.position.set(0, segLen * 0.5, sg.rBot * 0.82);
       joint.add(sucker);
     }
 
@@ -81,6 +96,7 @@ function buildSmoothTentacle(tentacleMat, suckerMat, scale = 1.0) {
     parent = joint;
   }
 
+  if (scale !== 1.0) root.scale.setScalar(scale);
   return { root, segments };
 }
 

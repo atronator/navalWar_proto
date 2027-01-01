@@ -7,7 +7,16 @@ import {
   isBoardMode,
   arbitraryTangent,
 } from './planet.js';
-import { toonMat, glowMat, addInkEdges, enableRealShadows, setSurfaceWaterline } from './toon.js';
+import {
+  toonMat,
+  glowMat,
+  addInkEdges,
+  enableRealShadows,
+  setSurfaceWaterline,
+  getWoodPlankTexture,
+  getSandTexture,
+  getGrassTexture,
+} from './toon.js';
 import { createWaterMaterial } from './water.js';
 import { IslandTown, TOWN_SLOTS } from './islandTown.js';
 
@@ -17,80 +26,134 @@ const RIM_DIR = new THREE.Vector3(-115, 160, -125).normalize();
 
 const VISUAL_MOODS = {
   skirmish: {
-    sunColor: 0xfff0d4,
-    sunIntensity: 4.1,
-    hemiSky: 0xd4f1ff,
-    hemiGround: 0x1a495c,
-    hemiIntensity: 0.48,
-    rimColor: 0x9ce3ff,
-    rimIntensity: 1.35,
-    fillColor: 0x62b7d4,
-    fillIntensity: 0.72,
-    atmoColor: 0x3ec4de,
-    atmoSunColor: 0xffd596,
-    skyTop: 0x0c1a24,
-    skyHorizon: 0x163240,
+    sunColor: 0xfff5db,
+    sunIntensity: 3.55,
+    hemiSky: 0xe6f8ff,
+    hemiGround: 0x1b5c78,
+    hemiIntensity: 0.68,
+    rimColor: 0xb4eeff,
+    rimIntensity: 1.45,
+    fillColor: 0x6ecdf0,
+    fillIntensity: 0.84,
+    atmoColor: 0x5ae2f5,
+    atmoSunColor: 0xffe49c,
+    skyTop: 0x1c62ad,
+    skyHorizon: 0x7ad4f2,
+    starOpacity: 0.0,
   },
   solo: {
-    sunColor: 0xffeacc,
-    sunIntensity: 4.15,
-    hemiSky: 0xcbe9ff,
-    hemiGround: 0x174254,
-    hemiIntensity: 0.46,
-    rimColor: 0x8fdcff,
-    rimIntensity: 1.4,
-    fillColor: 0x5aaac8,
-    fillIntensity: 0.7,
-    atmoColor: 0x38bdd8,
-    atmoSunColor: 0xffcf88,
-    skyTop: 0x0b1822,
-    skyHorizon: 0x142e3c,
+    sunColor: 0xfff1d2,
+    sunIntensity: 3.55,
+    hemiSky: 0xdff5ff,
+    hemiGround: 0x18526e,
+    hemiIntensity: 0.65,
+    rimColor: 0xa8e8ff,
+    rimIntensity: 1.45,
+    fillColor: 0x64c2e6,
+    fillIntensity: 0.82,
+    atmoColor: 0x4fd6ec,
+    atmoSunColor: 0xffdc92,
+    skyTop: 0x18589e,
+    skyHorizon: 0x6ec9ea,
+    starOpacity: 0.0,
   },
   bomber: {
-    sunColor: 0xffd699,
-    sunIntensity: 4.0,
-    hemiSky: 0xcbeeff,
-    hemiGround: 0x184252,
-    hemiIntensity: 0.45,
-    rimColor: 0xffbd80,
-    rimIntensity: 1.35,
-    fillColor: 0x52a8c2,
-    fillIntensity: 0.72,
-    atmoColor: 0x45c8d6,
-    atmoSunColor: 0xffb366,
-    skyTop: 0x101924,
-    skyHorizon: 0x1f2f3d,
+    sunColor: 0xffe4b0,
+    sunIntensity: 3.5,
+    hemiSky: 0xe8f9ff,
+    hemiGround: 0x1b5c70,
+    hemiIntensity: 0.66,
+    rimColor: 0xffd29e,
+    rimIntensity: 1.4,
+    fillColor: 0x64c8dc,
+    fillIntensity: 0.82,
+    atmoColor: 0x5ce0ea,
+    atmoSunColor: 0xffc680,
+    skyTop: 0x2268a8,
+    skyHorizon: 0x8adcf0,
+    starOpacity: 0.0,
   },
   uber: {
-    sunColor: 0xffe0a8,
-    sunIntensity: 4.15,
-    hemiSky: 0xd4f0ff,
-    hemiGround: 0x1a4b5c,
-    hemiIntensity: 0.48,
-    rimColor: 0x9de4ff,
-    rimIntensity: 1.4,
-    fillColor: 0x60b8cc,
-    fillIntensity: 0.74,
-    atmoColor: 0x42cdd8,
-    atmoSunColor: 0xffd280,
-    skyTop: 0x0d1b24,
-    skyHorizon: 0x183442,
+    sunColor: 0xffebb8,
+    sunIntensity: 3.6,
+    hemiSky: 0xeafaff,
+    hemiGround: 0x1c6074,
+    hemiIntensity: 0.68,
+    rimColor: 0xb6f0ff,
+    rimIntensity: 1.45,
+    fillColor: 0x6cd0e6,
+    fillIntensity: 0.84,
+    atmoColor: 0x5ee4ec,
+    atmoSunColor: 0xffdc90,
+    skyTop: 0x1e66aa,
+    skyHorizon: 0x84daf2,
+    starOpacity: 0.0,
   },
   crazy: {
-    sunColor: 0xffefca,
-    sunIntensity: 4.25,
-    hemiSky: 0xd8f4ff,
-    hemiGround: 0x164e64,
-    hemiIntensity: 0.5,
-    rimColor: 0x9cecff,
-    rimIntensity: 1.45,
-    fillColor: 0x5dc0d8,
-    fillIntensity: 0.76,
-    atmoColor: 0x44d6e6,
-    atmoSunColor: 0xffe09a,
-    skyTop: 0x0b1c28,
-    skyHorizon: 0x163b4c,
+    sunColor: 0xfff6d8,
+    sunIntensity: 3.65,
+    hemiSky: 0xecfbff,
+    hemiGround: 0x1a627a,
+    hemiIntensity: 0.7,
+    rimColor: 0xbcf4ff,
+    rimIntensity: 1.5,
+    fillColor: 0x70d4ec,
+    fillIntensity: 0.86,
+    atmoColor: 0x62ebfa,
+    atmoSunColor: 0xffe8a6,
+    skyTop: 0x1b68b4,
+    skyHorizon: 0x86e2f8,
+    starOpacity: 0.0,
   },
+  neon: {
+    sunColor: 0x9be7ff,
+    sunIntensity: 2.55,
+    hemiSky: 0x67e8f9,
+    hemiGround: 0x16092e,
+    hemiIntensity: 0.58,
+    rimColor: 0xf43fff,
+    rimIntensity: 2.45,
+    fillColor: 0x22d3ee,
+    fillIntensity: 1.05,
+    atmoColor: 0x00f5ff,
+    atmoSunColor: 0xff2ef5,
+    skyTop: 0x030510,
+    skyHorizon: 0x111238,
+    starOpacity: 1.0,
+  },
+  wake: {
+    sunColor: 0xa6c4d8,
+    sunIntensity: 2.1,
+    hemiSky: 0x94b8cf,
+    hemiGround: 0x102838,
+    hemiIntensity: 0.42,
+    rimColor: 0x7ba5c2,
+    rimIntensity: 0.95,
+    fillColor: 0x3b6880,
+    fillIntensity: 0.55,
+    atmoColor: 0x326a82,
+    atmoSunColor: 0x90b6c8,
+    skyTop: 0x0e1e34,
+    skyHorizon: 0x26415c,
+    starOpacity: 0.65,
+  },
+};
+
+const WAKE_SUNNY_MOOD = {
+  sunColor: 0xfff6cc,
+  sunIntensity: 4.55,
+  hemiSky: 0xf0fcff,
+  hemiGround: 0x1d687e,
+  hemiIntensity: 0.74,
+  rimColor: 0xc6f6ff,
+  rimIntensity: 1.65,
+  fillColor: 0x78dcf2,
+  fillIntensity: 0.95,
+  atmoColor: 0x6ef0ff,
+  atmoSunColor: 0xffe896,
+  skyTop: 0x1e6ec0,
+  skyHorizon: 0x98eafc,
+  starOpacity: 0.0,
 };
 
 /**
@@ -122,14 +185,14 @@ function buildStudioEnvironment(renderer) {
         void main() {
           vec3 d = normalize(vDir);
           float up = d.y * 0.5 + 0.5;
-          vec3 col = mix(vec3(0.015, 0.055, 0.082), vec3(0.065, 0.175, 0.235), smoothstep(0.18, 0.58, up));
-          col = mix(col, vec3(0.14, 0.28, 0.38), smoothstep(0.58, 1.0, up));
-          // Crisp warm key softbox + wide golden atmospheric bloom
-          col += vec3(1.0, 0.86, 0.62) * 6.8 * smoothstep(0.86, 0.985, dot(d, uKeyDir));
-          col += vec3(1.0, 0.9, 0.72) * 0.65 * smoothstep(0.25, 0.9, dot(d, uKeyDir));
-          // Cool sky rim strip
-          col += vec3(0.48, 0.85, 1.0) * 3.1 * smoothstep(0.85, 0.98, dot(d, uRimDir));
-          col += vec3(0.22, 0.54, 0.72) * 0.38 * smoothstep(0.2, 0.9, dot(d, uRimDir));
+          vec3 col = mix(vec3(0.08, 0.22, 0.34), vec3(0.24, 0.56, 0.78), smoothstep(0.18, 0.58, up));
+          col = mix(col, vec3(0.42, 0.72, 0.96), smoothstep(0.58, 1.0, up));
+          // Crisp warm sunlit key softbox + gentle golden atmospheric bloom
+          col += vec3(1.0, 0.89, 0.68) * 5.8 * smoothstep(0.86, 0.985, dot(d, uKeyDir));
+          col += vec3(1.0, 0.93, 0.78) * 0.55 * smoothstep(0.25, 0.9, dot(d, uKeyDir));
+          // Clean turquoise sky rim strip
+          col += vec3(0.56, 0.9, 1.0) * 2.8 * smoothstep(0.85, 0.98, dot(d, uRimDir));
+          col += vec3(0.28, 0.64, 0.84) * 0.42 * smoothstep(0.2, 0.9, dot(d, uRimDir));
           gl_FragColor = vec4(col, 1.0);
         }
       `,
@@ -235,6 +298,9 @@ export function createEnvironment(scene, renderer) {
     uFoamScale: { value: BASE_SHIP_STATS.waterFoamScale || 1.0 },
     uSwellBlend: { value: BASE_SHIP_STATS.waterSwellEnabled !== false ? (BASE_SHIP_STATS.waterSwellBlend ?? 1.0) : 0.0 },
     uFoamAmount: { value: BASE_SHIP_STATS.waterFoamEnabled !== false ? (BASE_SHIP_STATS.waterFoamAmount ?? 1.0) : 0.0 },
+    uDepthPoolBlend: { value: BASE_SHIP_STATS.waterDepthPoolsEnabled !== false ? (BASE_SHIP_STATS.waterDepthPoolBlend ?? 1.0) : 0.0 },
+    uWaveNormalStrength: { value: BASE_SHIP_STATS.waterWaveNormalsEnabled !== false ? (BASE_SHIP_STATS.waterWaveNormalStrength ?? 1.0) : 0.0 },
+    uCloudShadow: { value: BASE_SHIP_STATS.waterCloudShadowEnabled !== false ? 1.0 : 0.0 },
     uSunGlare: { value: BASE_SHIP_STATS.waterGlareEnabled !== false ? (BASE_SHIP_STATS.waterSunGlare ?? 1.0) : 0.0 },
     uFresnel: { value: BASE_SHIP_STATS.waterGlareEnabled !== false ? (BASE_SHIP_STATS.waterFresnel ?? 1.0) : 0.0 },
     uRoughness: { value: BASE_SHIP_STATS.waterRoughness ?? 0.28 },
@@ -340,25 +406,51 @@ export function createEnvironment(scene, renderer) {
     islandTown: null,
   };
   let isCrazyIslandMode = false;
+  let baseWaterIslands = ISLANDS;
+  let extraWaterShores = [];
+
+  function _flushWaterShores() {
+    const baseCount = Math.min(MAX_WATER_ISLANDS, baseWaterIslands.length);
+    let total = 0;
+    for (let i = 0; i < baseCount && total < MAX_WATER_ISLANDS; i++) {
+      const isl = baseWaterIslands[i];
+      if (!isl?.dir) continue;
+      islandUniformsVec4[total].set(isl.dir.x, isl.dir.y, isl.dir.z, isl.radius);
+      total++;
+    }
+    for (let i = 0; i < extraWaterShores.length && total < MAX_WATER_ISLANDS; i++) {
+      const sh = extraWaterShores[i];
+      const d = sh?.dir || sh?.up;
+      if (!d || !(sh.radius > 0)) continue;
+      islandUniformsVec4[total].set(d.x, d.y, d.z, sh.radius);
+      total++;
+    }
+    oceanUniforms.uIslandCount.value = total;
+    for (let i = total; i < MAX_WATER_ISLANDS; i++) {
+      islandUniformsVec4[i].set(0, 1, 0, 0);
+    }
+  }
 
   function uploadWaterIslands(list) {
-    const count = Math.min(MAX_WATER_ISLANDS, list.length);
-    oceanUniforms.uIslandCount.value = count;
-    for (let i = 0; i < MAX_WATER_ISLANDS; i++) {
-      if (i < count) {
-        const isl = list[i];
-        islandUniformsVec4[i].set(isl.dir.x, isl.dir.y, isl.dir.z, isl.radius);
-      } else {
-        islandUniformsVec4[i].set(0, 1, 0, 0);
-      }
-    }
+    baseWaterIslands = Array.isArray(list) ? list : [];
+    _flushWaterShores();
+  }
+
+  function setExtraWaterShores(shores = []) {
+    extraWaterShores = Array.isArray(shores)
+      ? shores.map((s) => ({
+          dir: s.dir || s.up,
+          radius: (s.radius || 7.2) * 1.04,
+        }))
+      : [];
+    _flushWaterShores();
   }
 
   function disposeGroupChildren(group) {
     const seenGeos = new Set();
     const seenMats = new Set();
     group.traverse((obj) => {
-      if (obj.geometry && !seenGeos.has(obj.geometry)) {
+      if (obj.geometry && !obj.geometry.userData?.sharedGeo && !seenGeos.has(obj.geometry)) {
         seenGeos.add(obj.geometry);
         obj.geometry.dispose();
       }
@@ -472,7 +564,9 @@ export function createEnvironment(scene, renderer) {
   }
 
   function setVisualMood(modeId = 'skirmish') {
-    const mood = VISUAL_MOODS[modeId] || VISUAL_MOODS.skirmish;
+    wakeRainSuppress = false;
+    currentVisualMood = VISUAL_MOODS[modeId] ? modeId : 'skirmish';
+    const mood = VISUAL_MOODS[currentVisualMood];
     sunLight.color.setHex(mood.sunColor);
     sunLight.intensity = mood.sunIntensity;
     hemiLight.color.setHex(mood.hemiSky);
@@ -486,6 +580,7 @@ export function createEnvironment(scene, renderer) {
     atmoMat.uniforms.uSunColor.value.setHex(mood.atmoSunColor);
     skyDome.setColors(mood.skyTop, mood.skyHorizon);
     scene.background.setHex(mood.skyTop);
+    starField.setOpacity(mood.starOpacity ?? 0.0);
   }
 
   function setWaterPalette(style = 'classic') {
@@ -495,6 +590,69 @@ export function createEnvironment(scene, renderer) {
     oceanUniforms.uShallowColor.value.copy(pal.uShallowColor.value);
     oceanUniforms.uMintColor.value.copy(pal.uMintColor.value);
     oceanUniforms.uFoamColor.value.copy(pal.uFoamColor.value);
+    oceanUniforms.uNeonIntensity.value = pal.uNeonIntensity.value;
+  }
+
+  let wakeRainSuppress = false;
+  let currentVisualMood = 'skirmish';
+  const _eclipseBaseRim = new THREE.Color();
+  const _eclipseTargetRim = new THREE.Color(0xff1e6b);
+  const _eclipseBaseAtmo = new THREE.Color();
+  const _eclipseTargetAtmo = new THREE.Color(0xff2b8a);
+  const _eclipseBaseHorizon = new THREE.Color();
+  const _eclipseTargetHorizon = new THREE.Color(0x2a0826);
+  const _eclipseBlend = new THREE.Color();
+
+  function setNeonEclipse(strength = 0) {
+    const t = Math.max(0, Math.min(1, Number(strength) || 0));
+    const base = VISUAL_MOODS[currentVisualMood] || VISUAL_MOODS.neon;
+    _eclipseBaseRim.setHex(base.rimColor);
+    rimLight.color.copy(_eclipseBaseRim).lerp(_eclipseTargetRim, t);
+    rimLight.intensity = base.rimIntensity + (3.2 - base.rimIntensity) * t;
+    _eclipseBaseAtmo.setHex(base.atmoColor);
+    atmoMat.uniforms.uAtmoColor.value.copy(_eclipseBaseAtmo).lerp(_eclipseTargetAtmo, t);
+    _eclipseBaseHorizon.setHex(base.skyHorizon);
+    _eclipseBlend.copy(_eclipseBaseHorizon).lerp(_eclipseTargetHorizon, t);
+    skyDome.setColors(base.skyTop, _eclipseBlend.getHex());
+  }
+
+  const _wC1 = new THREE.Color();
+  const _wC2 = new THREE.Color();
+  function setWakeProgress(progress01 = 0) {
+    const t = Math.max(0, Math.min(1, Number(progress01) || 0));
+    const a = VISUAL_MOODS.wake;
+    const b = WAKE_SUNNY_MOOD;
+    const lerpCol = (target, hA, hB) => {
+      _wC1.setHex(hA);
+      _wC2.setHex(hB);
+      target.copy(_wC1).lerp(_wC2, t);
+    };
+    lerpCol(sunLight.color, a.sunColor, b.sunColor);
+    sunLight.intensity = a.sunIntensity + (b.sunIntensity - a.sunIntensity) * t;
+    lerpCol(hemiLight.color, a.hemiSky, b.hemiSky);
+    lerpCol(hemiLight.groundColor, a.hemiGround, b.hemiGround);
+    hemiLight.intensity = a.hemiIntensity + (b.hemiIntensity - a.hemiIntensity) * t;
+    lerpCol(rimLight.color, a.rimColor, b.rimColor);
+    rimLight.intensity = a.rimIntensity + (b.rimIntensity - a.rimIntensity) * t;
+    lerpCol(fillLight.color, a.fillColor, b.fillColor);
+    fillLight.intensity = a.fillIntensity + (b.fillIntensity - a.fillIntensity) * t;
+    lerpCol(atmoMat.uniforms.uAtmoColor.value, a.atmoColor, b.atmoColor);
+    lerpCol(atmoMat.uniforms.uSunColor.value, a.atmoSunColor, b.atmoSunColor);
+    const topC = _wC1.setHex(a.skyTop).lerp(_wC2.setHex(b.skyTop), t).getHex();
+    const horC = _wC1.setHex(a.skyHorizon).lerp(_wC2.setHex(b.skyHorizon), t).getHex();
+    skyDome.setColors(topC, horC);
+    scene.background.setHex(topC);
+
+    const pStorm = createWaterPalette('storm');
+    const pSun = createWaterPalette('bomber');
+    oceanUniforms.uDeepColor.value.copy(pStorm.uDeepColor.value).lerp(pSun.uDeepColor.value, t);
+    oceanUniforms.uMidColor.value.copy(pStorm.uMidColor.value).lerp(pSun.uMidColor.value, t);
+    oceanUniforms.uShallowColor.value.copy(pStorm.uShallowColor.value).lerp(pSun.uShallowColor.value, t);
+    oceanUniforms.uMintColor.value.copy(pStorm.uMintColor.value).lerp(pSun.uMintColor.value, t);
+    oceanUniforms.uFoamColor.value.copy(pStorm.uFoamColor.value).lerp(pSun.uFoamColor.value, t);
+    oceanUniforms.uNeonIntensity.value = 0.0;
+    starField.setOpacity(0.65 * (1 - t));
+    wakeRainSuppress = t >= 0.85;
   }
 
   function setIslandMode(isCrazy) {
@@ -601,6 +759,8 @@ export function createEnvironment(scene, renderer) {
     setIslandMode,
     setWaterPalette,
     setVisualMood,
+    setNeonEclipse,
+    setWakeProgress,
     updateWorldScale,
     rebuildCrazyIslands,
     updateIslandPose,
@@ -609,6 +769,7 @@ export function createEnvironment(scene, renderer) {
     removeCustomCoralMeshes,
     syncCustomCoralsForIsland,
     syncIslandShoresAndCorals,
+    setExtraWaterShores,
     syncWaterUniforms() {
       const glareOn = BASE_SHIP_STATS.waterGlareEnabled !== false;
       oceanUniforms.uPatternScale.value = BASE_SHIP_STATS.waterPatternScale || 1.0;
@@ -617,6 +778,9 @@ export function createEnvironment(scene, renderer) {
       oceanUniforms.uFoamScale.value = BASE_SHIP_STATS.waterFoamScale || 1.0;
       oceanUniforms.uSwellBlend.value = BASE_SHIP_STATS.waterSwellEnabled !== false ? (BASE_SHIP_STATS.waterSwellBlend ?? 1.0) : 0.0;
       oceanUniforms.uFoamAmount.value = BASE_SHIP_STATS.waterFoamEnabled !== false ? (BASE_SHIP_STATS.waterFoamAmount ?? 1.0) : 0.0;
+      oceanUniforms.uDepthPoolBlend.value = BASE_SHIP_STATS.waterDepthPoolsEnabled !== false ? (BASE_SHIP_STATS.waterDepthPoolBlend ?? 1.0) : 0.0;
+      oceanUniforms.uWaveNormalStrength.value = BASE_SHIP_STATS.waterWaveNormalsEnabled !== false ? (BASE_SHIP_STATS.waterWaveNormalStrength ?? 1.0) : 0.0;
+      oceanUniforms.uCloudShadow.value = BASE_SHIP_STATS.waterCloudShadowEnabled !== false ? 1.0 : 0.0;
       oceanUniforms.uSunGlare.value = glareOn ? (BASE_SHIP_STATS.waterSunGlare ?? 1.0) : 0.0;
       oceanUniforms.uFresnel.value = glareOn ? (BASE_SHIP_STATS.waterFresnel ?? 1.0) : 0.0;
       oceanUniforms.uRoughness.value = BASE_SHIP_STATS.waterRoughness ?? 0.28;
@@ -649,7 +813,7 @@ export function createEnvironment(scene, renderer) {
       return animated.islandTown;
     },
     update(time, dt, focusUp = null, camera = null) {
-      const rainOn = Boolean(BASE_SHIP_STATS.rainEnabled);
+      const rainOn = Boolean(BASE_SHIP_STATS.rainEnabled) && !wakeRainSuppress;
       starField.update(time);
       if (camera) {
         skyDome.mesh.position.copy(camera.position);
@@ -735,6 +899,9 @@ export function createEnvironment(scene, renderer) {
       oceanUniforms.uFoamScale.value = BASE_SHIP_STATS.waterFoamScale || 1.0;
       oceanUniforms.uSwellBlend.value = BASE_SHIP_STATS.waterSwellEnabled !== false ? (BASE_SHIP_STATS.waterSwellBlend ?? 1.0) : 0.0;
       oceanUniforms.uFoamAmount.value = BASE_SHIP_STATS.waterFoamEnabled !== false ? (BASE_SHIP_STATS.waterFoamAmount ?? 1.0) : 0.0;
+      oceanUniforms.uDepthPoolBlend.value = BASE_SHIP_STATS.waterDepthPoolsEnabled !== false ? (BASE_SHIP_STATS.waterDepthPoolBlend ?? 1.0) : 0.0;
+      oceanUniforms.uWaveNormalStrength.value = BASE_SHIP_STATS.waterWaveNormalsEnabled !== false ? (BASE_SHIP_STATS.waterWaveNormalStrength ?? 1.0) : 0.0;
+      oceanUniforms.uCloudShadow.value = BASE_SHIP_STATS.waterCloudShadowEnabled !== false ? 1.0 : 0.0;
       oceanUniforms.uSunGlare.value = glareOn ? (BASE_SHIP_STATS.waterSunGlare ?? 1.0) : 0.0;
       oceanUniforms.uFresnel.value = glareOn ? (BASE_SHIP_STATS.waterFresnel ?? 1.0) : 0.0;
       oceanUniforms.uRoughness.value = BASE_SHIP_STATS.waterRoughness ?? 0.28;
@@ -805,21 +972,43 @@ export function createEnvironment(scene, renderer) {
 
 // Scattering colours of the water body (linear-lit, so deliberately deeper than the old flat-shaded palette)
 function createWaterPalette(style = 'classic') {
+  if (style === 'storm') {
+    return {
+      uDeepColor: { value: new THREE.Color(0x0b2538) },
+      uMidColor: { value: new THREE.Color(0x133c52) },
+      uShallowColor: { value: new THREE.Color(0x266c7c) },
+      uMintColor: { value: new THREE.Color(0x5da4ac) },
+      uFoamColor: { value: new THREE.Color(0xb8d4dc) },
+      uNeonIntensity: { value: 0.0 },
+    };
+  }
+  if (style === 'neon') {
+    return {
+      uDeepColor: { value: new THREE.Color(0x04091b) },
+      uMidColor: { value: new THREE.Color(0x081635) },
+      uShallowColor: { value: new THREE.Color(0x0c5b7c) },
+      uMintColor: { value: new THREE.Color(0x28f3ff) },
+      uFoamColor: { value: new THREE.Color(0xd2f8ff) },
+      uNeonIntensity: { value: 1.0 },
+    };
+  }
   if (style === 'bomber') {
     return {
-      uDeepColor: { value: new THREE.Color(0x155f7d) },
-      uMidColor: { value: new THREE.Color(0x2084a4) },
-      uShallowColor: { value: new THREE.Color(0x4cc4cf) },
-      uMintColor: { value: new THREE.Color(0x9ceee3) },
-      uFoamColor: { value: new THREE.Color(0xeaf8fc) },
+      uDeepColor: { value: new THREE.Color(0x0d6b94) },
+      uMidColor: { value: new THREE.Color(0x1d9cc2) },
+      uShallowColor: { value: new THREE.Color(0x45dbe2) },
+      uMintColor: { value: new THREE.Color(0xa8f8ec) },
+      uFoamColor: { value: new THREE.Color(0xf6fdff) },
+      uNeonIntensity: { value: 0.0 },
     };
   }
   return {
-    uDeepColor: { value: new THREE.Color(0x134f9e) },
-    uMidColor: { value: new THREE.Color(0x1d69bf) },
-    uShallowColor: { value: new THREE.Color(0x30b4c8) },
-    uMintColor: { value: new THREE.Color(0x84e4d6) },
-    uFoamColor: { value: new THREE.Color(0xdcecf2) },
+    uDeepColor: { value: new THREE.Color(0x0d58b8) },
+    uMidColor: { value: new THREE.Color(0x1b80d8) },
+    uShallowColor: { value: new THREE.Color(0x32cce2) },
+    uMintColor: { value: new THREE.Color(0x96f4e6) },
+    uFoamColor: { value: new THREE.Color(0xf4fcff) },
+    uNeonIntensity: { value: 0.0 },
   };
 }
 
@@ -845,12 +1034,12 @@ function buildSkyBackdrop(scene) {
       varying vec3 vDir;
       void main() {
         vec3 d = normalize(vDir);
-        // Soft equatorial celestial band + subtle painted nebula tint
+        // Clean storybook cerulean-to-aqua sky gradient with smooth feathered horizon
         float band = 1.0 - abs(d.y);
-        float glow = pow(clamp(band, 0.0, 1.0), 1.8);
-        float swirl = sin(d.x * 3.2 + d.z * 2.4) * 0.5 + 0.5;
-        vec3 col = mix(uTopColor, uHorizonColor, glow * 0.72);
-        col += vec3(0.022, 0.055, 0.072) * swirl * glow;
+        float glow = smoothstep(0.0, 1.0, band);
+        float swirl = sin(d.x * 2.6 + d.z * 2.0) * 0.5 + 0.5;
+        vec3 col = mix(uTopColor, uHorizonColor, glow * 0.82);
+        col += mix(vec3(0.02, 0.06, 0.1), vec3(0.11, 0.1, 0.06), smoothstep(0.0, 1.0, swirl)) * glow * 0.35;
         gl_FragColor = vec4(col, 1.0);
       }
     `,
@@ -908,7 +1097,7 @@ function buildStarfield(scene) {
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
-    uniforms: { uTime: { value: 0 } },
+    uniforms: { uTime: { value: 0 }, uOpacity: { value: 0.0 } },
     vertexShader: `
       attribute vec3 aColor;
       attribute float aSize;
@@ -925,23 +1114,31 @@ function buildStarfield(scene) {
       }
     `,
     fragmentShader: `
+      uniform float uOpacity;
       varying vec3 vColor;
       varying float vTwinkle;
       void main() {
+        if (uOpacity < 0.01) discard;
         vec2 q = gl_PointCoord - 0.5;
         float r = length(q) * 2.0;
         if (r > 1.0) discard;
         float core = exp(-r * r * 5.2);
-        gl_FragColor = vec4(vColor * (0.9 + core * 0.5), core * vTwinkle * 0.85);
+        gl_FragColor = vec4(vColor * (0.9 + core * 0.5), core * vTwinkle * 0.85 * uOpacity);
       }
     `,
   });
   const pts = new THREE.Points(geo, mat);
   pts.frustumCulled = false;
+  pts.visible = false;
   scene.add(pts);
   return {
     update(time) {
       mat.uniforms.uTime.value = time;
+    },
+    setOpacity(alpha = 0.0) {
+      const a = Math.max(0, Math.min(1, Number(alpha) || 0));
+      mat.uniforms.uOpacity.value = a;
+      pts.visible = a > 0.01;
     },
   };
 }
@@ -951,8 +1148,8 @@ function buildHarborIsland(cfg, seed, animated) {
 
   const cliffMat = toonMat(0x88877d, { surface: 'stone' });
   const darkCliffMat = toonMat(0x6e6f68, { surface: 'stone' });
-  const sandMat = toonMat(0xe8daba);
-  const grassMat = toonMat(0x94b384);
+  const sandMat = toonMat(0xdcc69c, { map: getSandTexture(2, 2) });
+  const grassMat = toonMat(0x7eb86a, { map: getGrassTexture(2, 2) });
 
   // Extended rocky cliff base sculpted organically so each island has faceted strata, not a bare cylinder
   const plateauH = Math.min(4.6, cfg.height * 0.36);
@@ -1037,21 +1234,22 @@ function buildHarborIsland(cfg, seed, animated) {
   addInkEdges(topCap, 32);
   group.add(topCap);
 
-  // Soft grassy meadow patch
+  // Soft grassy meadow patch with a terraced overhanging Nintendo diorama lip
   const meadow = new THREE.Mesh(
-    new THREE.CylinderGeometry(cfg.radius * 0.56, cfg.radius * 0.62, 0.35, 11),
+    new THREE.CylinderGeometry(cfg.radius * 0.62, cfg.radius * 0.56, 0.48, 13),
     grassMat
   );
-  meadow.position.set(-cfg.radius * 0.12, plateauH + 0.36, -cfg.radius * 0.1);
+  meadow.position.set(-cfg.radius * 0.12, plateauH + 0.42, -cfg.radius * 0.1);
+  meadow.castShadow = true;
   meadow.receiveShadow = true;
   group.add(meadow);
 
   const deckY = plateauH + 0.32;
 
-  // Stylized coastal pines (skip pines that would overlap Harbor Island town slots)
-  const pineCount = cfg.palms + 2;
-  for (let i = 0; i < pineCount; i++) {
-    const a = (i / pineCount) * Math.PI * 2 + seed * 1.3;
+  // Lush mix of curved tropical palm trees & coastal pines (skip Harbor Island town slots)
+  const treeCount = cfg.palms + 2;
+  for (let i = 0; i < treeCount; i++) {
+    const a = (i / treeCount) * Math.PI * 2 + seed * 1.3;
     const dist = cfg.radius * (0.5 + ((i * 23) % 10) * 0.024);
     const px = Math.cos(a) * dist;
     const pz = Math.sin(a) * dist;
@@ -1059,9 +1257,13 @@ function buildHarborIsland(cfg, seed, animated) {
       const overlapsSlot = TOWN_SLOTS.some((s) => Math.hypot(px - s.x, pz - s.z) < 2.4);
       if (overlapsSlot) continue;
     }
-    const pine = buildPineTree(0.8 + ((i * 17) % 10) * 0.04);
-    pine.position.set(px, deckY, pz);
-    group.add(pine);
+    const usePalm = (i + seed) % 3 !== 0;
+    const tree = usePalm
+      ? buildPalmTree(0.86 + ((i * 17) % 10) * 0.04, seed * 11 + i)
+      : buildPineTree(0.8 + ((i * 17) % 10) * 0.04);
+    tree.position.set(px, deckY, pz);
+    tree.rotation.y = a + i * 0.7;
+    group.add(tree);
   }
 
   // Wooden coastal fences & glowing harbor lamp posts
@@ -1630,7 +1832,7 @@ function buildRowboat() {
 
 function buildWoodenPier(length, rowboatsList, seed) {
   const g = new THREE.Group();
-  const plankMat = toonMat(0xb88b63, { surface: 'wood' });
+  const plankMat = toonMat(0xb88b63, { surface: 'wood', map: getWoodPlankTexture(1, 2) });
   const postMat = toonMat(0x7c593c, { surface: 'wood' });
   const crateMat = toonMat(0xcfa172, { surface: 'wood' });
   const barrelMat = toonMat(0x8c5b37, { surface: 'wood' });
@@ -1669,6 +1871,80 @@ function buildWoodenPier(length, rowboatsList, seed) {
   g.add(boat);
   rowboatsList.push({ mesh: boat, baseY: -0.75, phase: seed * 1.9 });
 
+  return g;
+}
+
+function buildPalmTree(scale = 1.0, seed = 0) {
+  const g = new THREE.Group();
+  const trunkMat = toonMat(0x9c6e46, { surface: 'wood' });
+  const nutMat = toonMat(0x5f3c22, { surface: 'wood' });
+  const frondDark = toonMat(0x4f9d4a, { side: THREE.DoubleSide });
+  const frondLight = toonMat(0x74c652, { side: THREE.DoubleSide });
+
+  const lean = 0.85 + (seed % 5) * 0.14;
+  const height = 4.6 + (seed % 4) * 0.38;
+  const curve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 0, 0),
+    new THREE.Vector3(lean * 0.25, height * 0.36, 0),
+    new THREE.Vector3(lean * 0.72, height * 0.74, 0.12),
+    new THREE.Vector3(lean, height, 0.08),
+  ]);
+  const trunkGeo = new THREE.TubeGeometry(curve, 9, 0.22, 6, false);
+  // Gently taper trunk radius from wide base to slender crown
+  const tPos = trunkGeo.attributes.position;
+  for (let i = 0; i < tPos.count; i++) {
+    const y = tPos.getY(i);
+    const f = Math.max(0, Math.min(1, y / height));
+    const c = curve.getPoint(f);
+    const taper = 1.32 - f * 0.56;
+    tPos.setX(i, c.x + (tPos.getX(i) - c.x) * taper);
+    tPos.setZ(i, c.z + (tPos.getZ(i) - c.z) * taper);
+  }
+  trunkGeo.computeVertexNormals();
+  const trunk = new THREE.Mesh(trunkGeo, trunkMat);
+  trunk.castShadow = true;
+  addInkEdges(trunk, 42);
+  g.add(trunk);
+
+  const crown = new THREE.Group();
+  crown.position.set(lean, height, 0.08);
+  g.add(crown);
+
+  // Cluster of 3 stylized coconuts under the fronds
+  for (let c = 0; c < 3; c++) {
+    const ca = (c / 3) * Math.PI * 2 + seed * 0.4;
+    const nut = new THREE.Mesh(new THREE.SphereGeometry(0.24, 6, 5), nutMat);
+    nut.position.set(Math.cos(ca) * 0.26, -0.18, Math.sin(ca) * 0.26);
+    crown.add(nut);
+  }
+
+  // 7 arched drooping palm fronds fanning out in a vibrant storybook crown
+  const frondGeo = new THREE.PlaneGeometry(0.92, 2.75, 2, 5);
+  frondGeo.translate(0, 1.38, 0);
+  const fPos = frondGeo.attributes.position;
+  for (let i = 0; i < fPos.count; i++) {
+    const x = fPos.getX(i);
+    const y = fPos.getY(i);
+    const f = y / 2.75;
+    const pinch = 1.0 - Math.pow(f * 2.0 - 1.0, 2.0) * 0.72;
+    fPos.setX(i, x * (f > 0.8 ? (1.0 - f) * 5.0 : Math.max(0.28, pinch)));
+    fPos.setZ(i, -f * f * 1.15); // graceful downward arch
+  }
+  frondGeo.computeVertexNormals();
+
+  const frondCount = 7;
+  for (let i = 0; i < frondCount; i++) {
+    const fa = (i / frondCount) * Math.PI * 2 + seed * 0.5;
+    const frondPivot = new THREE.Group();
+    frondPivot.rotation.y = fa;
+    const frond = new THREE.Mesh(frondGeo, i % 2 === 0 ? frondLight : frondDark);
+    frond.rotation.x = 1.06 + (i % 3) * 0.14;
+    frond.castShadow = true;
+    frondPivot.add(frond);
+    crown.add(frondPivot);
+  }
+
+  g.scale.setScalar(scale);
   return g;
 }
 
@@ -1852,17 +2128,17 @@ function buildSeagullsForIslands(islands, parent, gullsList, gullCount = 2, step
   }
 }
 
-// Sunlit storybook cumulus vapour: warm bright ivory crowns with soft cool shaded bellies
+// Sunlit storybook cumulus puffs: warm cream crowns with soft sky-blue undersides
 function createCloudMaterial() {
   return new THREE.MeshStandardMaterial({
-    color: 0xf5f9fc,
-    emissive: 0x152b38,
-    emissiveIntensity: 0.16,
-    roughness: 0.96,
+    color: 0xfffdf5,
+    emissive: 0x7cb8e6,
+    emissiveIntensity: 0.22,
+    roughness: 0.92,
     metalness: 0.0,
     transparent: true,
-    opacity: 0.68,
-    depthWrite: false,
+    opacity: 0.96,
+    depthWrite: true,
   });
 }
 
@@ -2104,6 +2380,9 @@ function buildIsometricBoardEnvironment(scene) {
     uFoamScale: { value: BASE_SHIP_STATS.waterFoamScale || 1.0 },
     uSwellBlend: { value: BASE_SHIP_STATS.waterSwellEnabled !== false ? (BASE_SHIP_STATS.waterSwellBlend ?? 1.0) : 0.0 },
     uFoamAmount: { value: BASE_SHIP_STATS.waterFoamEnabled !== false ? (BASE_SHIP_STATS.waterFoamAmount ?? 1.0) : 0.0 },
+    uDepthPoolBlend: { value: BASE_SHIP_STATS.waterDepthPoolsEnabled !== false ? (BASE_SHIP_STATS.waterDepthPoolBlend ?? 1.0) : 0.0 },
+    uWaveNormalStrength: { value: BASE_SHIP_STATS.waterWaveNormalsEnabled !== false ? (BASE_SHIP_STATS.waterWaveNormalStrength ?? 1.0) : 0.0 },
+    uCloudShadow: { value: BASE_SHIP_STATS.waterCloudShadowEnabled !== false ? 1.0 : 0.0 },
     uSunGlare: { value: BASE_SHIP_STATS.waterGlareEnabled !== false ? (BASE_SHIP_STATS.waterSunGlare ?? 1.0) : 0.0 },
     uFresnel: { value: BASE_SHIP_STATS.waterGlareEnabled !== false ? (BASE_SHIP_STATS.waterFresnel ?? 1.0) : 0.0 },
     uRoughness: { value: BASE_SHIP_STATS.waterRoughness ?? 0.28 },
@@ -2446,6 +2725,9 @@ function buildIsometricBoardEnvironment(scene) {
       boardOceanUniforms.uFoamScale.value = BASE_SHIP_STATS.waterFoamScale || 1.0;
       boardOceanUniforms.uSwellBlend.value = BASE_SHIP_STATS.waterSwellEnabled !== false ? (BASE_SHIP_STATS.waterSwellBlend ?? 1.0) : 0.0;
       boardOceanUniforms.uFoamAmount.value = BASE_SHIP_STATS.waterFoamEnabled !== false ? (BASE_SHIP_STATS.waterFoamAmount ?? 1.0) : 0.0;
+      boardOceanUniforms.uDepthPoolBlend.value = BASE_SHIP_STATS.waterDepthPoolsEnabled !== false ? (BASE_SHIP_STATS.waterDepthPoolBlend ?? 1.0) : 0.0;
+      boardOceanUniforms.uWaveNormalStrength.value = BASE_SHIP_STATS.waterWaveNormalsEnabled !== false ? (BASE_SHIP_STATS.waterWaveNormalStrength ?? 1.0) : 0.0;
+      boardOceanUniforms.uCloudShadow.value = BASE_SHIP_STATS.waterCloudShadowEnabled !== false ? 1.0 : 0.0;
       boardOceanUniforms.uSunGlare.value = glareOn ? (BASE_SHIP_STATS.waterSunGlare ?? 1.0) : 0.0;
       boardOceanUniforms.uFresnel.value = glareOn ? (BASE_SHIP_STATS.waterFresnel ?? 1.0) : 0.0;
       boardOceanUniforms.uRoughness.value = BASE_SHIP_STATS.waterRoughness ?? 0.28;
@@ -2464,6 +2746,9 @@ function buildIsometricBoardEnvironment(scene) {
       boardOceanUniforms.uFoamScale.value = BASE_SHIP_STATS.waterFoamScale || 1.0;
       boardOceanUniforms.uSwellBlend.value = BASE_SHIP_STATS.waterSwellEnabled !== false ? (BASE_SHIP_STATS.waterSwellBlend ?? 1.0) : 0.0;
       boardOceanUniforms.uFoamAmount.value = BASE_SHIP_STATS.waterFoamEnabled !== false ? (BASE_SHIP_STATS.waterFoamAmount ?? 1.0) : 0.0;
+      boardOceanUniforms.uDepthPoolBlend.value = BASE_SHIP_STATS.waterDepthPoolsEnabled !== false ? (BASE_SHIP_STATS.waterDepthPoolBlend ?? 1.0) : 0.0;
+      boardOceanUniforms.uWaveNormalStrength.value = BASE_SHIP_STATS.waterWaveNormalsEnabled !== false ? (BASE_SHIP_STATS.waterWaveNormalStrength ?? 1.0) : 0.0;
+      boardOceanUniforms.uCloudShadow.value = BASE_SHIP_STATS.waterCloudShadowEnabled !== false ? 1.0 : 0.0;
       boardOceanUniforms.uSunGlare.value = glareOn ? (BASE_SHIP_STATS.waterSunGlare ?? 1.0) : 0.0;
       boardOceanUniforms.uFresnel.value = glareOn ? (BASE_SHIP_STATS.waterFresnel ?? 1.0) : 0.0;
       boardOceanUniforms.uRoughness.value = BASE_SHIP_STATS.waterRoughness ?? 0.28;

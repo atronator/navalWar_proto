@@ -109,6 +109,9 @@ export class SpawnMapEditor {
     this._lastOctopusConfig = {
       minDistMult: 2.0,
     };
+    this._lastEelConfig = {
+      minDist: 22,
+    };
 
     this.selectedId = spawnField.clusters[0]?.id || null;
     this.selectedIds = new Set(this.selectedId ? [this.selectedId] : []);
@@ -1214,6 +1217,7 @@ export class SpawnMapEditor {
           stats: { ...(src.stats || {}) },
           spikeConfig: { ...(src.spikeConfig || {}) },
           octopusConfig: { ...(src.octopusConfig || {}) },
+          eelConfig: { ...(src.eelConfig || {}) },
         },
         obs
       );
@@ -1294,7 +1298,9 @@ export class SpawnMapEditor {
           ? { spikeConfig: { ...this._lastSpikeConfig } }
           : typeId === 'octopus' && this._lastOctopusConfig
             ? { octopusConfig: { ...this._lastOctopusConfig } }
-            : {};
+            : typeId === 'electricEel' && this._lastEelConfig
+              ? { eelConfig: { ...this._lastEelConfig } }
+              : {};
       const added = this.spawnField.addCluster({ enemyType: typeId, ...coord, ...extra }, obs);
       this._pushUndo(snap);
       this.visibleTypes.add(typeId);
@@ -1956,9 +1962,9 @@ export class SpawnMapEditor {
     if (!isObs) {
       addSlider({ label: 'Min / Spawn', field: 'spawnBatchMin', min: 1, max: 12, step: 1, value: c.spawnBatchMin ?? 1, format: (v) => `${Math.round(v)}` });
       addSlider({ label: 'Max / Spawn', field: 'spawnBatchMax', min: 1, max: 12, step: 1, value: c.spawnBatchMax ?? 2, format: (v) => `${Math.round(v)}` });
-      addSlider({ label: 'Spawn Gap', field: 'burstDelaySec', min: 0.5, max: 15.0, step: 0.5, value: c.burstDelaySec ?? 3.5, format: (v) => `${v.toFixed(1)}s` });
+      addSlider({ label: 'Spawn Gap', field: 'burstDelaySec', min: 0.0, max: 15.0, step: 0.1, value: c.burstDelaySec ?? 3.5, format: (v) => `${v.toFixed(1)}s` });
       addSlider({ label: 'Leash', field: 'leashMult', min: 1.0, max: 3.0, step: 0.05, value: c.leashMult, format: (v) => `${v.toFixed(2)}×` });
-      addSlider({ label: 'Respawn', field: 'respawnSec', min: 4, max: 60, step: 1, value: c.respawnSec, format: (v) => `${Math.round(v)}s` });
+      addSlider({ label: 'Respawn', field: 'respawnSec', min: 0.0, max: 5.0, step: 0.1, value: c.respawnSec ?? 2.5, format: (v) => `${v.toFixed(1)}s` });
 
       addSection('ENEMY ATTRIBUTES');
       addSlider({ label: 'HP Mult', field: 'hpMult', min: 0.3, max: 3.0, step: 0.05, value: c.stats.hpMult, format: (v) => `${v.toFixed(2)}×`, isStat: true });
@@ -2078,9 +2084,11 @@ export class SpawnMapEditor {
 
     if (c.enemyType === 'volcano') {
       if (!c.volcanoConfig) {
-        c.volcanoConfig = { scale: 1.0, minDistMult: 1.5, stoneCount: 5, eruptInterval: 6.5, maxRange: 46 };
+        c.volcanoConfig = { scale: 1.0, minDistMult: 1.5, stoneCountMin: 3, stoneCountMax: 7, eruptInterval: 6.5, maxRange: 46 };
       }
       const vc = c.volcanoConfig;
+      if (vc.stoneCountMin == null) vc.stoneCountMin = Math.max(2, (vc.stoneCount ?? 5) - 1);
+      if (vc.stoneCountMax == null) vc.stoneCountMax = Math.min(12, (vc.stoneCount ?? 5) + 2);
       addSection('VOLCANO SETTINGS');
       const addVolcSlider = ({ label, field, min, max, step, value, format }) => {
         const row = document.createElement('label');
@@ -2103,7 +2111,7 @@ export class SpawnMapEditor {
         input.addEventListener('input', () => {
           const v = Number(input.value);
           for (const item of selectedList) {
-            if (!item.volcanoConfig) item.volcanoConfig = { scale: 1.0, minDistMult: 1.5, stoneCount: 5, eruptInterval: 6.5, maxRange: 46 };
+            if (!item.volcanoConfig) item.volcanoConfig = { scale: 1.0, minDistMult: 1.5, stoneCountMin: 3, stoneCountMax: 7, eruptInterval: 6.5, maxRange: 46 };
             item.volcanoConfig[field] = v;
             this.getCrazyDelivery?.()?.obstacles?.updateVolcanoClusterLive?.(item);
           }
@@ -2131,7 +2139,8 @@ export class SpawnMapEditor {
       };
       addVolcSlider({ label: 'Scale', field: 'scale', min: 0.6, max: 2.4, step: 0.1, value: vc.scale ?? 1.0, format: (v) => `${v.toFixed(1)}×` });
       addVolcSlider({ label: 'Min Distance', field: 'minDistMult', min: 0.8, max: 12.0, step: 0.1, value: vc.minDistMult ?? 1.5, format: (v) => `${v.toFixed(2)}× (${Math.round(14.4 * (vc.scale ?? 1.0) * v)}m)` });
-      addVolcSlider({ label: 'Stones', field: 'stoneCount', min: 2, max: 10, step: 1, value: vc.stoneCount ?? 5, format: (v) => `${Math.round(v)}` });
+      addVolcSlider({ label: 'Min Stones', field: 'stoneCountMin', min: 1, max: 12, step: 1, value: vc.stoneCountMin ?? 3, format: (v) => `${Math.round(v)}` });
+      addVolcSlider({ label: 'Max Stones', field: 'stoneCountMax', min: 1, max: 12, step: 1, value: vc.stoneCountMax ?? 7, format: (v) => `${Math.round(v)}` });
       addVolcSlider({ label: 'Interval', field: 'eruptInterval', min: 2.5, max: 16.0, step: 0.5, value: vc.eruptInterval ?? 6.5, format: (v) => `${v.toFixed(1)}s` });
       addVolcSlider({ label: 'Max Range', field: 'maxRange', min: 20, max: 90, step: 2, value: vc.maxRange ?? 46, format: (v) => `${Math.round(v)}m` });
     }
@@ -2193,6 +2202,56 @@ export class SpawnMapEditor {
       unitNote.textContent = `1.0× = 1 Octopus size (${octoDiam.toFixed(1)}m at current Scale)`;
       this.inspector.appendChild(unitNote);
     }
+
+    if (c.enemyType === 'electricEel') {
+      if (!c.eelConfig) {
+        c.eelConfig = { minDist: 22 };
+      }
+      const ec = c.eelConfig;
+      addSection('ELECTRIC EEL SETTINGS');
+      const row = document.createElement('label');
+      row.className = 'sm-row';
+      row.title = 'Minimum spacing between Electric Eels in this cluster & their crossing jump arches (meters)';
+      const lbl = document.createElement('span');
+      lbl.textContent = 'Min Distance';
+      const input = document.createElement('input');
+      input.type = 'range';
+      input.min = '10';
+      input.max = '55';
+      input.step = '1';
+      input.value = String(ec.minDist ?? 22);
+      const valEl = document.createElement('span');
+      valEl.className = 'sm-val';
+      const fmtEel = (v) => `${Math.round(v)}m`;
+      valEl.textContent = fmtEel(Number(ec.minDist ?? 22));
+      input.addEventListener('pointerdown', () => {
+        this._sliderSnapshot = this._captureSnapshot();
+      });
+      input.addEventListener('input', () => {
+        const v = Math.round(Number(input.value));
+        const obs = this._getObstacleExclusions();
+        for (const item of selectedList) {
+          if (!item.eelConfig) item.eelConfig = { minDist: 22 };
+          item.eelConfig.minDist = v;
+          this.spawnField.rebuildClusterSlots(item, obs);
+        }
+        this._lastEelConfig = { minDist: v };
+        valEl.textContent = fmtEel(v);
+        this.draw();
+        this.onMutate?.();
+      });
+      input.addEventListener('change', () => {
+        this.spawnField.saveToStorage();
+        if (this._sliderSnapshot) {
+          this._pushUndo(this._sliderSnapshot);
+          this._sliderSnapshot = null;
+        }
+        this.onMutate?.();
+        this.refresh();
+      });
+      row.append(lbl, input, valEl);
+      this.inspector.appendChild(row);
+    }
   }
 
   setLiveMode(enabled) {
@@ -2242,7 +2301,9 @@ export class SpawnMapEditor {
         ? { spikeConfig: { ...this._lastSpikeConfig } }
         : def.id === 'octopus' && this._lastOctopusConfig
           ? { octopusConfig: { ...this._lastOctopusConfig } }
-          : {};
+          : def.id === 'electricEel' && this._lastEelConfig
+            ? { eelConfig: { ...this._lastEelConfig } }
+            : {};
     const created = this.spawnField.addCluster(
       {
         enemyType: def.id,

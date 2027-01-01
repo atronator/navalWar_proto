@@ -10,6 +10,11 @@ import {
 } from './planet.js';
 import { sound } from './audio.js';
 import { toonMat, addInkEdges } from './toon.js';
+import {
+  normalizeMonsterLootConfig,
+  getMonsterJewelryRule,
+  getEntityGemRate,
+} from './modes/modeConfigs.js';
 
 const BUOY_BASE_GEO = new THREE.SphereGeometry(1.05, 10, 8);
 const BUOY_TOP_GEO = new THREE.ConeGeometry(0.78, 1.15, 8);
@@ -23,6 +28,35 @@ const GEM_CORE_GEO = new THREE.OctahedronGeometry(0.58, 0);
 const GEM_ORBIT_GEO = new THREE.TorusGeometry(1.52, 0.085, 6, 20);
 const HINT_DOT_GEO = new THREE.CircleGeometry(0.55, 12);
 HINT_DOT_GEO.rotateX(-Math.PI / 2);
+
+// Shared static materials (eliminates per-gem/buoy material allocations & shader churn)
+const GEM_MAT = new THREE.MeshStandardMaterial({
+  color: 0x38f8ff,
+  emissive: 0x06b6d4,
+  emissiveIntensity: 1.25,
+  roughness: 0.12,
+  metalness: 0.35,
+  transparent: true,
+  opacity: 0.94,
+});
+const GEM_CORE_MAT = new THREE.MeshBasicMaterial({ color: 0xfff7cc, toneMapped: false });
+const GEM_ORBIT_MAT = new THREE.MeshBasicMaterial({
+  color: 0xf472b6,
+  transparent: true,
+  opacity: 0.85,
+  toneMapped: false,
+});
+const BUOY_CREAM_MAT = toonMat(0xf5efe0);
+const BUOY_SHELL_MAT = toonMat(0x5f6b6e, { surface: 'stone' });
+const _buoyAccentMats = new Map();
+function getBuoyAccentMat(def) {
+  let m = _buoyAccentMats.get(def.id);
+  if (!m) {
+    m = toonMat(def.hex);
+    _buoyAccentMats.set(def.id, m);
+  }
+  return m;
+}
 
 const ITEM_TOGGLE_KEY = {
   shipSpeed: 'enableItemShipSpeed',
@@ -87,17 +121,38 @@ export class ItemManager {
     this.findSafeSpawnPoint = null;
     this.monsterLootEnabled = false;
     this.disableAmbientUpgrades = false;
+    this.monsterLootConfig = normalizeMonsterLootConfig(null);
     this.onPrizeSank = null;
     this._rolledMonsterPairs = new Set();
+    this._rolledSpikePairs = new Set();
+    this._rolledEelLeaps = new Set();
+    this.gemPool = [];
+    this.gemPoolCap = 28;
+  }
+
+  prewarmGems(count = 6) {
+    const def = ITEM_TYPES.bonusPoints;
+    if (!def) return;
+    const needed = Math.max(0, Math.min(this.gemPoolCap, count) - this.gemPool.length);
+    for (let i = 0; i < needed; i++) {
+      const it = this.spawnAtPoint(UP_Y, 'bonusPoints', false, false);
+      if (it) {
+        const idx = this.items.indexOf(it);
+        if (idx >= 0) this.items.splice(idx, 1);
+        this._disposeItemResources(it);
+      }
+    }
   }
 
   setBomberArenaMode(enabled) {
     this.bomberArenaMode = Boolean(enabled);
   }
 
-  setMonsterLootMode({ enabled = false, disableAmbientUpgrades = false } = {}) {
-    this.monsterLootEnabled = Boolean(enabled);
-    this.disableAmbientUpgrades = Boolean(disableAmbientUpgrades);
+  setMonsterLootMode(cfg = null) {
+    this.monsterLootConfig = normalizeMonsterLootConfig(cfg);
+    this.monsterLootEnabled = this.monsterLootConfig.enabled;
+    this.disableAmbientUpgrades = this.monsterLootConfig.disableAmbientUpgrades;
+    this._rolledEelLeaps.clear();
   }
 
   countActivePowerUps() {
@@ -110,6 +165,34 @@ export class ItemManager {
   }
 
   _disposeItemResources(it) {
+    // Recycle pooled Sea Gems instead of destroying & reallocating meshes/materials!
+    if (it.isPooledGem && this.gemPool.length < this.gemPoolCap) {
+      it.mesh.visible = false;
+      if (it.hintMesh) it.hintMesh.visible = false;
+      if (it.tetherLine) {
+        this.scene.remove(it.tetherLine);
+        it.tetherGeo?.dispose();
+        it.tetherMat?.dispose();
+        it.tetherLine = null;
+      }
+      it.owner = null;
+      it.pairA = null;
+      it.pairB = null;
+      it.wallA = null;
+      it.wallB = null;
+      it.isMonsterPrize = false;
+      it.isMonsterPairGem = false;
+      it.isSpikeWallGem = false;
+      it.isEelLeapGem = false;
+      it.leapGen = 0;
+      it.immediateReveal = false;
+      it.sinking = false;
+      it.sinkAge = 0;
+      it.leashInitialized = false;
+      this.gemPool.push(it);
+      return;
+    }
+
     this.scene.remove(it.mesh);
     it.ring.material.dispose();
     if (it.extraMats) {
@@ -130,6 +213,13 @@ export class ItemManager {
   }
 
   _initProximityHint(item) {
+    if (item.hintMesh) {
+      item.hintMesh.material.color.setHex(item.def.id === 'bonusPoints' ? 0x67e8f9 : item.def.hex);
+      item.hintMesh.visible = false;
+      item.revealed = false;
+      item.revealAnim = 0;
+      return;
+    }
     const hintMat = new THREE.MeshBasicMaterial({
       color: item.def.id === 'bonusPoints' ? 0x67e8f9 : item.def.hex,
       transparent: true,
@@ -175,10 +265,11 @@ export class ItemManager {
       }
     }
 
+    const pairChance = Math.max(0, Math.min(1, BASE_SHIP_STATS.monsterPairGemChance ?? 0.42));
     for (const [wA, wB] of activePairs) {
       const mA = Number(wA.spawnCluster?.stats?.gemMult ?? 1.0);
       const mB = Number(wB.spawnCluster?.stats?.gemMult ?? 1.0);
-      const effMult = 0.5 * (mA + mB);
+      const effMult = 0.5 * (mA + mB) * pairChance;
       if (effMult <= 0) continue;
       const exists = this.items.some(
         (it) =>
@@ -186,6 +277,11 @@ export class ItemManager {
           ((it.wallA === wA && it.wallB === wB) || (it.wallA === wB && it.wallB === wA))
       );
       if (!exists) {
+        const keyA = wA.id || wA.mesh?.uuid || '';
+        const keyB = wB.id || wB.mesh?.uuid || '';
+        const pairKey = keyA < keyB ? `${keyA}|${keyB}` : `${keyB}|${keyA}`;
+        if (this._rolledSpikePairs.has(pairKey)) continue;
+        this._rolledSpikePairs.add(pairKey);
         if (effMult < 1 && Math.random() > effMult) continue;
         this.attachSpikeTipPairGem(wA, wB);
       }
@@ -224,92 +320,161 @@ export class ItemManager {
   }
 
   _getEntityGemMult(m) {
-    if (!m) return 1.0;
-    let typeRate = 1.0;
-    if (m.type === 'bombFish') {
-      typeRate = m.isLarge
-        ? (BASE_SHIP_STATS.largeBombGemChance ?? 1.0)
-        : (BASE_SHIP_STATS.smallBombGemChance ?? 1.0);
-    } else if (m.type === 'octopus') {
-      typeRate = BASE_SHIP_STATS.octopusGemChance ?? 1.0;
-    } else if (m.type === 'electricEel') {
-      typeRate = BASE_SHIP_STATS.electricEelGemChance ?? 1.0;
-    } else if (m.type === 'sawShark') {
-      typeRate = BASE_SHIP_STATS.sawSharkGemChance ?? 1.0;
-    }
-    const clusterMult = Number(m.spawnCluster?.stats?.gemMult ?? 1.0);
-    return Math.max(0, typeRate * clusterMult);
+    return getEntityGemRate(m, this.monsterLootConfig);
   }
 
   /**
-   * Spawn Sea Gems between pairs of close monsters (EXCLUDING fish schools).
-   * Each pair rolls `globalPairChance * average(effMultA, effMultB)` once per spawn lifetime;
-   * once spawned, the gem stays between them until BOTH monsters disappear.
+   * Backward-compatible alias for syncMonsterJewelry().
    */
   syncMonsterPairGems(monsters) {
-    if (!monsters) return;
-    const chance = Math.max(0, Math.min(1, BASE_SHIP_STATS.monsterPairGemChance ?? 0.85));
-    const maxDist = Math.max(12, Number(BASE_SHIP_STATS.monsterPairGemDist ?? 38));
-    const maxPairGems = Math.max(0, Math.round(BASE_SHIP_STATS.monsterPairGemMax ?? 16));
+    this.syncMonsterJewelry(monsters);
+  }
 
-    // Gather all alive non-fish-school monsters
-    const list = [];
-    for (const bf of monsters.bombFish || []) {
-      if (bf.alive && !bf.harborTarget) list.push(bf);
-    }
-    for (const o of monsters.octopuses || []) {
-      if (o.alive) list.push(o);
-    }
-    for (const e of monsters.electricEels || []) {
-      if (e.alive) list.push(e);
-    }
-    for (const s of monsters.sawSharks || []) {
-      if (s.alive) list.push(s);
-    }
+  /**
+   * Synchronize all monster-driven Sea Gems according to the active mode's
+   * declarative `monsterLoot` config & per-monster jewelry rules:
+   *  - Monster-pair gems between close monsters whose rule has `allowPair: true`
+   *    (e.g., Bomb Fish, Octopus, Saw Shark — Electric Eel excluded by default).
+   *  - Per-leap midpoint gems for monsters whose rule has `leapMidGem: true`
+   *    (Electric Eel: spawns midway between launchPos and landPos on each leap).
+   */
+  syncMonsterJewelry(monsters) {
+    if (!monsters || !this.monsterLootConfig?.enabled) return;
+    const cfg = this.monsterLootConfig;
 
-    // Track active monster uids to prune stale rolled keys cleanly
-    const aliveIds = new Set();
-    for (const m of list) {
-      if (m._spawnUid != null) aliveIds.add(m._spawnUid);
-    }
-    if (this._rolledMonsterPairs.size > 250) {
-      for (const k of Array.from(this._rolledMonsterPairs)) {
-        const [a, b] = k.split('|').map(Number);
-        if (!aliveIds.has(a) && !aliveIds.has(b)) {
-          this._rolledMonsterPairs.delete(k);
+    // 1. Pair Sea Gems between close pair-eligible monsters
+    if (cfg.pairGems) {
+      const chance = Math.max(0, Math.min(1, BASE_SHIP_STATS.monsterPairGemChance ?? 0.42));
+      const maxDist = Math.max(12, Number(BASE_SHIP_STATS.monsterPairGemDist ?? 38));
+      const maxPairGems = Math.max(0, Math.round(BASE_SHIP_STATS.monsterPairGemMax ?? 8));
+
+      const list = [];
+      const addIfPairable = (m) => {
+        if (!m || !m.alive) return;
+        const rule = getMonsterJewelryRule(cfg, m);
+        if (rule?.allowPair) list.push(m);
+      };
+      for (const bf of monsters.bombFish || []) {
+        if (!bf.harborTarget) addIfPairable(bf);
+      }
+      for (const o of monsters.octopuses || []) addIfPairable(o);
+      for (const e of monsters.electricEels || []) addIfPairable(e);
+      for (const s of monsters.sawSharks || []) addIfPairable(s);
+
+      // Track active monster uids to prune stale rolled keys cleanly
+      const aliveIds = new Set();
+      for (const m of list) {
+        if (m._spawnUid != null) aliveIds.add(m._spawnUid);
+      }
+      if (this._rolledMonsterPairs.size > 250) {
+        for (const k of Array.from(this._rolledMonsterPairs)) {
+          const [a, b] = k.split('|').map(Number);
+          if (!aliveIds.has(a) && !aliveIds.has(b)) {
+            this._rolledMonsterPairs.delete(k);
+          }
+        }
+      }
+
+      // Cap simultaneous active pair gems so screen stays readable & performant
+      let activePairGems = 0;
+      for (const it of this.items) {
+        if (it.isMonsterPairGem && !it.sinking) activePairGems += 1;
+      }
+
+      for (let i = 0; i < list.length && activePairGems < maxPairGems; i++) {
+        const mA = list[i];
+        const idA = mA._spawnUid ?? i;
+        const multA = this._getEntityGemMult(mA);
+        for (let j = i + 1; j < list.length && activePairGems < maxPairGems; j++) {
+          const mB = list[j];
+          const idB = mB._spawnUid ?? j;
+          const pairKey = idA < idB ? `${idA}|${idB}` : `${idB}|${idA}`;
+          if (this._rolledMonsterPairs.has(pairKey)) continue;
+
+          if (worldSurfaceDistance(mA.position, mB.position) > maxDist) continue;
+
+          // Roll probability once for this close pair (averaged per-type & per-cluster multiplier!)
+          this._rolledMonsterPairs.add(pairKey);
+          const multB = this._getEntityGemMult(mB);
+          const effChance = Math.max(0, Math.min(1, chance * 0.5 * (multA + multB)));
+          if (effChance <= 0 || Math.random() > effChance) continue;
+
+          if (this.attachMonsterPairGem(mA, mB, idA, idB)) {
+            activePairGems += 1;
+          }
         }
       }
     }
 
-    // Cap simultaneous active pair gems so screen stays readable & performant
-    let activePairGems = 0;
-    for (const it of this.items) {
-      if (it.isMonsterPairGem && !it.sinking) activePairGems += 1;
-    }
-
-    for (let i = 0; i < list.length && activePairGems < maxPairGems; i++) {
-      const mA = list[i];
-      const idA = mA._spawnUid ?? i;
-      const multA = this._getEntityGemMult(mA);
-      for (let j = i + 1; j < list.length && activePairGems < maxPairGems; j++) {
-        const mB = list[j];
-        const idB = mB._spawnUid ?? j;
-        const pairKey = idA < idB ? `${idA}|${idB}` : `${idB}|${idA}`;
-        if (this._rolledMonsterPairs.has(pairKey)) continue;
-
-        if (worldSurfaceDistance(mA.position, mB.position) > maxDist) continue;
-
-        // Roll probability once for this close pair (averaged per-type & per-cluster multiplier!)
-        this._rolledMonsterPairs.add(pairKey);
-        const multB = this._getEntityGemMult(mB);
-        const effChance = Math.max(0, Math.min(1, chance * 0.5 * (multA + multB)));
-        if (effChance <= 0 || Math.random() > effChance) continue;
-
-        if (this.attachMonsterPairGem(mA, mB, idA, idB)) {
-          activePairGems += 1;
+    // 2. Per-leap launch->landing midpoint Sea Gems (Electric Eel)
+    const eels = monsters.electricEels || [];
+    if (eels.length > 0) {
+      if (this._rolledEelLeaps.size > 250) {
+        const aliveEelIds = new Set();
+        for (const e of eels) {
+          if (e.alive && e._spawnUid != null) aliveEelIds.add(e._spawnUid);
+        }
+        for (const k of Array.from(this._rolledEelLeaps)) {
+          const uid = Number(k.split('|')[0]);
+          if (!aliveEelIds.has(uid)) this._rolledEelLeaps.delete(k);
         }
       }
+
+      for (const eel of eels) {
+        if (!eel.alive || !(eel._leapGen > 0)) continue;
+        if (eel.state !== 'telegraph' && eel.state !== 'leap') continue;
+        const rule = getMonsterJewelryRule(cfg, eel);
+        if (!rule?.leapMidGem) continue;
+
+        const leapKey = `${eel._spawnUid ?? 0}|${eel._leapGen}`;
+        if (this._rolledEelLeaps.has(leapKey)) continue;
+        this._rolledEelLeaps.add(leapKey);
+
+        const effChance = Math.max(0, Math.min(1, this._getEntityGemMult(eel)));
+        if (effChance <= 0 || (effChance < 1 && Math.random() > effChance)) continue;
+
+        this.attachEelLeapGem(eel, rule);
+      }
     }
+  }
+
+  /**
+   * Spawn a Sea Gem at the midpoint between an Electric Eel's launch position
+   * and its landing position for the duration of that leap (telegraph + leap).
+   */
+  attachEelLeapGem(eel, rule = null) {
+    if (!eel) return null;
+    const initPt = isBoardMode()
+      ? eel.launchPos.clone().lerp(eel.landPos, 0.5)
+      : eel.launchUp.clone().lerp(eel.landUp, 0.5).normalize();
+    const item = this.spawnAtPoint(initPt, 'bonusPoints', false, false);
+    if (!item) return null;
+
+    const immediateReveal = rule?.immediateReveal !== false;
+    item.mesh.scale.setScalar(0.01);
+    item.owner = eel;
+    item.tetherMode = 'eelMid';
+    item.isMonsterPrize = true;
+    item.isEelLeapGem = true;
+    item.leapGen = eel._leapGen || 0;
+    item.immediateReveal = immediateReveal;
+    item.sinking = false;
+    item.sinkAge = 0;
+    item.sinkDur = 0.4;
+    item.sinkBaseScale = 1.35;
+    item.ring.material.color.setHex(0x67e8f9);
+    item.ring.material.opacity = 0.94;
+    item.tetherGeo = null;
+    item.tetherMat = null;
+    item.tetherLine = null;
+
+    this._initProximityHint(item);
+    if (immediateReveal) {
+      item.revealed = true;
+      item.revealAnim = 0;
+    }
+    this._syncTetheredPrize(item, 0, null);
+    return item;
   }
 
   attachMonsterPairGem(mA, mB, idA = null, idB = null) {
@@ -338,23 +503,10 @@ export class ItemManager {
     item.ring.material.color.setHex(0x67e8f9);
     item.ring.material.opacity = 0.94;
 
-    // 3-vertex glowing tether: monsterA -> gem -> monsterB
-    const tetherGeo = new THREE.BufferGeometry().setFromPoints([
-      new THREE.Vector3(),
-      new THREE.Vector3(),
-      new THREE.Vector3(),
-    ]);
-    const tetherMat = new THREE.LineBasicMaterial({
-      color: 0x67e8f9,
-      transparent: true,
-      opacity: 0.72,
-    });
-    const tetherLine = new THREE.Line(tetherGeo, tetherMat);
-    tetherLine.frustumCulled = false;
-    this.scene.add(tetherLine);
-    item.tetherGeo = tetherGeo;
-    item.tetherMat = tetherMat;
-    item.tetherLine = tetherLine;
+    // Tether line between monsters and pair gem disabled for a cleaner ocean silhouette
+    item.tetherGeo = null;
+    item.tetherMat = null;
+    item.tetherLine = null;
 
     this._initProximityHint(item);
     this._syncTetheredPrize(item, 0, null);
@@ -389,22 +541,10 @@ export class ItemManager {
     item.ring.material.color.setHex(def.hex);
     item.ring.material.opacity = 0.92;
 
-    // Thin glowing tether connecting monster back / eel arc apex -> prize buoy
-    const tetherGeo = new THREE.BufferGeometry().setFromPoints([
-      new THREE.Vector3(),
-      new THREE.Vector3(),
-    ]);
-    const tetherMat = new THREE.LineBasicMaterial({
-      color: def.hex,
-      transparent: true,
-      opacity: 0.78,
-    });
-    const tetherLine = new THREE.Line(tetherGeo, tetherMat);
-    tetherLine.frustumCulled = false;
-    this.scene.add(tetherLine);
-    item.tetherGeo = tetherGeo;
-    item.tetherMat = tetherMat;
-    item.tetherLine = tetherLine;
+    // Tether line between monster and gem/prize disabled for a cleaner ocean silhouette
+    item.tetherGeo = null;
+    item.tetherMat = null;
+    item.tetherLine = null;
 
     this._initProximityHint(item);
     this._syncTetheredPrize(item, 0, null);
@@ -606,7 +746,11 @@ export class ItemManager {
       }
     } else if (it.tetherMode === 'eelMid') {
       const activeLeap = owner.state === 'telegraph' || owner.state === 'leap';
-      if (!activeLeap) {
+      if (it.isEelLeapGem) {
+        if (!activeLeap || owner._leapGen !== it.leapGen) {
+          return false;
+        }
+      } else if (!activeLeap) {
         it.mesh.visible = false;
         if (it.hintMesh) it.hintMesh.visible = false;
         if (it.tetherLine) it.tetherLine.visible = false;
@@ -659,7 +803,9 @@ export class ItemManager {
     const baseReveal = Math.max(10, BASE_SHIP_STATS.gemRevealRange ?? 30);
     const revealDist = it.tetherMode === 'spikeTipPair' ? Math.max(baseReveal * 1.75, 52) : baseReveal;
     const distToPlayer = player ? worldSurfaceDistance(player.position, it.pos) : Infinity;
-    if (entityVisible && player) {
+    if (it.immediateReveal) {
+      it.revealed = true;
+    } else if (entityVisible && player) {
       if (!it.revealed && distToPlayer <= revealDist) {
         it.revealed = true;
         it.revealAnim = 0;
@@ -800,59 +946,86 @@ export class ItemManager {
     const board = isBoardMode();
     const def = typeId ? ITEM_TYPES[typeId] : this.pickRandomType(true);
     if (!def) return null;
+
+    // Fast path: reuse a pooled Sea Gem with ZERO allocations!
+    if (def.id === 'bonusPoints' && !wrapped && this.gemPool.length > 0) {
+      const item = this.gemPool.pop();
+      if (board) {
+        const B = getBoardHalfSize() - 4;
+        item.pos.set(
+          Math.max(-B, Math.min(B, posOrDir.x)),
+          0,
+          Math.max(-B, Math.min(B, posOrDir.z))
+        );
+        item.dir.copy(UP_Y);
+        item.mesh.position.copy(item.pos);
+        item.mesh.quaternion.identity();
+      } else {
+        item.dir.copy(posOrDir).normalize();
+        item.pos.copy(item.dir).multiplyScalar(getPlanetRadius());
+        item.mesh.position.copy(item.pos);
+        item.mesh.quaternion.setFromUnitVectors(UP_Y, item.dir);
+      }
+      item.startPos.copy(item.pos);
+      item.startDir.copy(item.dir);
+      item.ring.material.color.setHex(0xeaf7f4);
+      item.ring.material.opacity = 0.72;
+      item.sprite.visible = true;
+      item.mesh.scale.setScalar(1.5);
+      item.mesh.visible = true;
+      if (item.hintMesh) item.hintMesh.visible = false;
+      item.flyToPlayer = Boolean(flyToPlayer);
+      item.flyDelay = 0.45;
+      item.flyAge = 0;
+      item.flyDuration = 0.69;
+      item.age = 0;
+      item.phase = Math.random() * Math.PI * 2;
+      item.revealed = true;
+      item.revealAnim = 0;
+      item.isMonsterPrize = false;
+      item.isMonsterPairGem = false;
+      item.isSpikeWallGem = false;
+      item.isEelLeapGem = false;
+      item.leapGen = 0;
+      item.immediateReveal = false;
+      item.sinking = false;
+      item.sinkAge = 0;
+      item.leashInitialized = false;
+      this.items.push(item);
+      return item;
+    }
+
     const group = new THREE.Group();
 
     let orbitRing = null;
     let extraMats = null;
+    const isPooledGem = def.id === 'bonusPoints' && !wrapped;
     if (def.id === 'bonusPoints') {
-      // Real 3D faceted Sea Gem / Diamond crystal with inner glow core + orbiting ring!
-      const gemMat = new THREE.MeshStandardMaterial({
-        color: 0x38f8ff,
-        emissive: 0x06b6d4,
-        emissiveIntensity: 1.25,
-        roughness: 0.12,
-        metalness: 0.35,
-        transparent: true,
-        opacity: 0.94,
-      });
-      const gem = new THREE.Mesh(GEM_GEO, gemMat);
+      // Real 3D faceted Sea Gem / Diamond crystal with inner glow core + orbiting ring (shared mats!)
+      const gem = new THREE.Mesh(GEM_GEO, GEM_MAT);
       gem.scale.set(0.9, 1.45, 0.9);
       gem.position.y = 1.45;
       addInkEdges(gem, 22);
       group.add(gem);
 
-      const coreMat = new THREE.MeshBasicMaterial({
-        color: 0xfff7cc,
-        toneMapped: false,
-      });
-      const core = new THREE.Mesh(GEM_CORE_GEO, coreMat);
+      const core = new THREE.Mesh(GEM_CORE_GEO, GEM_CORE_MAT);
       core.scale.set(0.68, 1.05, 0.68);
       core.position.y = 1.45;
       group.add(core);
 
-      const orbitMat = new THREE.MeshBasicMaterial({
-        color: 0xf472b6,
-        transparent: true,
-        opacity: 0.85,
-        toneMapped: false,
-      });
-      orbitRing = new THREE.Mesh(GEM_ORBIT_GEO, orbitMat);
+      orbitRing = new THREE.Mesh(GEM_ORBIT_GEO, GEM_ORBIT_MAT);
       orbitRing.position.y = 1.45;
       orbitRing.rotation.x = Math.PI * 0.35;
       group.add(orbitRing);
-      extraMats = [gemMat, coreMat, orbitMat];
     } else {
-      const creamMat = toonMat(0xf5efe0);
-      const accentMat = toonMat(def.hex);
-
-      const buoyBase = new THREE.Mesh(BUOY_BASE_GEO, creamMat);
+      const buoyBase = new THREE.Mesh(BUOY_BASE_GEO, BUOY_CREAM_MAT);
       buoyBase.scale.set(1.0, 0.72, 1.0);
       buoyBase.position.y = 0.35;
       buoyBase.castShadow = true;
       addInkEdges(buoyBase, 35);
       group.add(buoyBase);
 
-      const buoyTop = new THREE.Mesh(BUOY_TOP_GEO, accentMat);
+      const buoyTop = new THREE.Mesh(BUOY_TOP_GEO, getBuoyAccentMat(def));
       buoyTop.position.y = 1.25;
       buoyTop.castShadow = true;
       addInkEdges(buoyTop, 30);
@@ -879,8 +1052,7 @@ export class ItemManager {
     let shellGroup = null;
     if (wrapped) {
       shellGroup = new THREE.Group();
-      const shellMat = toonMat(0x5f6b6e, 'stone');
-      const shell = new THREE.Mesh(SHELL_GEO, shellMat);
+      const shell = new THREE.Mesh(SHELL_GEO, BUOY_SHELL_MAT);
       shell.scale.set(1.05, 0.92, 1.05);
       shell.position.y = 0.95;
       shell.castShadow = true;
@@ -897,6 +1069,7 @@ export class ItemManager {
       const seam = new THREE.Mesh(SHELL_BAND_GEO, seamMat);
       seam.position.y = 1.05;
       shellGroup.add(seam);
+      extraMats = [seamMat];
 
       group.add(shellGroup);
     }
@@ -923,6 +1096,7 @@ export class ItemManager {
     this.scene.add(group);
     const item = {
       def,
+      isPooledGem,
       mesh: group,
       ring,
       sprite,
@@ -1113,8 +1287,27 @@ export class ItemManager {
           }
           continue;
         }
-        if (it.mesh.visible && (!it.isSpikeWallGem || it.respawnTimer <= 0)) {
-          if (player && !(player.invulnTimer > 0) && worldSurfaceDistance(player.position, it.pos) <= player.radius + 3.2) {
+        if (!it.isSpikeWallGem || it.respawnTimer <= 0) {
+          if (player && player.magnetTimer > 0 && !(player.invulnTimer > 0)) {
+            const dMag = worldSurfaceDistance(player.position, it.pos);
+            if (dMag <= 38) {
+              it.revealed = true;
+              it.mesh.visible = true;
+              if (dMag > 0.4) {
+                const pull = Math.min(dMag, 32 * dt);
+                if (board) {
+                  it.pos.x += ((player.position.x - it.pos.x) / dMag) * pull;
+                  it.pos.z += ((player.position.z - it.pos.z) / dMag) * pull;
+                  it.mesh.position.set(it.pos.x, 1.4, it.pos.z);
+                } else {
+                  it.dir.lerp(player.up, Math.min(1, pull / Math.max(1, dMag))).normalize();
+                  it.pos.copy(it.dir).multiplyScalar(R);
+                  it.mesh.position.copy(it.dir).multiplyScalar(R + 1.4);
+                }
+              }
+            }
+          }
+          if (it.mesh.visible && player && !(player.invulnTimer > 0) && worldSurfaceDistance(player.position, it.pos) <= player.radius + (player.magnetTimer > 0 ? 4.0 : 3.2)) {
             const applied = player.applyUpgrade(it.def.id);
             if (it.def.id !== 'bonusPoints') player.addBoostGauge(0.25);
             sound.playPickup();
@@ -1201,6 +1394,20 @@ export class ItemManager {
 
       let collected = false;
       if (!it.wrapped) {
+        const magPlayer = ships.find((s) => s.isPlayer && s.alive && s.magnetTimer > 0 && !(s.invulnTimer > 0));
+        if (magPlayer) {
+          const dMag = worldSurfaceDistance(magPlayer.position, it.pos);
+          if (dMag > 0.4 && dMag <= 34) {
+            const pull = Math.min(dMag, 28 * dt);
+            if (board) {
+              it.pos.x += ((magPlayer.position.x - it.pos.x) / dMag) * pull;
+              it.pos.z += ((magPlayer.position.z - it.pos.z) / dMag) * pull;
+            } else {
+              it.dir.lerp(magPlayer.up, Math.min(1, pull / Math.max(1, dMag))).normalize();
+              it.pos.copy(it.dir).multiplyScalar(R);
+            }
+          }
+        }
         for (const ship of ships) {
           if (!ship.alive || (ship.isPlayer && ship.invulnTimer > 0)) continue;
           if (worldSurfaceDistance(ship.position, it.pos) <= ship.radius + 2.65) {
@@ -1238,6 +1445,9 @@ export class ItemManager {
     this.findSafeSpawnPoint = null;
     this.monsterLootEnabled = false;
     this.disableAmbientUpgrades = false;
+    this.monsterLootConfig = normalizeMonsterLootConfig(null);
     this._rolledMonsterPairs.clear();
+    this._rolledSpikePairs.clear();
+    this._rolledEelLeaps.clear();
   }
 }

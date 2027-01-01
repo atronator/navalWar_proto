@@ -73,6 +73,9 @@ const WATER_PARS = /* glsl */ `
   uniform float uFoamScale;
   uniform float uSwellBlend;
   uniform float uFoamAmount;
+  uniform float uDepthPoolBlend;
+  uniform float uWaveNormalStrength;
+  uniform float uCloudShadow;
   uniform float uSunGlare;
   uniform float uFresnel;
   uniform float uRoughness;
@@ -83,6 +86,7 @@ const WATER_PARS = /* glsl */ `
   uniform vec3 uShallowColor;
   uniform vec3 uMintColor;
   uniform vec3 uFoamColor;
+  uniform float uNeonIntensity;
   #ifdef WATER_SPHERE
     uniform float uPlanetRadius;
     uniform vec3 uCloudDirs[8];
@@ -185,20 +189,64 @@ const WATER_PARS = /* glsl */ `
     return vec2(md1 - smd, md1);
   }
 
+  vec3 wHash3v(vec3 p) {
+    p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+    p += dot(p, p.yxz + 33.33);
+    return fract((p.xxy + p.yxx) * p.zyx);
+  }
+
+  // Seamless 3D rounded-bubble Voronoi for the spherical ocean (zero triplanar double-overlap seams!)
+  vec2 wBubbleVoronoi3D(vec3 x, float time) {
+    vec3 warp = vec3(
+      wNoise3(x * 0.55 + vec3(time * 0.06, -time * 0.04, 0.0)),
+      wNoise3(x * 0.55 + vec3(-time * 0.05, time * 0.07, 11.3)),
+      wNoise3(x * 0.55 + vec3(5.7, -time * 0.04, time * 0.05))
+    ) - 0.5;
+    vec3 p = x + warp * 0.45;
+    vec3 n = floor(p);
+    vec3 f = fract(p);
+    float md1 = 8.0;
+    float smd = 8.0;
+    // Tighter smooth-min radius in 3D prevents cells above/below the sphere surface from thickening strands
+    const float k = 0.28;
+    for (int z = -1; z <= 1; z++) {
+      for (int y = -1; y <= 1; y++) {
+        for (int i = -1; i <= 1; i++) {
+          vec3 g = vec3(float(i), float(y), float(z));
+          vec3 o = wHash3v(n + g);
+          o = 0.5 + 0.34 * sin(time * 0.46 + 6.2831 * o);
+          vec3 r = g + o - f;
+          float d = length(r);
+          md1 = min(md1, d);
+          float h = max(k - abs(smd - d), 0.0) / k;
+          smd = min(smd, d) - h * h * k * 0.25;
+        }
+      }
+    }
+    return vec2(md1 - smd, md1);
+  }
+
+  vec3 wEvalBubbleWebFromGap(vec2 bv, float thickMod, float edgeLo, float edgeHi, float triLo, float triHi, float haloLo) {
+    float gap = bv.x;
+    float aa = max(0.003, fwidth(gap) * 1.05);
+    // Thin, delicate, crisp rounded-cell web strands (large open turquoise cells!)
+    float edgeThresh = mix(edgeLo, edgeHi, thickMod);
+    float webOuter = smoothstep(edgeThresh - aa, edgeThresh + 0.009 + aa, gap);
+    // Hollow triangular eyelet inside 3-way junctions (signature webbed-corner look!)
+    float triPocket = smoothstep(triLo - aa, triHi + aa, gap);
+    float webCore = webOuter * (1.0 - triPocket * 0.88);
+    // Soft luminous seafoam-aqua halo hugging each rounded cell rim
+    float webHalo = smoothstep(haloLo, edgeHi + 0.004, gap) * (1.0 - triPocket * 0.58);
+    return vec3(webCore, webHalo, bv.y);
+  }
+
   // Evaluates the stylized painterly foam web + hollow triple-junction webbed eyelets
   vec3 wEvalBubbleWeb(vec2 uv, float time, float thickMod) {
-    vec2 bv = wBubbleVoronoi(uv, time);
-    float gap = bv.x;
-    float aa = max(0.004, fwidth(gap) * 1.15);
-    // Crisp, delicate rounded bubble border (keeps rich turquoise water dominant!)
-    float edgeThresh = mix(0.072, 0.086, thickMod);
-    float webOuter = smoothstep(edgeThresh - aa, edgeThresh + 0.014 + aa, gap);
-    // Translucent triangular pocket inside 3-way junctions (signature foam-web look!)
-    float triPocket = smoothstep(0.118 - aa, 0.132 + aa, gap);
-    float webCore = webOuter * (1.0 - triPocket * 0.82);
-    // Soft luminous turquoise halo hugging each bubble rim
-    float webHalo = smoothstep(0.036, 0.086, gap) * (1.0 - triPocket * 0.5);
-    return vec3(webCore, webHalo, bv.y);
+    return wEvalBubbleWebFromGap(wBubbleVoronoi(uv, time), thickMod, 0.069, 0.081, 0.112, 0.125, 0.044);
+  }
+
+  vec3 wEvalBubbleWeb3D(vec3 p, float time, float thickMod) {
+    return wEvalBubbleWebFromGap(wBubbleVoronoi3D(p, time), thickMod, 0.056, 0.065, 0.086, 0.098, 0.038);
   }
 
   float wRainRipples(vec2 p, float scale, float speed, float time) {
@@ -290,13 +338,16 @@ const WATER_SURFACE = /* glsl */ `
     float wShore = min(wBackCliff - 3.2, wBastion);
   #endif
 
-  // ---- Body colour: deep ocean trenches -> sculpted midwater -> sunlit jade crests & sandy shallows ----
+  // ---- Body colour: deep rich blue base with optional lighter cyan depth pools ----
   float wAbyssNoise = wNoise3(wP * 0.018 + vec3(3.1, -1.7, 5.4));
-  vec3 wDeepTrough = uDeepColor * mix(0.28, 0.44, wAbyssNoise);
-  vec3 wMidOcean = mix(uDeepColor * 0.48, uMidColor * 0.62, smoothstep(0.20, 0.82, wN1));
-  vec3 wSssJade = mix(uShallowColor * 0.42, vec3(0.055, 0.44, 0.36), 0.55);
+  vec3 wDeepBase = uDeepColor * 0.62;
+  vec3 wDeepTrough = uDeepColor * mix(0.50, 0.62, wAbyssNoise);
+  float wPoolMix = smoothstep(0.20, 0.82, wN1);
+  float wPoolLight = clamp(wPoolMix * clamp(uDepthPoolBlend, 0.0, 2.0), 0.0, 1.0);
+  vec3 wMidOcean = mix(wDeepBase, uMidColor * 0.82, wPoolLight);
+  vec3 wSssJade = mix(uMidColor * 0.72, uShallowColor * 0.58, 0.40);
   vec3 wSwellAlbedo = mix(wDeepTrough, wMidOcean, smoothstep(0.14, 0.78, wH0));
-  wSwellAlbedo = mix(wSwellAlbedo, wSssJade, clamp(wSss * 0.68 * uSwellBlend, 0.0, 1.0));
+  wSwellAlbedo = mix(wSwellAlbedo, wSssJade, clamp(wSss * 0.30 * uSwellBlend, 0.0, 1.0));
   vec3 wAlbedo = mix(wMidOcean, wSwellAlbedo, clamp(uSwellBlend, 0.0, 1.0));
 
   // Bathymetry: translucent sunlit turquoise & warm sand-shelf glow around every island & cliff
@@ -321,15 +372,15 @@ const WATER_SURFACE = /* glsl */ `
     wShoreFoamVal = max(wShoreFoamVal, rippleMask * 0.58);
   }
   float wFoam = clamp(wShoreFoamVal * wShoreF, 0.0, 1.0);
-  // Crisp multi-octave lacy wind-driven whitecaps on steep swell peaks (controlled by uFoamAmount)
+  // Crisp, restrained whitecaps clinging only to steep swell ridges (calm open-water visual rest!)
   float wFoamBias = (uFoamAmount - 1.0) * 0.14;
-  float wPeakVal = wH0 + (wFroth - 0.5) * 0.32 + wFoamBias;
+  float wPeakVal = wH0 + (wFroth - 0.5) * 0.28 + wFoamBias;
   float wCapAA = max(0.012, fwidth(wPeakVal) * 1.1);
-  float wCapCore = smoothstep(0.89 - wCapAA, 0.945 + wCapAA, wPeakVal);
-  float wCapLace = smoothstep(0.79, 0.895, wPeakVal) * smoothstep(0.42, 0.68, wFineLace);
-  float wCapShape = max(wCapCore, wCapLace * 0.78);
-  float wWhitecap = wCapShape * smoothstep(0.014, 0.085, wSlope + 0.02);
-  wFoam = max(wFoam, wWhitecap * clamp(uFoamAmount, 0.0, 1.5) * 0.92);
+  float wCapCore = smoothstep(0.935 - wCapAA, 0.975 + wCapAA, wPeakVal);
+  float wCapLace = smoothstep(0.84, 0.93, wPeakVal) * smoothstep(0.46, 0.72, wFineLace);
+  float wCapShape = max(wCapCore, wCapLace * 0.68);
+  float wWhitecap = wCapShape * smoothstep(0.018, 0.095, wSlope + 0.02);
+  wFoam = max(wFoam, wWhitecap * clamp(uFoamAmount, 0.0, 1.5) * 0.58);
 
   // ---- Painterly rounded-bubble foam web + deeper underwater refracted caustic layer ----
   float wWebTime = uTime;
@@ -339,26 +390,26 @@ const WATER_SURFACE = /* glsl */ `
   float wThickMod = smoothstep(0.25, 0.80, wThick);
 
   #ifdef WATER_SPHERE
-    vec3 wWebX = wEvalBubbleWeb((wP.yz + wGrad.yz * 1.8) * wPatFreq + wDrift, wWebTime, wThickMod);
-    vec3 wWebY = wEvalBubbleWeb((wP.xz + wGrad.xz * 1.8) * wPatFreq + wDrift, wWebTime, wThickMod);
-    vec3 wWebZ = wEvalBubbleWeb((wP.xy + wGrad.xy * 1.8) * wPatFreq + wDrift, wWebTime, wThickMod);
-    vec3 wWeb = wWebX * wTri.x + wWebY * wTri.y + wWebZ * wTri.z;
+    vec3 wWeb = wEvalBubbleWeb3D((wP + wGrad * 1.8) * wPatFreq + vec3(wDrift.x, 0.0, wDrift.y), wWebTime, wThickMod);
 
     // Secondary deeper refracted underwater caustic layer (offset & softer inside each bubble)
-    float wSubFreq = wPatFreq * 1.38;
-    vec2 wSubDrift = vec2(-wWebTime * 0.018, wWebTime * 0.022) + vec2(3.7, -2.4);
-    float wSubCaustic =
-      wEvalBubbleWeb(wP.yz * wSubFreq + wSubDrift, wWebTime * 0.85, 0.5).x * wTri.x +
-      wEvalBubbleWeb(wP.xz * wSubFreq + wSubDrift, wWebTime * 0.85, 0.5).x * wTri.y +
-      wEvalBubbleWeb(wP.xy * wSubFreq + wSubDrift, wWebTime * 0.85, 0.5).x * wTri.z;
+    float wSubCaustic = 0.0;
+    if (uSubCausticBlend > 0.001) {
+      float wSubFreq = wPatFreq * 1.38;
+      vec3 wSubDrift = vec3(-wWebTime * 0.018, wWebTime * 0.012, wWebTime * 0.022) + vec3(3.7, 1.9, -2.4);
+      wSubCaustic = wEvalBubbleWeb3D(wP * wSubFreq + wSubDrift, wWebTime * 0.85, 0.5).x;
+    }
   #else
     vec2 wWebUv = (wXZ + wGrad.xz * 1.8) * wPatFreq + wDrift;
     vec3 wWeb = wEvalBubbleWeb(wWebUv, wWebTime, wThickMod);
-    float wSubCaustic = wEvalBubbleWeb(
-      wXZ * (wPatFreq * 1.38) + vec2(-wWebTime * 0.018, wWebTime * 0.022) + vec2(3.7, -2.4),
-      wWebTime * 0.85,
-      0.5
-    ).x;
+    float wSubCaustic = 0.0;
+    if (uSubCausticBlend > 0.001) {
+      wSubCaustic = wEvalBubbleWeb(
+        wXZ * (wPatFreq * 1.38) + vec2(-wWebTime * 0.018, wWebTime * 0.022) + vec2(3.7, -2.4),
+        wWebTime * 0.85,
+        0.5
+      ).x;
+    }
   #endif
 
   float wWebCore = wWeb.x;
@@ -366,16 +417,15 @@ const WATER_SURFACE = /* glsl */ `
   float wCellCenter = 1.0 - smoothstep(0.0, 0.65, wWeb.z);
   float wFoamGrain = 0.82 + 0.18 * (wNoise3(wP * 2.2) * 0.6 + wNoise3(wP * 5.8) * 0.4);
 
-  // Subtle luminous interior glow inside each bubble + independent underwater secondary caustic web
+  // Crisp stylized rounded-cell foam web across the whole ocean (with gentle depth & crest variation)
   float wBlend = clamp(uPatternBlend, 0.0, 2.0);
   float wSubBlend = clamp(uSubCausticBlend, 0.0, 2.0);
-  wAlbedo = mix(wAlbedo, uShallowColor * 0.74, clamp(wCellCenter * 0.09 * wBlend, 0.0, 0.30));
-  wAlbedo = mix(wAlbedo, uMintColor * 0.85, clamp(wSubCaustic * (0.08 + 0.12 * wShallowMask) * wSubBlend, 0.0, 0.55));
-  wAlbedo = mix(wAlbedo, uMintColor * 0.88, clamp(wWebHalo * 0.12 * wBlend, 0.0, 0.45));
+  wAlbedo = mix(wAlbedo, uShallowColor * 0.92, clamp(wCellCenter * 0.10 * wBlend, 0.0, 0.28));
+  wAlbedo = mix(wAlbedo, uMintColor * 0.96, clamp(wSubCaustic * (0.12 + 0.18 * wShallowMask) * wSubBlend, 0.0, 0.55));
+  wAlbedo = mix(wAlbedo, uMintColor * 1.0, clamp(wWebHalo * 0.20 * wBlend, 0.0, 0.55));
 
-  // Delicate milky-aqua rounded bubble foam lines (lets rich turquoise ocean & ship wakes pop!)
-  float wWebVis = clamp(0.36 + 0.36 * smoothstep(0.24, 0.88, wCrest * 0.65 + wN1 * 0.5) + wShallowMask * 0.50, 0.0, 1.20);
-  wFoam = max(wFoam, clamp(wWebCore * (0.22 + 0.10 * wCrest + 0.18 * wShallowMask) * wFoamGrain * wWebVis * wBlend, 0.0, 0.88));
+  float wWebVis = clamp(0.76 + 0.22 * smoothstep(0.25, 0.88, wCrest) + wShallowMask * 0.28, 0.0, 1.22);
+  wFoam = max(wFoam, clamp(wWebCore * (0.42 + 0.14 * wCrest + 0.18 * wShallowMask) * wFoamGrain * wWebVis * wBlend, 0.0, 0.90));
 
   // ---- Cloud shadow + rain rings directly beneath each drifting cloud ----
   float wCloud = 0.0;
@@ -408,12 +458,14 @@ const WATER_SURFACE = /* glsl */ `
     wFoam = max(wFoam, (1.0 - smoothstep(0.3, 0.6, wFront)) * 0.82);
   #endif
 
+  float wCloudDark = wCloud * clamp(uCloudShadow, 0.0, 2.0);
   wFoam = clamp(wFoam, 0.0, 1.0);
   wAlbedo = mix(wAlbedo, uFoamColor, wFoam);
-  wAlbedo *= 1.0 - wCloud * 0.36;
+  wAlbedo *= 1.0 - min(0.85, wCloudDark * 0.36);
 
   // Sculptural swell normals + fine wind-ripple breakup so reflections sparkle like real sea water
-  vec3 wTotalGrad = wGrad * 2.05 + wMicroGrad * 0.24;
+  float wNormStr = max(0.0, uWaveNormalStrength);
+  vec3 wTotalGrad = (wGrad * 2.05 + wMicroGrad * 0.24) * wNormStr;
   float wBaseRough = clamp(uRoughness, 0.05, 0.95);
   #ifdef WATER_SPHERE
     float wRough = mix(wBaseRough, 0.86, wFoam);
@@ -426,27 +478,42 @@ const WATER_SURFACE = /* glsl */ `
   // View-space Fresnel sky reflection + fine broken sun-glint sparkles + backlit wave translucency (SSS)
   vec3 wViewDir = normalize(vViewPosition);
   vec3 wNormalView = normalize(vWaterNM * wNormalObj);
-  vec3 wSparkleNormal = normalize(vWaterNM * normalize(wN - (wGrad * 1.7 + wMicroGrad * 0.65)));
+  vec3 wSparkleNormal = normalize(vWaterNM * normalize(wN - (wGrad * 1.7 + wMicroGrad * 0.65) * wNormStr));
   vec3 wSunView = normalize((viewMatrix * vec4(uSunDir, 0.0)).xyz);
   vec3 wHalf = normalize(wSunView + wViewDir);
 
   float wFresnel = pow(1.0 - clamp(dot(wNormalView, wViewDir), 0.0, 1.0), 3.8);
-  wAlbedo = mix(wAlbedo, vec3(0.16, 0.42, 0.54), wFresnel * (1.0 - wFoam) * 0.30 * clamp(uFresnel, 0.0, 2.5));
+  wAlbedo = mix(wAlbedo, vec3(0.28, 0.68, 0.92), wFresnel * (1.0 - wFoam) * 0.32 * clamp(uFresnel, 0.0, 2.5));
 
-  float wLitMask = (1.0 - wCloud * 0.72) * (1.0 - wFoam * 0.82);
-  float wSunGlint = pow(max(dot(wSparkleNormal, wHalf), 0.0), 180.0) * wLitMask;
-  float wSunSheen = pow(max(dot(wNormalView, wHalf), 0.0), 36.0) * wLitMask;
+  float wLitMask = (1.0 - min(0.95, wCloudDark * 0.72)) * (1.0 - wFoam * 0.82);
+  float wSunGlint = pow(max(dot(wSparkleNormal, wHalf), 0.0), 260.0) * wLitMask;
+  float wSunSheen = pow(max(dot(wNormalView, wHalf), 0.0), 42.0) * wLitMask;
   float wBacklitSss =
     pow(clamp(dot(wViewDir, normalize(-wSunView + wNormalView * 0.55)), 0.0, 1.0), 2.4) *
     wSss *
     uSwellBlend *
-    (1.0 - wCloud * 0.6);
+    (1.0 - min(0.9, wCloudDark * 0.6));
 
-  // Luminous emerald-jade wave translucency + crisp dancing sun glints + shallow underwater caustics
+  // Luminous turquoise wave translucency + crisp foam web glow + diamond sun sparkles
   vec3 wEmissive =
-    vec3(0.02, 0.24, 0.21) * (wSss * 0.14 + wBacklitSss * 0.34) * uSwellBlend * (1.0 - wCloud * 0.55) +
-    vec3(0.08, 0.34, 0.38) * (wWebHalo * 0.05 * wBlend + wSubCaustic * 0.08 * wSubBlend) * (0.55 + 0.75 * wShallowMask) * (1.0 - wCloud * 0.5) +
-    vec3(1.15, 0.96, 0.70) * (wSunGlint * 0.78 + wSunSheen * 0.045) * max(0.0, uSunGlare);
+    vec3(0.03, 0.32, 0.30) * (wSss * 0.14 + wBacklitSss * 0.34) * uSwellBlend * (1.0 - min(0.9, wCloudDark * 0.55)) +
+    vec3(0.14, 0.50, 0.58) * (wWebCore * 0.14 * wBlend + wWebHalo * 0.09 * wBlend + wSubCaustic * 0.10 * wSubBlend) * (0.65 + 0.55 * wShallowMask) * (1.0 - min(0.9, wCloudDark * 0.5)) +
+    vec3(1.18, 0.98, 0.72) * (wSunGlint * 0.85 + wSunSheen * 0.04) * max(0.0, uSunGlare);
+
+  if (uNeonIntensity > 0.01) {
+    float neonPulse = 0.78 + 0.22 * sin(uTime * 2.1 + wN1 * 6.2831);
+    float neonWave = smoothstep(0.35, 0.92, wCrest);
+    vec3 cyanGlow = vec3(0.06, 0.92, 1.18);
+    vec3 magentaGlow = vec3(1.05, 0.14, 0.88);
+    vec3 bioTint = mix(cyanGlow, magentaGlow, smoothstep(0.32, 0.78, wN2));
+    // Glowing bioluminescent Voronoi plankton web + glowing coastal reef surf + luminous wave crests
+    vec3 neonBio =
+      cyanGlow * (wWebCore * 0.58 + wWebHalo * 0.28 + wSubCaustic * 0.34) * neonPulse +
+      bioTint * (wShallowMask * 0.28 + wShoreFoamVal * 0.48) +
+      magentaGlow * (neonWave * 0.24 * wSlope * 3.5);
+    wEmissive = mix(wEmissive, wEmissive * 0.35 + neonBio, uNeonIntensity);
+    wAlbedo = mix(wAlbedo, wAlbedo * 0.52 + bioTint * (wFoam * 0.24), uNeonIntensity);
+  }
 
   diffuseColor.rgb = wAlbedo;
 `;

@@ -68,12 +68,15 @@ function getSmokePuffTexture() {
   sharedSmokePuffTex = new THREE.CanvasTexture(c);
   return sharedSmokePuffTex;
 }
-const LANDING_OUTER_GEO = new THREE.RingGeometry(0.86, 1.0, 28);
+const LANDING_OUTER_GEO = new THREE.RingGeometry(0.92, 1.0, 32);
 LANDING_OUTER_GEO.rotateX(-Math.PI / 2);
-const LANDING_FILL_GEO = new THREE.CircleGeometry(1.0, 24);
-LANDING_FILL_GEO.rotateX(-Math.PI / 2);
+const LANDING_APPROACH_GEO = new THREE.RingGeometry(0.78, 1.0, 32);
+LANDING_APPROACH_GEO.rotateX(-Math.PI / 2);
+const LANDING_SHADOW_GEO = new THREE.CircleGeometry(1.0, 24);
+LANDING_SHADOW_GEO.rotateX(-Math.PI / 2);
 const LANDING_DOT_GEO = new THREE.CircleGeometry(0.35, 12);
 LANDING_DOT_GEO.rotateX(-Math.PI / 2);
+const _reticleHotColor = new THREE.Color(0xfff6d6);
 
 const UP_Y = new THREE.Vector3(0, 1, 0);
 
@@ -263,6 +266,7 @@ export class CombatSystem {
     this.onShipSunk = onShipSunk;
     this.onShake = onShake;
     this.onCoverSaved = onCoverSaved;
+    this.onHitStop = null;
     this.coverManager = null;
     this.modeHooks = null;
     this.deliveryManager = null;
@@ -276,6 +280,21 @@ export class CombatSystem {
     this.particles = [];
     this.rings = [];
     this.splashCrowns = [];
+    // Reusable high-frequency combat VFX pools (avoids per-shot/per-blast mesh & shader churn!)
+    this.vfxPools = {
+      rings: [],
+      particles: [],
+      sprites: [],
+      crowns: [],
+      reticles: [],
+    };
+    this.vfxPoolCaps = {
+      rings: 40,
+      particles: 120,
+      sprites: 120,
+      crowns: 16,
+      reticles: 48,
+    };
 
     // Pool of 4 reusable dynamic combat flash lights (illuminates nearby swells & hulls without shader churn)
     this.flashLights = [];
@@ -419,45 +438,18 @@ export class CombatSystem {
     );
     this.scene.add(trailLine);
 
-    const reticleColor = 0xff4433;
-    const landingGroup = new THREE.Group();
-    if (board) {
-      landingGroup.position.set(landXZ.x, 0.25, landXZ.z);
-    } else {
-      landingGroup.position.copy(landDir).multiplyScalar(R + 0.25);
-      landingGroup.quaternion.setFromUnitVectors(UP_Y, landDir);
-    }
-    const outerMat = new THREE.MeshBasicMaterial({
-      color: reticleColor,
-      transparent: true,
-      opacity: 0.9,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    const outerRing = new THREE.Mesh(LANDING_OUTER_GEO, outerMat);
-    outerRing.scale.setScalar(blastRadius);
-    landingGroup.add(outerRing);
-
-    const fillMat = new THREE.MeshBasicMaterial({
-      color: reticleColor,
-      transparent: true,
-      opacity: 0.26,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    const fillDisc = new THREE.Mesh(LANDING_FILL_GEO, fillMat);
-    fillDisc.scale.setScalar(0.1);
-    landingGroup.add(fillDisc);
-
-    const dotMat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      transparent: true,
-      opacity: 0.95,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    landingGroup.add(new THREE.Mesh(LANDING_DOT_GEO, dotMat));
-    this.scene.add(landingGroup);
+    const reticleColor = isFlaming ? 0xff5a2a : 0xff4433;
+    const landingReticle = this._acquireLandingReticle(
+      landXZ,
+      landDir,
+      board,
+      R,
+      blastRadius,
+      reticleColor,
+      false
+    );
+    const landingGroup = landingReticle.group;
+    const landingMats = [];
 
     this.projectiles.push({
       mesh: group,
@@ -466,8 +458,9 @@ export class CombatSystem {
       trailPositions,
       trailMax,
       landingGroup,
-      landingFill: fillDisc,
-      landingMats: [outerMat, fillMat, dotMat],
+      landingReticle,
+      landingFill: null,
+      landingMats,
       blastWeb: null,
       board,
       isBomber: false,
@@ -792,6 +785,7 @@ export class CombatSystem {
 
     // In Bomber Mode, display the live shadow-cast Yellow Spiderweb on the water!
     let landingGroup = null;
+    let landingReticle = null;
     let fillDisc = null;
     let landingMats = [];
     let blastWeb = null;
@@ -833,46 +827,17 @@ export class CombatSystem {
       landingMats = [dotMat];
     } else {
       const reticleColor = ship.isPlayer ? 0xffe082 : ship.team === 'blue' ? 0x8edbd6 : 0xff5a45;
-      landingGroup = new THREE.Group();
-      if (board) {
-        landingGroup.position.set(landPos.x, 0.24, landPos.z);
-      } else {
-        landingGroup.position.copy(landDir).multiplyScalar(R + 0.24);
-        landingGroup.quaternion.setFromUnitVectors(UP_Y, landDir);
-      }
-
-      const outerMat = new THREE.MeshBasicMaterial({
-        color: reticleColor,
-        transparent: true,
-        opacity: ship.isPlayer ? 0.92 : 0.72,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      });
-      const outerRing = new THREE.Mesh(LANDING_OUTER_GEO, outerMat);
-      outerRing.scale.setScalar(blastRadius);
-      landingGroup.add(outerRing);
-
-      const fillMat = new THREE.MeshBasicMaterial({
-        color: reticleColor,
-        transparent: true,
-        opacity: ship.isPlayer ? 0.24 : 0.2,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      });
-      fillDisc = new THREE.Mesh(LANDING_FILL_GEO, fillMat);
-      fillDisc.scale.setScalar(0.1);
-      landingGroup.add(fillDisc);
-
-      const dotMat = new THREE.MeshBasicMaterial({
-        color: 0xffffff,
-        transparent: true,
-        opacity: 0.9,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      });
-      landingGroup.add(new THREE.Mesh(LANDING_DOT_GEO, dotMat));
-      this.scene.add(landingGroup);
-      landingMats = [outerMat, fillMat, dotMat];
+      landingReticle = this._acquireLandingReticle(
+        landPos,
+        landDir,
+        board,
+        R,
+        blastRadius,
+        reticleColor,
+        ship.isPlayer
+      );
+      landingGroup = landingReticle.group;
+      landingMats = [];
     }
 
     this.projectiles.push({
@@ -882,6 +847,7 @@ export class CombatSystem {
       trailPositions,
       trailMax,
       landingGroup,
+      landingReticle,
       landingFill: fillDisc,
       landingMats,
       blastWeb,
@@ -1217,7 +1183,9 @@ export class CombatSystem {
         } else {
           p.landingGroup.position.copy(p.landDir).multiplyScalar(R + 0.25);
         }
-        if (p.landingFill) {
+        if (p.landingReticle) {
+          this._updateLandingReticle(p.landingReticle, p.blastRadius, u);
+        } else if (p.landingFill) {
           p.landingFill.scale.setScalar(Math.max(0.12, p.blastRadius * u));
         }
       }
@@ -1339,7 +1307,9 @@ export class CombatSystem {
         this.scene.remove(p.trailLine);
         p.trailGeo.dispose();
         p.trailLine.material.dispose();
-        if (p.landingGroup) {
+        if (p.landingReticle) {
+          this._releaseLandingReticle(p.landingReticle);
+        } else if (p.landingGroup) {
           this.scene.remove(p.landingGroup);
           for (const m of p.landingMats) m.dispose();
         }
@@ -1444,8 +1414,7 @@ export class CombatSystem {
       const pt = this.particles[i];
       pt.age += dt;
       if (pt.age >= pt.maxAge) {
-        this.scene.remove(pt.mesh);
-        pt.mesh.material.dispose();
+        this._releaseParticle(pt);
         this.particles.splice(i, 1);
       } else {
         if (pt.gravity > 0) {
@@ -1472,8 +1441,7 @@ export class CombatSystem {
       const r = this.rings[i];
       r.age += dt;
       if (r.age >= r.maxAge) {
-        this.scene.remove(r.mesh);
-        r.mesh.material.dispose();
+        this._releaseRing(r);
         this.rings.splice(i, 1);
       } else {
         const t = r.age / r.maxAge;
@@ -1494,8 +1462,7 @@ export class CombatSystem {
       const sc = this.splashCrowns[i];
       sc.age += dt;
       if (sc.age >= sc.maxAge) {
-        this.scene.remove(sc.mesh);
-        sc.mat.dispose();
+        this._releaseCrown(sc);
         this.splashCrowns.splice(i, 1);
       } else {
         const t = sc.age / sc.maxAge;
@@ -1557,6 +1524,7 @@ export class CombatSystem {
       const bp = proj.bowPower || 0;
       const bc = proj.bowColor || 0x38f8ff;
       this.onShake?.(0.18 + bp * 0.5);
+      this.onHitStop?.(0.036 + bp * 0.028);
       this.spawnFlashLight(proj.curSurfacePos, bc, 42 + bp * 54, 46 + bp * 36, 0.3 + bp * 0.25);
       this._spawnRing(proj.curSurfacePos, 1.2, proj.blastRadius * 1.15, bc, 0.95, 0.45 + bp * 0.25, R);
       if (bp > 0.45) {
@@ -1609,6 +1577,9 @@ export class CombatSystem {
       monsters.damageInRadius(impactPos, r, proj.damage, allShips, this, proj.owner.isPlayer);
     }
     const playerShip = allShips.find((s) => s.isPlayer) || null;
+    if (proj.owner?.isPlayer && this.modeHooks?.onPlayerBlast) {
+      this.modeHooks.onPlayerBlast(impactPos, r, proj.damage, proj.owner, allShips, monsters, proj);
+    }
     if (this.modeHooks?.onBlast) {
       this.modeHooks.onBlast(impactPos, r, proj.damage, proj.team, playerShip);
     } else {
@@ -1623,6 +1594,31 @@ export class CombatSystem {
 
   spawnMonsterSplash(impactPosOrDir, blastRadius, fiery = false) {
     this._spawnSplashVisual(impactPosOrDir, blastRadius, getPlanetRadius(), fiery);
+  }
+
+  spawnNeonRing(pos, startR, endR, colorHex = 0x22d3ee, opacity = 0.9, duration = 0.55) {
+    this._spawnRing(pos, startR, endR, colorHex, opacity, duration, getPlanetRadius());
+  }
+
+  spawnNeonBurst(pos, colorHex = 0x22d3ee, count = 10) {
+    if (!pos) return;
+    const board = isBoardMode();
+    const R = getPlanetRadius();
+    const up = board ? UP_Y.clone() : pos.clone().normalize();
+    const origin = board ? new THREE.Vector3(pos.x, 1.0, pos.z) : up.clone().multiplyScalar(R + 1.0);
+    const t1 = arbitraryTangent(up);
+    const t2 = new THREE.Vector3().crossVectors(up, t1).normalize();
+    this.spawnFlashLight(origin, colorHex, 42, 40, 0.28);
+    for (let i = 0; i < count; i++) {
+      const a = (i / Math.max(1, count)) * Math.PI * 2 + Math.random() * 0.45;
+      const spd = 3.5 + Math.random() * 6.5;
+      const vel = up
+        .clone()
+        .multiplyScalar(3.5 + Math.random() * 6.0)
+        .addScaledVector(t1, Math.cos(a) * spd)
+        .addScaledVector(t2, Math.sin(a) * spd);
+      this._spawnParticle(origin, vel, up, colorHex, 0.55 + Math.random() * 0.45, 0.42 + Math.random() * 0.22, 12);
+    }
   }
 
   shake(amount) {
@@ -1670,6 +1666,7 @@ export class CombatSystem {
   _triggerShipSink(ship, killer, R) {
     sound.playSink();
     this.onShake?.(0.45);
+    this.onHitStop?.(0.068);
     this.spawnFlashLight(ship.position, 0xff7b20, 66, 58, 0.52);
     this._spawnSplashVisual(ship.position, 8.8, R, true);
 
@@ -1763,16 +1760,66 @@ export class CombatSystem {
       : up.clone().multiplyScalar(R + 0.16);
 
     const power = 0.7 + blastRadius * 0.14;
+    // Wind Waker cel impact puff ring: chunky cream-white smoke spheres + bright starburst core
+    if (fiery || blastRadius > 5.0) {
+      const puffCount = fiery ? 7 : 5;
+      for (let p = 0; p < puffCount; p++) {
+        const pa = (p / puffCount) * Math.PI * 2 + Math.random() * 0.35;
+        const puffPos = basePos
+          .clone()
+          .addScaledVector(up, 0.45 + Math.random() * 0.35)
+          .addScaledVector(t1, Math.cos(pa) * 0.9 * power)
+          .addScaledVector(t2, Math.sin(pa) * 0.9 * power);
+        const puffVel = up
+          .clone()
+          .multiplyScalar(2.4 + Math.random() * 2.0)
+          .addScaledVector(t1, Math.cos(pa) * 3.8 * power)
+          .addScaledVector(t2, Math.sin(pa) * 3.8 * power);
+        this._spawnParticle(
+          puffPos,
+          puffVel,
+          up,
+          fiery && p % 2 === 0 ? 0xffefb0 : 0xfdfcf5,
+          (fiery ? 1.15 : 0.85) * power,
+          0.42 + Math.random() * 0.16,
+          4.5
+        );
+      }
+      if (fiery) {
+        const star = this._spawnSpriteParticle(
+          basePos.clone().addScaledVector(up, 0.9),
+          up.clone().multiplyScalar(0.8),
+          up,
+          getSoftGlowTexture(),
+          0xfff6c4,
+          4.8 * power,
+          0.19,
+          0,
+          { additive: true, grow: true, startOpacity: 0.98 }
+        );
+        if (star) star.mesh.material.toneMapped = false;
+      }
+    }
     if (fiery) {
       this.spawnFlashLight(basePos, 0xff8428, 48 + blastRadius * 2.2, 52, 0.36);
     } else {
       const crownScale = Math.max(0.65, blastRadius * 0.3);
-      const crown = createSplashCrown(crownScale);
+      let crown = this.vfxPools.crowns.pop();
+      if (crown) {
+        crown.mesh.scale.setScalar(crownScale);
+        crown.mat.uniforms.uTime.value = 0;
+        crown.mat.uniforms.uProgress.value = 0;
+        crown.mesh.visible = true;
+      } else {
+        crown = createSplashCrown(crownScale);
+        this.scene.add(crown.mesh);
+      }
       crown.mesh.position.copy(basePos);
       if (!board) {
         crown.mesh.quaternion.setFromUnitVectors(UP_Y, up);
+      } else {
+        crown.mesh.quaternion.identity();
       }
-      this.scene.add(crown.mesh);
       this.splashCrowns.push({
         mesh: crown.mesh,
         mat: crown.mat,
@@ -1968,22 +2015,189 @@ export class CombatSystem {
     }
   }
 
+  _acquireLandingReticle(pos, dir, board, R, blastRadius, colorHex, isPlayer = false) {
+    let ret = this.vfxPools.reticles.pop();
+    if (!ret) {
+      const group = new THREE.Group();
+      const shadowMat = new THREE.MeshBasicMaterial({
+        color: 0x061524,
+        transparent: true,
+        opacity: 0.1,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const shadowDisc = new THREE.Mesh(LANDING_SHADOW_GEO, shadowMat);
+      shadowDisc.position.y = -0.02;
+      group.add(shadowDisc);
+
+      const approachMat = new THREE.MeshBasicMaterial({
+        color: colorHex,
+        transparent: true,
+        opacity: 0.22,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const approachRing = new THREE.Mesh(LANDING_APPROACH_GEO, approachMat);
+      approachRing.position.y = 0.02;
+      group.add(approachRing);
+
+      this.scene.add(group);
+      ret = {
+        group,
+        shadowDisc,
+        shadowMat,
+        approachRing,
+        approachMat,
+        baseColor: new THREE.Color(colorHex),
+        isPlayer,
+      };
+    }
+
+    ret.baseColor.setHex(colorHex);
+    ret.isPlayer = Boolean(isPlayer);
+    ret.approachMat.color.copy(ret.baseColor);
+    if (board) {
+      ret.group.position.set(pos.x, 0.25, pos.z);
+      ret.group.quaternion.identity();
+    } else {
+      ret.group.position.copy(dir).multiplyScalar(R + 0.25);
+      ret.group.quaternion.setFromUnitVectors(UP_Y, dir);
+    }
+    ret.group.visible = true;
+    this._updateLandingReticle(ret, blastRadius, 0);
+    return ret;
+  }
+
+  _updateLandingReticle(ret, blastRadius, u) {
+    const t = Math.max(0, Math.min(1, u));
+    const visualR = blastRadius * 0.7;
+
+    // 1. Closing approach ring: starts wide & semi-transparent, shrinks inward & turns opaque!
+    const approachScale = Math.max(0.16, visualR * (1 - t * 0.84));
+    ret.approachRing.scale.setScalar(approachScale);
+    ret.approachMat.opacity = 0.22 + Math.pow(t, 1.15) * 0.78;
+    // Hot flare toward bright white-gold in final 22% before impact
+    const flare = t > 0.78 ? (t - 0.78) / 0.22 : 0;
+    ret.approachMat.color.copy(ret.baseColor).lerp(_reticleHotColor, flare * 0.72);
+
+    // 2. Soft drop-shadow on water: starts wide & faint, tightens & darkens as shot drops to surface
+    const shadowScale = Math.max(0.35, visualR * (0.44 - t * 0.26));
+    ret.shadowDisc.scale.setScalar(shadowScale);
+    ret.shadowMat.opacity = 0.08 + t * t * 0.48;
+  }
+
+  _releaseLandingReticle(ret) {
+    if (!ret) return;
+    if (this.vfxPools.reticles.length < this.vfxPoolCaps.reticles) {
+      ret.group.visible = false;
+      this.vfxPools.reticles.push(ret);
+    } else {
+      this.scene.remove(ret.group);
+      ret.shadowMat.dispose();
+      ret.approachMat.dispose();
+    }
+  }
+
+  _releaseRing(r) {
+    if (this.vfxPools.rings.length < this.vfxPoolCaps.rings) {
+      r.mesh.visible = false;
+      this.vfxPools.rings.push(r.mesh);
+    } else {
+      this.scene.remove(r.mesh);
+      r.mesh.material.dispose();
+    }
+  }
+
+  _releaseParticle(pt) {
+    if (pt.poolKind === 'particle' && this.vfxPools.particles.length < this.vfxPoolCaps.particles) {
+      pt.mesh.visible = false;
+      this.vfxPools.particles.push(pt.mesh);
+    } else if (pt.poolKind === 'sprite' && this.vfxPools.sprites.length < this.vfxPoolCaps.sprites) {
+      pt.mesh.visible = false;
+      pt.mesh.material.toneMapped = true;
+      this.vfxPools.sprites.push(pt.mesh);
+    } else {
+      this.scene.remove(pt.mesh);
+      pt.mesh.material.dispose();
+    }
+  }
+
+  _releaseCrown(sc) {
+    if (this.vfxPools.crowns.length < this.vfxPoolCaps.crowns) {
+      sc.mesh.visible = false;
+      this.vfxPools.crowns.push({ mesh: sc.mesh, mat: sc.mat });
+    } else {
+      this.scene.remove(sc.mesh);
+      sc.mat.dispose();
+    }
+  }
+
+  prewarmVfx() {
+    // Seed 1 pooled instance of each combat VFX shader/material so renderer.compile() compiles them up front!
+    if (this.vfxPools.rings.length === 0) {
+      const m = new THREE.Mesh(
+        RING_GEO,
+        new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.8, side: THREE.DoubleSide, depthWrite: false })
+      );
+      m.visible = false;
+      this.scene.add(m);
+      this.vfxPools.rings.push(m);
+    }
+    if (this.vfxPools.particles.length === 0) {
+      const m = new THREE.Mesh(
+        PARTICLE_GEO,
+        new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9, depthWrite: false })
+      );
+      m.visible = false;
+      this.scene.add(m);
+      this.vfxPools.particles.push(m);
+    }
+    if (this.vfxPools.sprites.length === 0) {
+      const s = new THREE.Sprite(
+        new THREE.SpriteMaterial({ map: getSmokePuffTexture(), color: 0xffffff, transparent: true, opacity: 0.8, depthWrite: false })
+      );
+      s.visible = false;
+      s.renderOrder = 5;
+      this.scene.add(s);
+      this.vfxPools.sprites.push(s);
+    }
+    if (this.vfxPools.crowns.length === 0) {
+      const c = createSplashCrown(1.0);
+      c.mesh.visible = false;
+      this.scene.add(c.mesh);
+      this.vfxPools.crowns.push(c);
+    }
+    if (this.vfxPools.reticles.length === 0) {
+      const r = this._acquireLandingReticle(new THREE.Vector3(), UP_Y, false, getPlanetRadius(), 4.2, 0xffe082, true);
+      this._releaseLandingReticle(r);
+    }
+  }
+
   _spawnRing(impactPosOrDir, startR, endR, color, opacity, duration, R) {
     const board = isBoardMode();
-    const mat = new THREE.MeshBasicMaterial({
-      color,
-      transparent: true,
-      opacity,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    const mesh = new THREE.Mesh(RING_GEO, mat);
+    let mesh = this.vfxPools.rings.pop();
+    if (mesh) {
+      mesh.material.color.setHex(color);
+      mesh.material.opacity = opacity;
+      mesh.visible = true;
+    } else {
+      const mat = new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      mesh = new THREE.Mesh(RING_GEO, mat);
+      this.scene.add(mesh);
+    }
     let dir = UP_Y.clone();
     let pos = new THREE.Vector3();
 
     if (board) {
       pos.set(impactPosOrDir.x, 0.18, impactPosOrDir.z);
       mesh.position.copy(pos);
+      mesh.quaternion.identity();
     } else {
       dir = impactPosOrDir.clone().normalize();
       pos.copy(dir).multiplyScalar(R + 0.18);
@@ -1992,7 +2206,6 @@ export class CombatSystem {
     }
 
     mesh.scale.setScalar(startR);
-    this.scene.add(mesh);
     this.rings.push({
       mesh,
       board,
@@ -2008,20 +2221,33 @@ export class CombatSystem {
 
   _spawnSpriteParticle(pos, vel, upDir, map, color, scale, maxAge, gravity = 12, opts = null) {
     const startOpacity = opts?.startOpacity ?? 0.9;
-    const mat = new THREE.SpriteMaterial({
-      map,
-      color,
-      transparent: true,
-      opacity: startOpacity,
-      blending: opts?.additive ? THREE.AdditiveBlending : THREE.NormalBlending,
-      depthWrite: false,
-    });
-    const sprite = new THREE.Sprite(mat);
+    const targetBlending = opts?.additive ? THREE.AdditiveBlending : THREE.NormalBlending;
+    let sprite = this.vfxPools.sprites.pop();
+    if (sprite) {
+      const mat = sprite.material;
+      mat.map = map;
+      mat.color.setHex(color);
+      mat.opacity = startOpacity;
+      mat.blending = targetBlending;
+      mat.toneMapped = true;
+      sprite.visible = true;
+    } else {
+      const mat = new THREE.SpriteMaterial({
+        map,
+        color,
+        transparent: true,
+        opacity: startOpacity,
+        blending: targetBlending,
+        depthWrite: false,
+      });
+      sprite = new THREE.Sprite(mat);
+      sprite.renderOrder = 5;
+      this.scene.add(sprite);
+    }
     sprite.position.copy(pos);
     sprite.scale.set(scale, scale, 1);
-    sprite.renderOrder = 5;
-    this.scene.add(sprite);
     const entry = {
+      poolKind: 'sprite',
       mesh: sprite,
       vel,
       upDir: upDir.clone().normalize(),
@@ -2071,17 +2297,25 @@ export class CombatSystem {
   }
 
   _spawnParticle(pos, vel, upDir, color, scale, maxAge, gravity = 0) {
-    const mat = new THREE.MeshBasicMaterial({
-      color,
-      transparent: true,
-      opacity: 0.9,
-      depthWrite: false,
-    });
-    const mesh = new THREE.Mesh(PARTICLE_GEO, mat);
+    let mesh = this.vfxPools.particles.pop();
+    if (mesh) {
+      mesh.material.color.setHex(color);
+      mesh.material.opacity = 0.9;
+      mesh.visible = true;
+    } else {
+      const mat = new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity: 0.9,
+        depthWrite: false,
+      });
+      mesh = new THREE.Mesh(PARTICLE_GEO, mat);
+      this.scene.add(mesh);
+    }
     mesh.position.copy(pos);
     mesh.scale.setScalar(scale);
-    this.scene.add(mesh);
     this.particles.push({
+      poolKind: 'particle',
       mesh,
       vel,
       upDir: upDir.clone().normalize(),
@@ -2102,7 +2336,9 @@ export class CombatSystem {
       this.scene.remove(p.trailLine);
       p.trailGeo.dispose();
       p.trailLine.material.dispose();
-      if (p.landingGroup) {
+      if (p.landingReticle) {
+        this._releaseLandingReticle(p.landingReticle);
+      } else if (p.landingGroup) {
         this.scene.remove(p.landingGroup);
         for (const m of p.landingMats) m.dispose();
       }
@@ -2124,16 +2360,13 @@ export class CombatSystem {
       }
     }
     for (const pt of this.particles) {
-      this.scene.remove(pt.mesh);
-      pt.mesh.material.dispose();
+      this._releaseParticle(pt);
     }
     for (const r of this.rings) {
-      this.scene.remove(r.mesh);
-      r.mesh.material.dispose();
+      this._releaseRing(r);
     }
     for (const sc of this.splashCrowns) {
-      this.scene.remove(sc.mesh);
-      sc.mat.dispose();
+      this._releaseCrown(sc);
     }
     for (const slot of this.flashLights) {
       slot.light.intensity = 0;
@@ -2148,5 +2381,20 @@ export class CombatSystem {
     this.particles = [];
     this.rings = [];
     this.splashCrowns = [];
+    // Reusable high-frequency combat VFX pools (avoids per-shot/per-blast mesh & shader churn!)
+    this.vfxPools = {
+      rings: [],
+      particles: [],
+      sprites: [],
+      crowns: [],
+      reticles: [],
+    };
+    this.vfxPoolCaps = {
+      rings: 40,
+      particles: 120,
+      sprites: 120,
+      crowns: 16,
+      reticles: 48,
+    };
   }
 }

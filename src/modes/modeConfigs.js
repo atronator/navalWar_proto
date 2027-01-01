@@ -23,6 +23,66 @@ export const DEFAULT_SHIP_BEHAVIOR = {
   harborBiasWeight: 0,
 };
 
+export const DEFAULT_MONSTER_JEWELRY_RULES = {
+  smallBombFish: { allowPair: true, tetherMode: 'back', chanceKey: 'smallBombGemChance', leapMidGem: false },
+  largeBombFish: { allowPair: true, tetherMode: 'back', chanceKey: 'largeBombGemChance', leapMidGem: false },
+  octopus: { allowPair: true, tetherMode: 'back', chanceKey: 'octopusGemChance', leapMidGem: false },
+  electricEel: {
+    allowPair: false,
+    tetherMode: 'eelMid',
+    chanceKey: 'electricEelGemChance',
+    leapMidGem: true,
+    immediateReveal: true,
+  },
+  sawShark: { allowPair: true, tetherMode: 'back', chanceKey: 'sawSharkGemChance', leapMidGem: false },
+  fishSchool: { allowPair: false, tetherMode: null, chanceKey: null, leapMidGem: false },
+  bulletTurtle: { allowPair: false, tetherMode: null, chanceKey: null, leapMidGem: false },
+};
+
+export function normalizeMonsterLootConfig(cfg = null) {
+  return {
+    enabled: Boolean(cfg?.enabled),
+    disableAmbientUpgrades: Boolean(cfg?.disableAmbientUpgrades),
+    gemGauge: Boolean(cfg?.gemGauge),
+    pairGems: cfg?.pairGems !== false,
+    tetheredPrizes: cfg?.tetheredPrizes !== false,
+    spikeWallGems: Boolean(cfg?.spikeWallGems),
+    monsters: cfg?.monsters || null,
+  };
+}
+
+export function getEntityJewelryType(entity) {
+  if (!entity) return null;
+  if (entity.type === 'smallBombFish' || entity.type === 'largeBombFish' || entity.type === 'bombFish') {
+    return entity.isLarge ? 'largeBombFish' : 'smallBombFish';
+  }
+  return entity.type || null;
+}
+
+export function getMonsterJewelryRule(monsterLootCfg, entityOrType) {
+  const key = typeof entityOrType === 'string' ? entityOrType : getEntityJewelryType(entityOrType);
+  if (!key) return null;
+  const base = DEFAULT_MONSTER_JEWELRY_RULES[key] || null;
+  const override = monsterLootCfg?.monsters?.[key] || null;
+  if (!base && !override) return null;
+  return override ? { ...(base || {}), ...override } : base;
+}
+
+export function getEntityGemRate(entity, monsterLootCfg = null, stats = BASE_SHIP_STATS) {
+  if (!entity) return 0;
+  const rule = getMonsterJewelryRule(monsterLootCfg, entity);
+  if (!rule) return 0;
+  const typeRate =
+    rule.chanceKey && stats && stats[rule.chanceKey] != null
+      ? Number(stats[rule.chanceKey])
+      : rule.chanceKey
+        ? 1.0
+        : 0;
+  const ruleMult = rule.chanceMult != null ? Number(rule.chanceMult) : 1.0;
+  const clusterMult = Number(entity.spawnCluster?.stats?.gemMult ?? 1.0);
+  return Math.max(0, typeRate * ruleMult * clusterMult);
+}
+
 const ALL_CURVE_CHANNELS = ['spawnRate', 'enemyHp', 'enemySpeed', 'enemyFireRate', 'spawnTiming'];
 const CRAZY_CURVE_CHANNELS = ['difficulty', 'spawnRate', 'enemyHp', 'enemySpeed', 'enemyFireRate', 'spawnTiming'];
 const ALL_SPAWN_TYPES = [
@@ -68,6 +128,9 @@ export const MODE_CONFIGS = {
       enabled: true,
       disableAmbientUpgrades: true,
       gemGauge: true,
+      pairGems: true,
+      tetheredPrizes: true,
+      spikeWallGems: false,
     },
     enemyBehavior: {
       ship: { ...DEFAULT_SHIP_BEHAVIOR },
@@ -272,6 +335,110 @@ export const MODE_CONFIGS = {
       enabled: true,
       disableAmbientUpgrades: false,
       gemGauge: true,
+      pairGems: true,
+      tetheredPrizes: true,
+      spikeWallGems: true,
+    },
+  },
+
+  neon: {
+    id: 'neon',
+    label: MODE_LABELS.neon,
+    world: {
+      defaultTopology: 'sphere',
+      allowTopologyToggle: false,
+      waterPalette: 'neon',
+      islandMode: 'crazy',
+      defaultWorldScale: MODE_DEFAULT_OVERRIDES.neon?.worldScale || 2.2,
+    },
+    gameplay: {
+      allyCount: 0,
+      bomberMode: false,
+      waveAutoSpawn: false,
+      waveEnemyGrowth: 1,
+      startToast: '⚡ NEON MODE — SAIL INTO GLOWING ISLAND BEACONS · DRAFT RELICS · SLAY THE LEVIATHAN!',
+      toastColor: '#22d3ee',
+    },
+    monsterLoot: {
+      enabled: false,
+      disableAmbientUpgrades: true,
+      gemGauge: false,
+    },
+    enemyBehavior: {
+      ship: {
+        ...DEFAULT_SHIP_BEHAVIOR,
+        idealRangeFrac: 0.56,
+        minThrottle: 0.88,
+        buoyRange: 10,
+        ignoreBuoyEnemyDist: 24,
+        interceptObjectiveRange: 65,
+      },
+      monster: {
+        useSpawnField: false,
+        ambientScale: 0.0,
+      },
+    },
+    curves: {
+      stageLabel: 'SECTOR',
+      channels: ALL_CURVE_CHANNELS,
+      supportsMasterDifficulty: false,
+    },
+    spawnMap: {
+      enabled: false,
+      storageKey: 'broadside_spawn_map_v2_neon',
+      savedSlotKey: 'broadside_spawn_map_saved_v1_neon',
+      allowedTypes: ALL_SPAWN_TYPES,
+      defaultSeed: 90909,
+    },
+  },
+
+  wake: {
+    id: 'wake',
+    label: MODE_LABELS.wake,
+    world: {
+      defaultTopology: 'sphere',
+      allowTopologyToggle: false,
+      waterPalette: 'storm',
+      islandMode: 'crazy',
+      defaultWorldScale: MODE_DEFAULT_OVERRIDES.wake?.worldScale || 1.9,
+    },
+    gameplay: {
+      allyCount: 0,
+      bomberMode: false,
+      waveAutoSpawn: false,
+      waveEnemyGrowth: 1,
+      startToast: '🌅 WAKE THE WORLD — SPLASH MONSTERS DIZZY · BOWL & TOW THEM TO AWAKEN 5 ISLANDS!',
+      toastColor: '#fde047',
+    },
+    monsterLoot: {
+      enabled: false,
+      disableAmbientUpgrades: true,
+      gemGauge: false,
+    },
+    enemyBehavior: {
+      ship: {
+        ...DEFAULT_SHIP_BEHAVIOR,
+        idealRangeFrac: 0.62,
+        minThrottle: 0.78,
+        buoyRange: 10,
+        ignoreBuoyEnemyDist: 24,
+      },
+      monster: {
+        useSpawnField: false,
+        ambientScale: 0.0,
+      },
+    },
+    curves: {
+      stageLabel: 'ISLAND',
+      channels: ALL_CURVE_CHANNELS,
+      supportsMasterDifficulty: false,
+    },
+    spawnMap: {
+      enabled: false,
+      storageKey: 'broadside_spawn_map_v2_wake',
+      savedSlotKey: 'broadside_spawn_map_saved_v1_wake',
+      allowedTypes: ALL_SPAWN_TYPES,
+      defaultSeed: 77712,
     },
   },
 };

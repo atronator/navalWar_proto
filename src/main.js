@@ -29,6 +29,7 @@ import {
   arbitraryTangent,
   offsetSurfacePoint,
   randomSphereDir,
+  rotateAroundUp,
   setSurfaceQuaternion,
 } from './planet.js';
 import { createEnvironment } from './environment.js';
@@ -42,6 +43,8 @@ import { MonsterManager } from './monsters.js';
 import { CoverManager } from './cover.js';
 import { DeliveryManager } from './delivery.js';
 import { CrazyDeliveryManager } from './crazyDelivery.js';
+import { NeonModeManager } from './neonMode.js';
+import { WakeWorldManager } from './wakeWorld.js';
 import { updateShipAI } from './ai.js';
 import { HudController } from './hud.js';
 import { sound } from './audio.js';
@@ -128,6 +131,101 @@ const environment = createEnvironment(scene, renderer);const hud = new HudContro
 let ships = [];
 let nextShipId = 1;
 let player = null;
+
+// Reusable enemy ship pools (eliminates geometry/texture/WakeRibbon allocation hitches on spawn)
+const enemyShipPools = { pirate: [], ironclad: [] };
+const ENEMY_SHIP_POOL_CAPS = { pirate: 28, ironclad: 8 };
+const _shipPrewarmQueue = ['pirate', 'pirate', 'pirate', 'pirate', 'pirate', 'pirate', 'ironclad', 'ironclad'];
+let _playPrewarmAccum = 0;
+let _shadersPrecompiled = false;
+
+function precompileAllShadersOnce() {
+  if (_shadersPrecompiled) return;
+  _shadersPrecompiled = true;
+  try {
+    combat.prewarmVfx?.();
+    itemManager.prewarmGems?.(6);
+    // Ensure at least 1 pooled prototype of every ship & monster type exists so its WebGL shader compiles now
+    while (_shipPrewarmQueue.length > 0 && (enemyShipPools.pirate.length === 0 || enemyShipPools.ironclad.length === 0)) {
+      stepEnemyShipPrewarm();
+    }
+    while (monsters._prewarmQueue && monsters._prewarmQueue.length > 0) {
+      const needMore =
+        monsters.pools.smallBombFish.length === 0 ||
+        monsters.pools.largeBombFish.length === 0 ||
+        monsters.pools.sawShark.length === 0 ||
+        monsters.pools.octopus.length === 0 ||
+        monsters.pools.electricEel.length === 0 ||
+        monsters.pools.fishSchool.length === 0 ||
+        monsters.pools.bulletTurtle.length === 0;
+      if (!needMore) break;
+      monsters.stepPrewarm();
+    }
+    // Temporarily unhide pooled/hidden meshes for a single renderer.compile() pass so ANGLE compiles all shaders up front
+    const hiddenObjs = [];
+    scene.traverse((obj) => {
+      if (!obj.visible) {
+        hiddenObjs.push(obj);
+        obj.visible = true;
+      }
+    });
+    try {
+      renderer.compile(scene, camera);
+    } finally {
+      for (let i = 0; i < hiddenObjs.length; i++) {
+        hiddenObjs[i].visible = false;
+      }
+    }
+  } catch (err) {
+    console.warn('Shader precompile skipped:', err);
+  }
+}
+
+function acquireEnemyShip(options) {
+  const key = options.isIronclad ? 'ironclad' : 'pirate';
+  const pooled = enemyShipPools[key].pop();
+  if (pooled) {
+    pooled.reset(options);
+    return pooled;
+  }
+  return new Ship(scene, options);
+}
+
+function releaseEnemyShip(ship) {
+  if (!ship) return;
+  if (!ship.isPlayer && ship.team === 'yellow' && ship.deactivate) {
+    const key = ship.isIronclad ? 'ironclad' : 'pirate';
+    const pool = enemyShipPools[key];
+    if (pool && pool.length < (ENEMY_SHIP_POOL_CAPS[key] ?? 0)) {
+      ship.deactivate();
+      pool.push(ship);
+      return;
+    }
+  }
+  ship.dispose();
+}
+
+function stepEnemyShipPrewarm() {
+  if (_shipPrewarmQueue.length === 0) return false;
+  const key = _shipPrewarmQueue.shift();
+  const pool = enemyShipPools[key];
+  if (!pool || pool.length >= (ENEMY_SHIP_POOL_CAPS[key] ?? 0)) return true;
+  const isIronclad = key === 'ironclad';
+  const pos = isBoardMode() ? new THREE.Vector3(0, 0, 0) : new THREE.Vector3(0, 1, 0);
+  const s = new Ship(scene, {
+    id: nextShipId++,
+    team: 'yellow',
+    isPlayer: false,
+    isIronclad,
+    bomberMode: false,
+    pos,
+    dir: pos,
+    maxHp: isIronclad ? (BASE_SHIP_STATS.ironcladHp ?? 165) : BASE_SHIP_STATS.enemyBaseHp,
+  });
+  s.deactivate();
+  pool.push(s);
+  return true;
+}
 let phase = 'menu'; // 'menu' | 'playing' | 'paused' | 'gameover'
 let liveEditPaused = false;
 const globeLiveOverlay = new GlobeLiveOverlay(scene);
@@ -408,57 +506,110 @@ function buildGambleSlices() {
 }
 
 function buildTieredSlices(modeId, tier = 1) {
-  const base = modeId === 'crazy' ? CRAZY_ROULETTE_SLICES : SKIRMISH_ROULETTE_SLICES;
   const mult = tier >= 3 ? 2.0 : tier === 2 ? 1.5 : 1.0;
-  const scaled = base.map((s) => {
-    const out = { ...s };
-    if (out.cash) out.cash = Math.round(out.cash * mult);
-    if (out.time) out.time = Math.round(out.time * mult);
-    if (out.hunt) out.hunt = Math.round(out.hunt * mult * 10) / 10;
-    if (out.pts) out.pts = Math.round(out.pts * mult);
-    if (out.repair) out.repair = Math.round(out.repair * mult);
-    if (mult > 1) {
-      if (out.id === 'cashSmall') out.label = `+$${out.cash} CASH`;
-      else if (out.id === 'cashMega') out.label = `+$${out.cash} MEGA CASH`;
-      else if (out.id === 'timeBonus') out.label = `+${out.time}s TIME`;
-      else if (out.id === 'boostCash') out.label = `BOOST + $${out.cash}`;
-      else if (out.id === 'huntBoost') out.label = `HUNT ×+${out.hunt}`;
-      else if (out.id === 'repairCash') out.label = `+${out.repair}HP + $${out.cash}`;
-      else if (out.id === 'ptsSmall') out.label = `+${out.pts} POINTS`;
-      else if (out.id === 'ptsMega') out.label = `+${out.pts} MEGA PTS`;
-      else if (out.id === 'boostPts') out.label = `BOOST + ${out.pts}`;
-      else if (out.id === 'repairPts') out.label = `+${out.repair}HP + ${out.pts}`;
-    }
-    return out;
-  });
-
-  // Replace slot 1 with rare Golden / Mythic Jackpot wedge on Tier 2 & Tier 3!
-  if (tier === 2) {
-    scaled[1] =
-      modeId === 'crazy'
-        ? { id: 'royalJackpot', icon: '👑', label: 'ROYAL $950+15s', cash: 950, time: 15, boost: true, isRare: true }
-        : { id: 'royalJackpot', icon: '👑', label: 'ROYAL +2000 PTS', pts: 2000, upgrade: true, boost: true, isRare: true };
-  } else if (tier >= 3) {
-    scaled[1] =
-      modeId === 'crazy'
-        ? { id: 'mythicJackpot', icon: '💠', label: 'MYTHIC $1500+25s', cash: 1500, time: 25, boost: true, repair: 50, isRare: true }
-        : { id: 'mythicJackpot', icon: '💠', label: 'MYTHIC +3500 PTS', pts: 3500, upgrade: true, waveBomb: true, boost: true, isRare: true };
-  }
+  const durMult = tier >= 3 ? 1.5 : tier === 2 ? 1.25 : 1.0;
+  const clamp60 = (k, d) => Math.max(0, Math.min(0.60, Number(BASE_SHIP_STATS[k] ?? d)));
 
   const failFrac = Math.max(0, Math.min(0.75, Number(BASE_SHIP_STATS.wheelFailChance ?? 0.15)));
-  const rewardCount = Math.max(1, scaled.length);
-  const prizeWeight = (1 - failFrac) / rewardCount;
-  const rewards = scaled.map((s, idx) => ({ ...s, colorIdx: idx, weight: prizeWeight }));
+  const godFrac = clamp60('wheelGodModePct', 0.09);
+  const godDur = Math.max(3, Math.round(Number(BASE_SHIP_STATS.wheelGodModeDuration ?? 10) * durMult));
+  const fixFrac = clamp60('wheelFixCargoPct', 0.09);
+  const boostFrac = clamp60('wheelFillBoostPct', 0.10);
+  const timeFrac = clamp60('wheelTimePct', 0.11);
+  const timeAmt = Math.max(5, Math.round(Number(BASE_SHIP_STATS.wheelTimeAmount ?? 15) * mult));
+  const magnetFrac = clamp60('wheelMagnetPct', 0.06);
+  const magnetDur = Math.max(4, Math.round(Number(BASE_SHIP_STATS.wheelMagnetDuration ?? 14) * durMult));
+  const waveFrac = clamp60('wheelWaveClearPct', 0.06);
+  const perfFrac = clamp60('wheelPerfectUpPct', 0.06);
+  const tailFrac = clamp60('wheelTailwindPct', 0.06);
+  const tailDur = Math.max(4, Math.round(Number(BASE_SHIP_STATS.wheelTailwindDuration ?? 10) * durMult));
+  const freezeFrac = clamp60('wheelFreezeClockPct', 0.06);
+  const freezeDur = Math.max(4, Math.round(Number(BASE_SHIP_STATS.wheelFreezeClockDuration ?? 10) * durMult));
+
+  const rewards = [];
+  const pushReward = (slice, weight) => {
+    if (weight <= 0.001) return;
+    rewards.push({ ...slice, colorIdx: rewards.length, weight });
+  };
+
+  if (modeId === 'crazy') {
+    const usedItems = failFrac + godFrac + fixFrac + boostFrac + timeFrac + magnetFrac + waveFrac + perfFrac + tailFrac + freezeFrac;
+    const cashRemain = Math.max(0, 1.0 - usedItems);
+
+    if (cashRemain > 0.005) {
+      const smallCash = Math.round(350 * mult);
+      pushReward(
+        { id: 'cashSmall', icon: '💰', label: `+$${smallCash} CASH`, cash: smallCash },
+        cashRemain * 0.54
+      );
+      if (tier === 2) {
+        pushReward(
+          { id: 'royalJackpot', icon: '👑', label: 'ROYAL $950+15s', cash: 950, time: 15, boost: true, isRare: true },
+          cashRemain * 0.46
+        );
+      } else if (tier >= 3) {
+        pushReward(
+          { id: 'mythicJackpot', icon: '💠', label: 'MYTHIC $1500+25s', cash: 1500, time: 25, boost: true, repair: 50, isRare: true },
+          cashRemain * 0.46
+        );
+      } else {
+        const megaCash = Math.round(600 * mult);
+        pushReward(
+          { id: 'cashMega', icon: '🤑', label: `+$${megaCash} MEGA CASH`, cash: megaCash },
+          cashRemain * 0.46
+        );
+      }
+    }
+
+    pushReward({ id: 'timeBonus', icon: '⏱️', label: `+${timeAmt}s TIME`, time: timeAmt }, timeFrac);
+    pushReward({ id: 'godMode', icon: '🛡️', label: `GOD MODE ${godDur}s`, godMode: godDur }, godFrac);
+    pushReward({ id: 'fillBoost', icon: '⚡', label: 'FULL BOOST!', boost: true, cash: Math.round(150 * mult) }, boostFrac);
+    pushReward({ id: 'fixCargo', icon: '🔧', label: 'FIX CARGO!', fixCargo: true, cash: Math.round(120 * mult) }, fixFrac);
+    pushReward({ id: 'magnet', icon: '🧲', label: `MAGNET ${magnetDur}s`, magnet: magnetDur }, magnetFrac);
+    pushReward({ id: 'waveClear', icon: '🌊', label: 'WAVE CLEAR!', waveBomb: true }, waveFrac);
+    pushReward({ id: 'perfectUp', icon: '✨', label: 'PERFECT +1!', perfectUp: 1 }, perfFrac);
+    pushReward({ id: 'tailwind', icon: '💨', label: `TAILWIND ${tailDur}s`, tailwind: tailDur }, tailFrac);
+    pushReward({ id: 'freezeClock', icon: '❄️', label: `FREEZE ${freezeDur}s`, freezeClock: freezeDur }, freezeFrac);
+
+    if (rewards.length === 0) {
+      pushReward({ id: 'cashSmall', icon: '💰', label: `+$${Math.round(350 * mult)} CASH`, cash: Math.round(350 * mult) }, 1);
+    }
+  } else {
+    const usedItems = failFrac + godFrac + boostFrac + magnetFrac + waveFrac + tailFrac;
+    const remain = Math.max(0, 1.0 - usedItems);
+    const otherSlices = [
+      { id: 'ptsSmall', icon: '★', label: `+${Math.round(500 * mult)} POINTS`, pts: Math.round(500 * mult) },
+      tier === 2
+        ? { id: 'royalJackpot', icon: '👑', label: 'ROYAL +2000 PTS', pts: 2000, upgrade: true, boost: true, isRare: true }
+        : tier >= 3
+          ? { id: 'mythicJackpot', icon: '💠', label: 'MYTHIC +3500 PTS', pts: 3500, upgrade: true, waveBomb: true, boost: true, isRare: true }
+          : { id: 'ptsMega', icon: '💎', label: `+${Math.round(1000 * mult)} MEGA PTS`, pts: Math.round(1000 * mult) },
+      { id: 'repairPts', icon: '🛠️', label: `+${Math.round(40 * mult)}HP + ${Math.round(250 * mult)}`, repair: Math.round(40 * mult), pts: Math.round(250 * mult) },
+      { id: 'upgrade', icon: '⬆️', label: 'RANDOM UPGRADE!', upgrade: true },
+    ];
+    if (remain > 0.005) {
+      const eachW = remain / otherSlices.length;
+      for (const os of otherSlices) pushReward(os, eachW);
+    }
+    pushReward({ id: 'godMode', icon: '🛡️', label: `GOD MODE ${godDur}s`, godMode: godDur }, godFrac);
+    pushReward({ id: 'fillBoost', icon: '⚡', label: 'FULL BOOST!', boost: true, pts: Math.round(250 * mult) }, boostFrac);
+    pushReward({ id: 'magnet', icon: '🧲', label: `MAGNET ${magnetDur}s`, magnet: magnetDur }, magnetFrac);
+    pushReward({ id: 'waveClear', icon: '🌊', label: 'WAVE CLEAR!', waveBomb: true }, waveFrac);
+    pushReward({ id: 'tailwind', icon: '💨', label: `TAILWIND ${tailDur}s`, tailwind: tailDur }, tailFrac);
+    if (rewards.length === 0) {
+      pushReward(otherSlices[0], 1);
+    }
+  }
 
   if (failFrac <= 0.001) {
     return attachSliceAngles(rewards);
   }
 
-  // Mix BUST! wedges evenly between the 6 reward wedges:
-  // <=12%: 2 opposite BUSTs (8 bars), <=30%: 3 spaced BUSTs (9 bars), >30%: 6 alternating BUSTs (12 bars; at 50% = 12 equal bars!)
-  const bustCount = failFrac > 0.301 ? rewardCount : failFrac > 0.121 ? 3 : 2;
-  const bustWeight = failFrac / bustCount;
-  const step = Math.max(1, Math.round(rewardCount / bustCount));
+  // Mix BUST! wedges evenly between the reward wedges
+  const rewardCount = rewards.length;
+  const bustCount = failFrac > 0.301 ? Math.min(6, rewardCount) : failFrac > 0.121 ? Math.min(3, rewardCount) : Math.min(2, rewardCount);
+  const bustWeight = failFrac / Math.max(1, bustCount);
+  const step = Math.max(1, Math.round(rewardCount / Math.max(1, bustCount)));
   const mixed = [];
   let bustsAdded = 0;
   for (let i = 0; i < rewards.length; i++) {
@@ -500,11 +651,22 @@ function scaleRewardSlice(slice, factor) {
   const out = { ...slice };
   if (out.cash) out.cash = Math.max(25, Math.round(out.cash * factor));
   if (out.time) out.time = Math.max(3, Math.round(out.time * factor));
+  if (out.godMode) out.godMode = Math.max(3, Math.round(out.godMode * factor));
+  if (out.magnet) out.magnet = Math.max(4, Math.round(out.magnet * factor));
+  if (out.tailwind) out.tailwind = Math.max(4, Math.round(out.tailwind * factor));
+  if (out.freezeClock) out.freezeClock = Math.max(4, Math.round(out.freezeClock * factor));
+  if (out.perfectUp) out.perfectUp = Math.max(1, Math.round(out.perfectUp * factor));
   if (out.hunt) out.hunt = Math.max(0.2, Math.round(out.hunt * factor * 10) / 10);
   if (out.pts) out.pts = Math.max(100, Math.round(out.pts * factor));
   if (out.repair) out.repair = Math.max(10, Math.round(out.repair * factor));
   const prefix = factor >= 1.5 ? '2× ' : '½ ';
   const parts = [];
+  if (out.godMode) parts.push(`GOD ${out.godMode}s`);
+  if (out.magnet) parts.push(`MAGNET ${out.magnet}s`);
+  if (out.tailwind) parts.push(`TAILWIND ${out.tailwind}s`);
+  if (out.freezeClock) parts.push(`FREEZE ${out.freezeClock}s`);
+  if (out.perfectUp) parts.push(`PERFECT +${out.perfectUp}`);
+  if (out.fixCargo) parts.push('FIX CARGO');
   if (out.cash) parts.push(`+$${out.cash}`);
   if (out.time) parts.push(`+${out.time}s`);
   if (out.hunt) parts.push(`HUNT +${out.hunt}`);
@@ -734,6 +896,48 @@ function applyRouletteReward(slice) {
   }
   if (slice.time && mode === 'crazy') {
     crazyDelivery.masterTimeLeft = Math.min(240, crazyDelivery.masterTimeLeft + slice.time);
+    if (crazyDelivery.phase === 'to_deliver' && crazyDelivery.missionTimeLimit > 0) {
+      crazyDelivery.missionTimeLeft = Math.min(
+        crazyDelivery.missionTimeLimit,
+        crazyDelivery.missionTimeLeft + Math.round(slice.time * 0.5)
+      );
+    }
+    hud.pulseMetric?.('crazyTime');
+  }
+  if (slice.godMode && player && player.alive) {
+    player.godShieldTimer = Math.max(player.godShieldTimer || 0, slice.godMode);
+    player.stunTimer = 0;
+    player.electricStunTimer = 0;
+    if (player.electricShockVisual) player.electricShockVisual.visible = false;
+    if (player.stunVisual) player.stunVisual.visible = false;
+    sound.playRouletteWin();
+  }
+  if (slice.fixCargo && mode === 'crazy') {
+    const res = crazyDelivery.repairAllCargo();
+    if (player && player.alive) {
+      player.hp = Math.min(player.maxHp, player.hp + (res.hadDamage ? 25 : 45));
+      player._updateHealthBar?.();
+      player._updateEnergyRing?.();
+      hud.pulseMetric('hp');
+    }
+    if (res.hadDamage) {
+      hud.showToast('🔧 CARGO 100% RESTORED — PERFECT STREAK SAVED!', '#4ade80');
+    }
+  }
+  if (slice.magnet && player && player.alive) {
+    player.magnetTimer = Math.max(player.magnetTimer || 0, slice.magnet);
+  }
+  if (slice.tailwind && player && player.alive) {
+    player.tailwindTimer = Math.max(player.tailwindTimer || 0, slice.tailwind);
+  }
+  if (slice.perfectUp && mode === 'crazy') {
+    crazyDelivery.perfectStreak = (crazyDelivery.perfectStreak || 0) + slice.perfectUp;
+    const nextPct = crazyDelivery.perfectStreak * 15;
+    hud.showToast(`✨ PERFECT CHAIN UP → +${nextPct}% BONUS!`, '#38bdf8');
+  }
+  if (slice.freezeClock && mode === 'crazy') {
+    crazyDelivery.clockFreezeTimer = Math.max(crazyDelivery.clockFreezeTimer || 0, slice.freezeClock);
+    hud.pulseMetric?.('crazyTime');
   }
   if (slice.hunt && mode === 'crazy') {
     crazyDelivery.huntMult = Math.min(3.5, Math.round((crazyDelivery.huntMult + slice.hunt) * 100) / 100);
@@ -896,6 +1100,9 @@ function getActiveDefaultCam() {
 function getActiveModeCombatHooks() {
   return {
     onDirectHit: (pos, damage, team) => {
+      if (team === 'blue' && typeof wakeWorld !== 'undefined' && wakeWorld.active) {
+        return wakeWorld.onDirectHit(pos);
+      }
       if (team === 'blue' && crazyDelivery.active) {
         return crazyDelivery.checkDirectHit(pos, damage);
       }
@@ -905,13 +1112,27 @@ function getActiveModeCombatHooks() {
       if (team === 'yellow' && deliveryManager.active) {
         deliveryManager.handleBlast(pos, radius, true, playerShip);
       }
+      if (team === 'yellow' && crazyDelivery.active) {
+        crazyDelivery.damageCargoInRadius(pos, radius, 1);
+      }
       if (team === 'blue' && crazyDelivery.active) {
         crazyDelivery.handleBlast(pos, radius, damage);
+      }
+    },
+    onPlayerBlast: (impactPos, radius, damage, playerShip, allShips, allMonsters, proj) => {
+      if (typeof neonMode !== 'undefined' && neonMode.active) {
+        neonMode.onPlayerBlast(impactPos, radius, damage, playerShip, allShips, allMonsters, proj);
+      }
+      if (typeof wakeWorld !== 'undefined' && wakeWorld.active) {
+        wakeWorld.onPlayerBlast(impactPos, radius, damage);
       }
     },
     onExternalBlast: (pos, radius, isHostile, playerShip) => {
       if (deliveryManager.active) {
         deliveryManager.handleBlast(pos, radius, isHostile, playerShip);
+      }
+      if (isHostile && crazyDelivery.active) {
+        crazyDelivery.damageCargoInRadius(pos, radius, 1);
       }
     },
     onWaveBlast: (pos, waveRadius, waveDamage, originShip) => {
@@ -1015,6 +1236,9 @@ function releaseCharge(side) {
   c.active = false;
   if (phase === 'playing' && player && player.alive && player.canFire(side)) {
     combat.fireBroadside(player, side, c.value);
+    if (mode === 'wake' && typeof wakeWorld !== 'undefined' && wakeWorld.active) {
+      wakeWorld.registerCannonShot();
+    }
   }
 }
 
@@ -1088,6 +1312,11 @@ const monsters = new MonsterManager(
         }
         return;
       }
+      if (mode === 'neon' && neonMode.active) {
+        if (fromPlayer || entity === neonMode.boss) sunkCount += 1;
+        neonMode.onEnemyKilled(monsterType, pos, fromPlayer, entity, ships, monsters);
+        return;
+      }
       if (fromPlayer) {
         sunkCount += 1;
         if (mode === 'uber' && pos) {
@@ -1138,6 +1367,15 @@ const combat = new CombatSystem(
           if (killer && killer.isPlayer) {
             crazyDelivery.registerKill('ship', sunkShip.position, extraTime);
           }
+        } else if (mode === 'neon' && neonMode.active) {
+          neonMode.onEnemyKilled(
+            sunkShip.isIronclad ? 'ironclad' : 'ship',
+            sunkShip.position,
+            Boolean(killer && killer.isPlayer),
+            sunkShip,
+            ships,
+            monsters
+          );
         } else if (killer && killer.isPlayer) {
           hud.showToast('⚓ ENEMY SHIP SUNK!', '#fde047');
         }
@@ -1220,12 +1458,22 @@ const crazyDelivery = new CrazyDeliveryManager(
   },
   null,
   (receipt) => {
-    hud.showCrazyReceipt(receipt);
+    if (receipt?.failed) {
+      crazyDelivery.tallyActive = false;
+      hud.showCrazyReceipt(receipt);
+    } else {
+      hud.showCrazyDeliveryTally(receipt, () => {
+        crazyDelivery.tallyActive = false;
+      });
+    }
   },
   () => {
     if (spawnField) spawnField._tickAccum = 1.0;
   }
 );
+crazyDelivery.obstacles.onVolcanoesChanged = (volcs) => {
+  environment.setExtraWaterShores(volcs);
+};
 const initialSpawnCfg = getModeConfig('crazy');
 const spawnField = new SpawnFieldManager({
   modeId: 'crazy',
@@ -1236,6 +1484,111 @@ const spawnField = new SpawnFieldManager({
   getIslands: () => getModeIslands('crazy'),
   allowedTypes: initialSpawnCfg.spawnMap.allowedTypes,
 });
+const neonRelicModalEl = document.getElementById('neon-relic-modal');
+const neonRelicKickerEl = document.getElementById('neon-relic-kicker');
+const neonRelicCardsEl = document.getElementById('neon-relic-cards');
+
+function closeNeonRelicDraft() {
+  neonRelicModalEl?.classList.add('hidden');
+  if (neonRelicCardsEl) neonRelicCardsEl.innerHTML = '';
+}
+
+function openNeonRelicDraft(choices, reason) {
+  if (!neonRelicModalEl || !neonRelicCardsEl || !choices || choices.length === 0) return;
+  resetChargeState();
+  if (neonRelicKickerEl) neonRelicKickerEl.textContent = `⚡ ${reason || 'CHOOSE A RELIC'}`;
+  neonRelicCardsEl.innerHTML = '';
+  choices.forEach((choice, idx) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `neon-relic-card rarity-${choice.rarity}`;
+    btn.style.setProperty('--card-color', choice.color);
+    btn.innerHTML = `
+      <span class="neon-relic-key">${idx + 1}</span>
+      <span class="neon-relic-rarity">${choice.rarity}</span>
+      <div class="neon-relic-icon">${choice.icon}</div>
+      <div class="neon-relic-name">${choice.name}</div>
+      <div class="neon-relic-rank">${choice.nextRank > 1 ? `RANK ${choice.nextRank}` : 'NEW RELIC'}</div>
+      <div class="neon-relic-desc">${choice.describe(choice.nextRank)}</div>
+    `;
+    btn.addEventListener('click', () => {
+      if (neonMode.selectRelic(idx)) closeNeonRelicDraft();
+    });
+    neonRelicCardsEl.appendChild(btn);
+  });
+  neonRelicModalEl.classList.remove('hidden');
+}
+
+const neonMode = new NeonModeManager({
+  scene,
+  combat,
+  monsters,
+  environment,
+  getShips: () => ships,
+  spawnEnemyShip: (pos, isIronclad = false, opts = null) => {
+    const hpMult = opts?.hpMult ?? 1.0;
+    const speedMult = opts?.speedMult ?? 1.0;
+    const baseHp = isIronclad
+      ? (BASE_SHIP_STATS.ironcladHp ?? 165)
+      : BASE_SHIP_STATS.enemyBaseHp + (neonMode.sector - 1) * BASE_SHIP_STATS.enemyHpPerWave;
+    const enemy = acquireEnemyShip({
+      id: nextShipId++,
+      team: 'yellow',
+      isPlayer: false,
+      isIronclad,
+      bomberMode: false,
+      pos: pos.clone(),
+      dir: isBoardMode() ? new THREE.Vector3(0, 1, 0) : pos.clone().normalize(),
+      maxHp: Math.max(15, Math.round(baseHp * hpMult)),
+      difficultySpeedMult: speedMult,
+    });
+    ships.push(enemy);
+    return enemy;
+  },
+  onToast: (msg, color) => hud.showToast(msg, color),
+  onOpenDraft: (choices, reason) => openNeonRelicDraft(choices, reason),
+  onVictoryExtract: () => {
+    if (phase === 'playing') triggerGameOver('neon_extracted');
+  },
+});
+
+document.getElementById('neon-overdrive-bar')?.addEventListener('click', () => {
+  if (phase === 'playing' && mode === 'neon' && player?.alive) {
+    neonMode.activateOverdrive(player, ships, monsters);
+  }
+});
+
+const wakeWorld = new WakeWorldManager({
+  scene,
+  combat,
+  monsters,
+  environment,
+  post,
+  getShips: () => ships,
+  spawnEnemyShip: (pos, isIronclad = false, opts = null) => {
+    const enemy = acquireEnemyShip({
+      id: nextShipId++,
+      team: 'yellow',
+      isPlayer: false,
+      isIronclad,
+      bomberMode: false,
+      pos: pos.clone(),
+      dir: isBoardMode() ? new THREE.Vector3(0, 1, 0) : pos.clone().normalize(),
+      maxHp: Math.max(15, Math.round((opts?.hpMult ?? 1.0) * (BASE_SHIP_STATS.enemyBaseHp || 75))),
+      difficultySpeedMult: opts?.speedMult ?? 1.0,
+    });
+    ships.push(enemy);
+    return enemy;
+  },
+  onToast: (msg, color) => hud.showToast(msg, color),
+  onVictory: () => {
+    if (phase === 'playing') triggerGameOver('wake_victory');
+  },
+});
+monsters.onMonsterSplashed = (entity, ship) => {
+  if (mode === 'wake' && wakeWorld.active) wakeWorld.onMonsterSplashed(entity, ship);
+};
+
 crazyDelivery.setMonsterManager(monsters);
 crazyDelivery.setCombatSystem(combat);
 crazyDelivery.setSpawnField(spawnField);
@@ -1243,7 +1596,7 @@ combat.setCrazyDelivery(crazyDelivery);
 combat.setModeHooks(getActiveModeCombatHooks());
 
 const spawnFieldCallbacks = {
-  spawnFromSlot(cluster, slot, effRadius) {
+  spawnFromSlot(cluster, slot, effRadius, burstInfo = null) {
     const ev = getActiveCurveModifiers();
     const st = cluster.stats || {};
     const hpMult = (st.hpMult ?? 1.0) * ev.hpMult;
@@ -1256,7 +1609,7 @@ const spawnFieldCallbacks = {
     if (cluster.enemyType === 'pirate' || cluster.enemyType === 'ironclad') {
       const isIronclad = cluster.enemyType === 'ironclad';
       const baseHp = isIronclad ? (BASE_SHIP_STATS.ironcladHp ?? 165) : BASE_SHIP_STATS.enemyBaseHp;
-      const enemy = new Ship(scene, {
+      const enemy = acquireEnemyShip({
         id: nextShipId++,
         team: 'yellow',
         isPlayer: false,
@@ -1329,6 +1682,11 @@ const spawnFieldCallbacks = {
       return monsters.spawnFishSchool(spawnPt, player.position, null, {
         speedMult,
         damageMult,
+        player,
+        burstIndex: burstInfo?.burstIndex ?? 0,
+        burstTotal: burstInfo?.burstTotal ?? 1,
+        sideHint: burstInfo?.sideHint,
+        fallbackPos: spawnPt,
       });
     }
     return null;
@@ -1822,7 +2180,7 @@ function findSafeSpawnDir(nearRef = null, minDist = 26, maxDist = 95) {
 }
 
 function clearEntities() {
-  for (const s of ships) s.dispose();
+  for (const s of ships) releaseEnemyShip(s);
   ships = [];
   player = null;
   combat.clear();
@@ -1831,6 +2189,10 @@ function clearEntities() {
   coverManager.clear();
   deliveryManager.clear();
   crazyDelivery.clear();
+  hud.cancelCrazyTally();
+  neonMode.clear();
+  wakeWorld.clear();
+  closeNeonRelicDraft();
   resetGemSystem();
   liveEditPaused = false;
 }
@@ -1851,7 +2213,7 @@ function spawnSingleEnemy(waveNum = 1, isIronclad = false) {
   const baseHp = isIronclad
     ? (BASE_SHIP_STATS.ironcladHp ?? 165)
     : BASE_SHIP_STATS.enemyBaseHp + (waveNum - 1) * BASE_SHIP_STATS.enemyHpPerWave;
-  const enemy = new Ship(scene, {
+  const enemy = acquireEnemyShip({
     id: nextShipId++,
     team: 'yellow',
     isPlayer: false,
@@ -1882,7 +2244,7 @@ function setEnemyCountLive(targetCount) {
     let toRemove = aliveEnemies.length - targetCount;
     for (let i = ships.length - 1; i >= 0 && toRemove > 0; i--) {
       if (ships[i].alive && ships[i].team === 'yellow') {
-        ships[i].dispose();
+        releaseEnemyShip(ships[i]);
         ships.splice(i, 1);
         toRemove -= 1;
       }
@@ -1978,6 +2340,7 @@ function startBackgroundDemo() {
 }
 
 function startNewGame() {
+  precompileAllShadersOnce();
   closeHarborShop(false);
   environment.resetHarborTown();
   sound.init();
@@ -2009,12 +2372,34 @@ function startNewGame() {
 
   if (board) {
     const isBomber = mode === 'bomber';
-    const isUber = mode === 'uber';
     itemManager.setBomberArenaMode(isBomber);
 
-    // Spawn Player Flagship in the lower-center of the isometric diamond facing up-board (-X, -Z)!
+    // Pick a random safe open-water start spot & heading on the Flat Sea
+    const B = getBoardHalfSize();
+    const margin = Math.max(14, B * 0.22);
+    const span = Math.max(10, B - margin);
     const startPos = new THREE.Vector3(8, 0, 16);
-    const startFwd = new THREE.Vector3(-0.7071, 0, -0.7071);
+    for (let attempt = 0; attempt < 48; attempt++) {
+      const cx = (Math.random() * 2 - 1) * span;
+      const cz = (Math.random() * 2 - 1) * span;
+      if (Math.hypot(cx - (-B + 7.5), cz - (-B + 7.5)) < 20) continue;
+      let clear = true;
+      for (const isl of ISLANDS) {
+        if (!isl.boardFrac) continue;
+        const ix = isl.boardFrac[0] * B;
+        const iz = isl.boardFrac[1] * B;
+        if (Math.hypot(cx - ix, cz - iz) < (isl.radius || 12) + 9.5) {
+          clear = false;
+          break;
+        }
+      }
+      if (clear) {
+        startPos.set(cx, 0, cz);
+        break;
+      }
+    }
+    const startAng = Math.random() * Math.PI * 2;
+    const startFwd = new THREE.Vector3(Math.sin(startAng), 0, Math.cos(startAng));
     camUp.set(0, 1, 0);
     camRefFwd.set(0, 0, -1);
     _lookTarget.set(startPos.x * 0.28, -1.5, startPos.z * 0.28);
@@ -2038,9 +2423,28 @@ function startNewGame() {
     }
   } else {
     itemManager.setBomberArenaMode(false);
-    // Spherical Planet spawn near North Pole looking north (-Z)
+    // Pick a random safe open-water start spot & heading anywhere on the Spherical Globe
+    const R = getPlanetRadius();
     const startUp = new THREE.Vector3(0, 1, 0);
-    const startFwd = new THREE.Vector3(0, 0, -1);
+    for (let attempt = 0; attempt < 60; attempt++) {
+      const u = Math.random() * 2 - 1;
+      const phi = Math.random() * Math.PI * 2;
+      const s = Math.sqrt(Math.max(0, 1 - u * u));
+      const cand = new THREE.Vector3(s * Math.cos(phi), u, s * Math.sin(phi)).normalize();
+      let clear = true;
+      for (const isl of ISLANDS) {
+        if (surfaceDistance(cand, isl.dir, R) < (isl.radius || 12) + 9.5) {
+          clear = false;
+          break;
+        }
+      }
+      if (clear) {
+        startUp.copy(cand);
+        break;
+      }
+    }
+    const startFwd = arbitraryTangent(startUp);
+    rotateAroundUp(startFwd, startUp, Math.random() * Math.PI * 2);
     camUp.copy(startUp);
     camRefFwd.copy(startFwd);
 
@@ -2059,16 +2463,24 @@ function startNewGame() {
       deliveryManager.start(findSafeSpawnDir, player.position);
     } else if (mode === 'crazy') {
       crazyDelivery.start(player.position);
+    } else if (mode === 'neon') {
+      player.onDriftSplash = (ship, pos, rad) => neonMode.onPlayerDriftSplash(ship, pos, rad, ships, monsters);
+      player.onTakeDamage = (ship, amt) => neonMode.onPlayerTakeDamage(ship, amt, ships, monsters);
+      neonMode.start(player);
+    } else if (mode === 'wake') {
+      player.onDriftSplash = (ship, pos, rad) => wakeWorld.onPlayerDriftSplash(ship, pos, rad);
+      wakeWorld.start(player);
     } else if (!activeModeCfg.monsterLoot?.disableAmbientUpgrades) {
-      const R = getPlanetRadius();
+      const startSide = new THREE.Vector3().crossVectors(startUp, startFwd).normalize();
       starterItems.forEach((itemId, i) => {
         const a = (i / starterItems.length) * Math.PI * 2;
         const theta = 26 / R;
-        const dir = new THREE.Vector3(
-          Math.cos(a) * Math.sin(theta),
-          Math.cos(theta),
-          Math.sin(a) * Math.sin(theta)
-        ).normalize();
+        const dir = startUp
+          .clone()
+          .multiplyScalar(Math.cos(theta))
+          .addScaledVector(startFwd, Math.cos(a) * Math.sin(theta))
+          .addScaledVector(startSide, Math.sin(a) * Math.sin(theta))
+          .normalize();
         itemManager.spawnAtPoint(dir, itemId);
       });
     }
@@ -2150,7 +2562,25 @@ function recordLeaderboardRun(targetMode) {
             tertiary: sunkCount,
             date: new Date().toLocaleDateString(),
           }
-        : {
+        : targetMode === 'neon'
+          ? {
+              id: runId,
+              name: getCaptainName(),
+              primary: Math.round(neonMode.score),
+              secondary: neonMode.sector,
+              tertiary: neonMode.bestCombo,
+              date: new Date().toLocaleDateString(),
+            }
+          : targetMode === 'wake'
+            ? {
+                id: runId,
+                name: getCaptainName(),
+                primary: wakeWorld.earnedMedals.length,
+                secondary: wakeWorld.getTotalTricks(),
+                tertiary: Math.max(0, 9999 - Math.round(wakeWorld.voyageTimeSec)),
+                date: new Date().toLocaleDateString(),
+              }
+            : {
             id: runId,
             name: getCaptainName(),
             primary: sunkCount,
@@ -2198,7 +2628,11 @@ function renderLeaderboardList(listEl, targetMode, entries, highlightId = null) 
         ? `${e.primary} pts · ${e.secondary}📦`
         : targetMode === 'crazy'
           ? `$${e.primary} · ${e.secondary}📦`
-          : `${e.primary} sunk · W${e.secondary}`;
+          : targetMode === 'neon'
+            ? `${e.primary.toLocaleString()} · S${e.secondary}`
+            : targetMode === 'wake'
+              ? `${e.primary}🏅 · ${e.secondary} tricks`
+              : `${e.primary} sunk · W${e.secondary}`;
 
     row.append(rankEl, nameEl, scoreEl);
     listEl.appendChild(row);
@@ -2218,7 +2652,30 @@ function triggerGameOver(reason = 'sunk') {
   phase = 'gameover';
   const badge = document.getElementById('gameover-badge');
   const title = document.getElementById('gameover-title');
-  if (reason === 'timeup') {
+  const medalsRow = document.getElementById('wake-medals-row');
+  if (medalsRow) {
+    medalsRow.classList.toggle('hidden', !(mode === 'wake' && reason === 'wake_victory' && wakeWorld.earnedMedals.length > 0));
+    if (mode === 'wake' && reason === 'wake_victory') {
+      medalsRow.innerHTML = '';
+      for (const m of wakeWorld.earnedMedals) {
+        const chip = document.createElement('span');
+        chip.className = 'wake-medal-chip';
+        chip.style.setProperty('--medal-color', m.color);
+        chip.title = m.desc;
+        chip.textContent = `${m.icon} ${m.label}`;
+        medalsRow.appendChild(chip);
+      }
+    }
+  }
+  badge?.classList.toggle('neon-victory', reason === 'neon_extracted');
+  badge?.classList.toggle('wake-victory', reason === 'wake_victory');
+  if (reason === 'wake_victory') {
+    if (badge) badge.textContent = '☀️ WORLD AWAKENED!';
+    if (title) title.textContent = 'SUNRISE VICTORY!';
+  } else if (reason === 'neon_extracted') {
+    if (badge) badge.textContent = '🌀 EXTRACTION COMPLETE';
+    if (title) title.textContent = 'NEON VICTORY · 2.0× BONUS!';
+  } else if (reason === 'timeup') {
     if (badge) badge.textContent = 'TIME EXPIRED';
     if (title) title.textContent = 'SHIPMENT OVERDUE';
   } else {
@@ -2249,6 +2706,23 @@ function triggerGameOver(reason = 'sunk') {
     document.getElementById('final-sunk').textContent = `$${crazyDelivery.cash}`;
     document.getElementById('final-wave').textContent = String(crazyDelivery.deliveries);
     document.getElementById('final-items').textContent = String(sunkCount);
+  } else if (mode === 'neon') {
+    closeNeonRelicDraft();
+    if (lbl1) lbl1.textContent = 'Neon Score';
+    if (lbl2) lbl2.textContent = 'Sector · Beacons';
+    if (lbl3) lbl3.textContent = 'Best Combo';
+    document.getElementById('final-sunk').textContent = Math.round(neonMode.score).toLocaleString();
+    document.getElementById('final-wave').textContent = `S${neonMode.sector} · ${neonMode.totalBeaconsLit}⚡`;
+    document.getElementById('final-items').textContent = `×${neonMode.bestCombo}`;
+  } else if (mode === 'wake') {
+    const mins = Math.floor(wakeWorld.voyageTimeSec / 60);
+    const secs = Math.floor(wakeWorld.voyageTimeSec % 60);
+    if (lbl1) lbl1.textContent = 'Voyage Time';
+    if (lbl2) lbl2.textContent = 'Toy Tricks';
+    if (lbl3) lbl3.textContent = 'Medals';
+    document.getElementById('final-sunk').textContent = `${mins}:${String(secs).padStart(2, '0')}`;
+    document.getElementById('final-wave').textContent = String(wakeWorld.getTotalTricks());
+    document.getElementById('final-items').textContent = `${wakeWorld.earnedMedals.length}🏅`;
   } else {
     const showBonus = Boolean(getModeConfig(mode).monsterLoot?.enabled);
     if (lbl1) lbl1.textContent = 'Ships Sunk';
@@ -2276,6 +2750,19 @@ function triggerGameOver(reason = 'sunk') {
 // ---- Input Handling ----
 window.addEventListener('keydown', (e) => {
   const code = e.code;
+  if (neonMode.draftOpen) {
+    if (code === 'Digit1' || code === 'Numpad1') {
+      e.preventDefault();
+      if (neonMode.selectRelic(0)) closeNeonRelicDraft();
+    } else if (code === 'Digit2' || code === 'Numpad2') {
+      e.preventDefault();
+      if (neonMode.selectRelic(1)) closeNeonRelicDraft();
+    } else if (code === 'Digit3' || code === 'Numpad3') {
+      e.preventDefault();
+      if (neonMode.selectRelic(2)) closeNeonRelicDraft();
+    }
+    return;
+  }
   if (roulette.active) {
     if (code === 'Space' || code === 'Enter') {
       e.preventDefault();
@@ -2325,6 +2812,8 @@ window.addEventListener('keydown', (e) => {
     if (!e.repeat) startCharge(player.isBowCannonShip?.() ? 'bow' : 'port');
   } else if (code === 'KeyE') {
     if (!e.repeat) startCharge(player.isBowCannonShip?.() ? 'bow' : 'starboard');
+  } else if ((code === 'KeyF' || code === 'ShiftLeft' || code === 'ShiftRight') && mode === 'neon') {
+    if (!e.repeat) neonMode.activateOverdrive(player, ships, monsters);
   } else if (code === 'Space') {
     e.preventDefault();
   } else if (code === 'KeyR') {
@@ -2847,6 +3336,9 @@ window.addEventListener('mouseup', (e) => {
       mouseAim.active = false;
       if (phase === 'playing' && player && player.alive && !aim.cancel && player.canFire(aim.side)) {
         combat.fireBroadside(player, aim.side, aim.power);
+        if (mode === 'wake' && typeof wakeWorld !== 'undefined' && wakeWorld.active) {
+          wakeWorld.registerCannonShot();
+        }
       }
     }
   }
@@ -3426,6 +3918,8 @@ debugPanelController = new DebugPanelController({
   itemManager,
   deliveryManager,
   crazyDelivery,
+  neonMode,
+  wakeWorld,
   findSafeSpawnDir,
   setEnemyCountLive,
   startNewGame,
@@ -3727,10 +4221,19 @@ function updatePlayerControls(dt) {
   player.aimState.cancel = Boolean(mouseAim.active && mouseAim.cancel);
 }
 
+let hitStopTimer = 0;
+
 function animate(now) {
   requestAnimationFrame(animate);
-  const dt = Math.min(0.05, (now - lastTime) / 1000);
+  const rawDt = Math.min(0.05, (now - lastTime) / 1000);
   lastTime = now;
+  if (!combat.onHitStop) {
+    combat.onHitStop = (sec) => {
+      hitStopTimer = Math.max(hitStopTimer, sec);
+    };
+  }
+  const dt = hitStopTimer > 0 ? rawDt * 0.08 : rawDt;
+  if (hitStopTimer > 0) hitStopTimer = Math.max(0, hitStopTimer - rawDt);
 
   const board = isBoardMode();
   const R = getPlanetRadius();
@@ -3748,8 +4251,9 @@ function animate(now) {
 
     if (phase === 'playing' && deliveryManager.shopOpen) {
       deliveryManager.updatePausedEffects(dt, elapsed, player);
-    } else if (phase === 'playing' && roulette.active) {
-      updateGemGaugeAndRoulette(dt);
+    } else if (phase === 'playing' && (roulette.active || neonMode.draftOpen || crazyDelivery.tallyActive)) {
+      if (roulette.active) updateGemGaugeAndRoulette(dt);
+      if (crazyDelivery.tallyActive) crazyDelivery.updateFireworks(dt);
     } else {
       if (phase === 'playing') {
         if (tutorialRecorder?.active) {
@@ -3788,7 +4292,7 @@ function animate(now) {
 
       for (let i = ships.length - 1; i >= 0; i--) {
         if (ships[i].sinking && ships[i].sinkTimer > 3.2) {
-          ships[i].dispose();
+          releaseEnemyShip(ships[i]);
           ships.splice(i, 1);
         }
       }
@@ -3807,16 +4311,30 @@ function animate(now) {
         spawnScale: (modeCfg.enemyBehavior.monster.ambientScale ?? 1.0) * curveMods.spawnRateMult,
         timingScale: curveMods.timingMult,
         stage: getDifficultyStage(),
-        useSpawnField: Boolean(modeCfg.spawnMap?.enabled),
+        useSpawnField: Boolean(modeCfg.spawnMap?.enabled || mode === 'neon' || mode === 'wake'),
       });
       itemManager.update(dt, elapsed, ships);
       deliveryManager.update(dt, elapsed, player, ships, findSafeSpawnDir, phase === 'playing', camera);
-      crazyDelivery.update(dt, elapsed, player);
-      if (mode === 'crazy' && crazyDelivery.active) {
+      crazyDelivery.update(dt, elapsed, player, ships);
+      if (mode === 'neon' && neonMode.active && phase === 'playing') {
+        neonMode.update(dt, elapsed, player, ships, monsters);
+      }
+      if (mode === 'wake' && wakeWorld.active && phase === 'playing') {
+        wakeWorld.update(dt, elapsed, player, ships, monsters);
+      }
+      if (modeCfg.monsterLoot?.enabled && modeCfg.monsterLoot?.spikeWallGems && crazyDelivery.active) {
         itemManager.syncSpikeWallGems(crazyDelivery.obstacles.spikeWalls);
       }
+      // Finish warming remaining ship/monster pools gently (1 entity every ~0.25s) if menu exited early
+      if (phase === 'playing' && (_shipPrewarmQueue.length > 0 || monsters._prewarmQueue?.length > 0)) {
+        _playPrewarmAccum += dt;
+        if (_playPrewarmAccum >= 0.25) {
+          _playPrewarmAccum = 0;
+          if (!stepEnemyShipPrewarm()) monsters.stepPrewarm();
+        }
+      }
       if (modeCfg.monsterLoot?.enabled && phase === 'playing') {
-        itemManager.syncMonsterPairGems(monsters);
+        itemManager.syncMonsterJewelry(monsters);
       }
       if (phase === 'playing') {
         updateGemGaugeAndRoulette(dt);
@@ -3895,27 +4413,43 @@ function animate(now) {
         cover: coverManager,
         delivery: deliveryManager,
         crazyDelivery,
+        neonMode: mode === 'neon' ? neonMode : null,
+        wakeWorld: mode === 'wake' ? wakeWorld : null,
         spawnField: modeCfg.spawnMap?.enabled ? spawnField : null,
         obstacles: crazyDelivery.active ? crazyDelivery.obstacles : null,
         islands: getModeIslands(mode),
         camera,
       });
     } else if (phase === 'menu') {
+      // Gently warm 1 pooled ship/monster per menu frame, then pre-compile all GPU shaders once!
+      if (!stepEnemyShipPrewarm() && !monsters.stepPrewarm()) {
+        precompileAllShadersOnce();
+      }
       const yellows = ships.filter((s) => s.alive && s.team === 'yellow').length;
       const blues = ships.filter((s) => s.alive && s.team === 'blue').length;
       const wantYellows = board ? 4 : 6;
       const wantBlues = board ? 2 : 3;
       if (yellows < wantYellows || blues < wantBlues) {
         const pt = findSafeSpawnDir();
+        const isYellow = yellows < wantYellows;
         ships.push(
-          new Ship(scene, {
-            id: nextShipId++,
-            team: yellows < wantYellows ? 'yellow' : 'blue',
-            isPlayer: false,
-            bomberMode: mode === 'bomber',
-            pos: pt,
-            dir: pt,
-          })
+          isYellow
+            ? acquireEnemyShip({
+                id: nextShipId++,
+                team: 'yellow',
+                isPlayer: false,
+                bomberMode: mode === 'bomber',
+                pos: pt,
+                dir: pt,
+              })
+            : new Ship(scene, {
+                id: nextShipId++,
+                team: 'blue',
+                isPlayer: false,
+                bomberMode: mode === 'bomber',
+                pos: pt,
+                dir: pt,
+              })
         );
       }
     }
@@ -4124,7 +4658,7 @@ if (urlParams.get('recordTutorial') === '1') {
       clearNonPlayerThreats: () => {
         for (let i = ships.length - 1; i >= 0; i--) {
           if (!ships[i].isPlayer) {
-            ships[i].dispose();
+            releaseEnemyShip(ships[i]);
             ships.splice(i, 1);
           }
         }
